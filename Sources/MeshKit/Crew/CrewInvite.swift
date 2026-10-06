@@ -1,0 +1,227 @@
+import Foundation
+
+/// Exact error identifiers from spec section 8 (they appear in vectors).
+public enum CrewInviteError: String, Error, Sendable, Equatable {
+    case badScheme
+    case malformed
+    case missingField
+    case unsupportedVersion
+    case badKey
+    case keyIdMismatch
+    case badName
+}
+
+/// The crew QR payload (spec section 8):
+/// `festymesh://join?v=1&id=<keyId>&k=<key base64url>&n=<name, percent-encoded>`.
+///
+/// Parsing is done by hand on UTF-8 bytes: URL/URLComponents would normalise
+/// things the spec forbids (`+`, case, whitespace, fragments).
+public struct CrewInvite: Sendable, Equatable, Codable {
+    public var crewKey: CrewKey
+    public var crewName: String
+
+    public init(crewKey: CrewKey, crewName: String) {
+        self.crewKey = crewKey
+        self.crewName = crewName
+    }
+
+    static let prefix = Array("festymesh://join?".utf8)
+    static let maxNameBytes = 32
+
+    // MARK: Encode
+
+    public func encoded() throws -> String {
+        let name = Array(crewName.utf8)
+        guard Self.nameIsValid(name) else { throw CrewInviteError.badName }
+
+        var out = "festymesh://join?v=1&id="
+        out += Self.hex8(crewKey.keyId)
+        out += "&k="
+        out += Self.base64URL(crewKey.rawBytes)
+        out += "&n="
+        out += Self.percentEncode(name)
+        return out
+    }
+
+    // MARK: Decode
+
+    public init(parsing string: String) throws {
+        let bytes = Array(string.utf8)
+        guard bytes.starts(with: Self.prefix) else { throw CrewInviteError.badScheme }
+        guard !bytes.contains(UInt8(ascii: "#")) else { throw CrewInviteError.malformed }
+
+        // Split the query into name=value items; any structural violation is `malformed`.
+        var params: [[UInt8]: [UInt8]] = [:]
+        let query = bytes[Self.prefix.count...]
+        for item in query.split(separator: UInt8(ascii: "&"), omittingEmptySubsequences: false) {
+            guard let eq = item.firstIndex(of: UInt8(ascii: "=")), eq > item.startIndex else {
+                throw CrewInviteError.malformed
+            }
+            let name = Array(item[item.startIndex..<eq])
+            let value = Array(item[item.index(after: eq)...])
+            guard params.updateValue(value, forKey: name) == nil else { throw CrewInviteError.malformed }
+        }
+
+        guard let v = params[Array("v".utf8)],
+              let id = params[Array("id".utf8)],
+              let k = params[Array("k".utf8)],
+              let n = params[Array("n".utf8)]
+        else { throw CrewInviteError.missingField }
+
+        guard v == Array("1".utf8) else { throw CrewInviteError.unsupportedVersion }
+
+        guard let keyBytes = Self.decodeBase64URL(k), keyBytes.count == CrewKey.byteCount,
+              let key = try? CrewKey(bytes: Data(keyBytes))
+        else { throw CrewInviteError.badKey }
+
+        guard id.count == 8, let idValue = Self.parseHex(id) else { throw CrewInviteError.malformed }
+        guard idValue == key.keyId else { throw CrewInviteError.keyIdMismatch }
+
+        guard let nameBytes = Self.percentDecode(n), Self.nameIsValid(nameBytes) else {
+            throw CrewInviteError.badName
+        }
+        // Validity was checked above, so this is the exact decoded string.
+        self.init(crewKey: key, crewName: String(decoding: nameBytes, as: UTF8.self))
+    }
+
+    // MARK: Name rules
+
+    /// 1 to 32 bytes, valid UTF-8, no U+0000..U+001F or U+007F.
+    private static func nameIsValid(_ bytes: [UInt8]) -> Bool {
+        guard (1...maxNameBytes).contains(bytes.count) else { return false }
+        guard !bytes.contains(where: { $0 < 0x20 || $0 == 0x7F }) else { return false }
+        return Array(String(decoding: bytes, as: UTF8.self).utf8) == bytes
+    }
+
+    // MARK: Percent encoding
+
+    private static let upperHex = Array("0123456789ABCDEF".utf8)
+
+    private static func isUnreserved(_ b: UInt8) -> Bool {
+        switch b {
+        case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"),
+             UInt8(ascii: "0")...UInt8(ascii: "9"),
+             UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "_"), UInt8(ascii: "~"):
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func percentEncode(_ bytes: [UInt8]) -> String {
+        var out: [UInt8] = []
+        for b in bytes {
+            if isUnreserved(b) {
+                out.append(b)
+            } else {
+                out.append(UInt8(ascii: "%"))
+                out.append(upperHex[Int(b >> 4)])
+                out.append(upperHex[Int(b & 0x0F)])
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// `+` stays a literal plus. Returns nil on a bad `%` escape.
+    private static func percentDecode(_ bytes: [UInt8]) -> [UInt8]? {
+        var out: [UInt8] = []
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == UInt8(ascii: "%") {
+                guard i + 2 < bytes.count, let hi = hexValue(bytes[i + 1]), let lo = hexValue(bytes[i + 2]) else {
+                    return nil
+                }
+                out.append(UInt8(hi << 4 | lo))
+                i += 3
+            } else {
+                out.append(bytes[i])
+                i += 1
+            }
+        }
+        return out
+    }
+
+    // MARK: Hex
+
+    private static func hexValue(_ b: UInt8) -> Int? {
+        switch b {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return Int(b - UInt8(ascii: "0"))
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): return Int(b - UInt8(ascii: "a")) + 10
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): return Int(b - UInt8(ascii: "A")) + 10
+        default: return nil
+        }
+    }
+
+    private static func parseHex(_ bytes: [UInt8]) -> UInt32? {
+        var v: UInt32 = 0
+        for b in bytes {
+            guard let h = hexValue(b) else { return nil }
+            v = (v << 4) | UInt32(h)
+        }
+        return v
+    }
+
+    private static func hex8(_ v: UInt32) -> String {
+        let s = String(v, radix: 16, uppercase: false)
+        return String(repeating: "0", count: 8 - s.count) + s
+    }
+
+    // MARK: base64url (RFC 4648 section 5, no padding)
+
+    private static let b64Alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".utf8)
+
+    private static func base64URL(_ data: Data) -> String {
+        let bytes = Array(data)
+        var out: [UInt8] = []
+        var i = 0
+        while i + 3 <= bytes.count {
+            let n = UInt32(bytes[i]) << 16 | UInt32(bytes[i + 1]) << 8 | UInt32(bytes[i + 2])
+            for shift in stride(from: 18, through: 0, by: -6) { out.append(b64Alphabet[Int((n >> UInt32(shift)) & 0x3F)]) }
+            i += 3
+        }
+        switch bytes.count - i {
+        case 1:
+            let n = UInt32(bytes[i]) << 16
+            out.append(b64Alphabet[Int((n >> 18) & 0x3F)])
+            out.append(b64Alphabet[Int((n >> 12) & 0x3F)])
+        case 2:
+            let n = UInt32(bytes[i]) << 16 | UInt32(bytes[i + 1]) << 8
+            out.append(b64Alphabet[Int((n >> 18) & 0x3F)])
+            out.append(b64Alphabet[Int((n >> 12) & 0x3F)])
+            out.append(b64Alphabet[Int((n >> 6) & 0x3F)])
+        default: break
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// Nil for anything outside the alphabet (including `=`, `+`, `/`) or an impossible length.
+    /// Trailing bits of the last character are not required to be zero (see report).
+    private static func decodeBase64URL(_ chars: [UInt8]) -> [UInt8]? {
+        guard chars.count % 4 != 1 else { return nil }
+        var values: [UInt32] = []
+        for c in chars {
+            guard let idx = b64Alphabet.firstIndex(of: c) else { return nil }
+            values.append(UInt32(idx))
+        }
+        var out: [UInt8] = []
+        var i = 0
+        while i + 4 <= values.count {
+            let n = values[i] << 18 | values[i + 1] << 12 | values[i + 2] << 6 | values[i + 3]
+            out.append(UInt8(truncatingIfNeeded: n >> 16))
+            out.append(UInt8(truncatingIfNeeded: n >> 8))
+            out.append(UInt8(truncatingIfNeeded: n))
+            i += 4
+        }
+        switch values.count - i {
+        case 2:
+            let n = values[i] << 18 | values[i + 1] << 12
+            out.append(UInt8(truncatingIfNeeded: n >> 16))
+        case 3:
+            let n = values[i] << 18 | values[i + 1] << 12 | values[i + 2] << 6
+            out.append(UInt8(truncatingIfNeeded: n >> 16))
+            out.append(UInt8(truncatingIfNeeded: n >> 8))
+        default: break
+        }
+        return out
+    }
+}

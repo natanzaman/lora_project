@@ -1,0 +1,451 @@
+{
+ "format": 1,
+ "max_age_ms": 86400000,
+ "max_future_ms": 600000,
+ "scenarios": [
+  {
+   "name": "basic_accept_then_duplicate",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000005,
+     "from_node": 1,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000006,
+     "from_node": 2,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000007,
+     "from_node": 1,
+     "msg_id": "0000000000000065",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000008,
+     "from_node": 1,
+     "msg_id": "0000000000000065",
+     "sent_at_ms": 1800000000003,
+     "expect": "duplicate",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000009,
+     "from_node": 2,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 3
+    }
+   ]
+  },
+  {
+   "name": "freshness_boundaries",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799913600000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1799913599999,
+     "expect": "stale",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000600000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000004",
+     "sent_at_ms": 1800000600001,
+     "expect": "future",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000005",
+     "sent_at_ms": 0,
+     "expect": "stale",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000006",
+     "sent_at_ms": 1073741824,
+     "expect": "stale",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "rejected_messages_are_not_remembered",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000600001,
+     "expect": "future",
+     "expect_size": 0
+    },
+    {
+     "now_ms": 1800000600001,
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000600001,
+     "expect": "accept",
+     "expect_size": 1
+    }
+   ]
+  },
+  {
+   "name": "entries_expire_after_max_age",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000001000,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000001000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800086400000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800086400001,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800086400001,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800086401001,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800086401001,
+     "expect": "accept",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "step1_runs_even_when_call_is_stale",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800086400001,
+     "from_node": 9,
+     "msg_id": "0000000000000009",
+     "sent_at_ms": 1800000000000,
+     "expect": "stale",
+     "expect_size": 0
+    }
+   ]
+  },
+  {
+   "name": "step1_runs_even_when_call_is_future",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800086400001,
+     "from_node": 9,
+     "msg_id": "0000000000000009",
+     "sent_at_ms": 1800087000002,
+     "expect": "future",
+     "expect_size": 0
+    }
+   ]
+  },
+  {
+   "name": "capacity_evicts_smallest_sent_at",
+   "capacity": 2,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999700,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1799999999800,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1799999999900,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1799999999800,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1799999999900,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999700,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999700,
+     "expect": "accept",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "capacity_ties_evict_oldest_insertion",
+   "capacity": 2,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "capacity_one",
+   "capacity": 1,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000010,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000010,
+     "expect": "duplicate",
+     "expect_size": 1
+    }
+   ]
+  },
+  {
+   "name": "extreme_ids",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "from_node": 4294967295,
+     "msg_id": "ffffffffffffffff",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 4294967295,
+     "msg_id": "ffffffffffffffff",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 0,
+     "msg_id": "0000000000000000",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 0,
+     "msg_id": "0000000000000000",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "from_node": 0,
+     "msg_id": "8000000000000000",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 3
+    }
+   ]
+  }
+ ]
+}

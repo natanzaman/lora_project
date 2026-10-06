@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""Verify the shared JSON vectors of spec section 10 against this reference implementation.
+
+    tools/ref_python/.venv/bin/python tools/ref_python/check_vectors.py [--dir DIR] [--allow-missing]
+
+Default DIR is <repo>/spec/vectors, resolved relative to this file. Exit code 0 only
+if every file is present (unless --allow-missing) and every case passed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from festy_mesh import envelope as env  # noqa: E402
+from festy_mesh import qr, replay  # noqa: E402
+from festy_mesh.crew import CrewKey  # noqa: E402
+
+FILES = ("crew_key.json", "envelope.json", "qr.json", "replay.json")
+
+_HEX_RE = re.compile(r"^(?:[0-9a-f]{2})*$")
+_MSG_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+_KEY_ID_RE = re.compile(r"^[0-9a-f]{8}$")
+
+
+class Reporter:
+    def __init__(self, fname: str) -> None:
+        self.fname = fname
+        self.cases = 0
+        self.groups: dict[str, int] = {}
+        self.failures: list[str] = []
+
+    def fail(self, case: str, what: str, expected: Any, got: Any) -> None:
+        self.failures.append(f"FAIL {self.fname} [{case}] {what}: expected {expected!r}, got {got!r}")
+
+    def run(self, case: str, fn: Callable[[], None], group: str) -> None:
+        """Run one case; any exception that is not a recorded mismatch is itself a failure."""
+        self.cases += 1
+        self.groups[group] = self.groups.get(group, 0) + 1
+        before = len(self.failures)
+        try:
+            fn()
+        except FormatError as e:
+            self.fail(case, "vector format", "spec section 10 format", str(e))
+        except Exception as e:  # noqa: BLE001 - report, never crash the whole run
+            if len(self.failures) == before:
+                self.fail(case, "unexpected exception", "no exception", f"{type(e).__name__}: {e}")
+
+
+class FormatError(Exception):
+    """The vector itself violates the section 10 format."""
+
+
+# ---- strict field parsers ------------------------------------------------------
+
+def get(d: dict, key: str) -> Any:
+    if not isinstance(d, dict) or key not in d:
+        raise FormatError(f"missing field {key!r}")
+    return d[key]
+
+
+def hexbytes(v: Any, field: str, length: int | None = None) -> bytes:
+    if not isinstance(v, str) or not _HEX_RE.match(v):
+        raise FormatError(f"{field} must be lowercase hex, got {v!r}")
+    b = bytes.fromhex(v)
+    if length is not None and len(b) != length:
+        raise FormatError(f"{field} must be {length} bytes, got {len(b)}")
+    return b
+
+
+def jint(v: Any, field: str, bits: int | None = None) -> int:
+    if not isinstance(v, int) or isinstance(v, bool):
+        raise FormatError(f"{field} must be a JSON integer, got {v!r}")
+    if bits is not None and not 0 <= v < (1 << bits):
+        raise FormatError(f"{field} out of u{bits} range: {v}")
+    return v
+
+
+def msg_id_int(v: Any, field: str = "msg_id") -> int:
+    if not isinstance(v, str) or not _MSG_ID_RE.match(v):
+        raise FormatError(f"{field} must be 16 lowercase hex digits, got {v!r}")
+    return int(v, 16)
+
+
+def key_id_int(v: Any, field: str = "key_id") -> int:
+    if not isinstance(v, str) or not _KEY_ID_RE.match(v):
+        raise FormatError(f"{field} must be 8 lowercase hex digits, got {v!r}")
+    return int(v, 16)
+
+
+def crew_key_of(case: dict) -> CrewKey:
+    return CrewKey(hexbytes(get(case, "crew_key"), "crew_key", 32))
+
+
+def body_from_json(type_name: str, body: Any) -> dict:
+    """Vector body -> internal dict (msg_id hex strings become ints)."""
+    if not isinstance(body, dict):
+        raise FormatError("body must be an object")
+    if type_name == "text":
+        return {"sent_at_ms": jint(get(body, "sent_at_ms"), "sent_at_ms"), "text": get(body, "text")}
+    if type_name == "receipts":
+        rs = get(body, "receipts")
+        if not isinstance(rs, list):
+            raise FormatError("receipts must be an array")
+        return {
+            "sent_at_ms": jint(get(body, "sent_at_ms"), "sent_at_ms"),
+            "receipts": [{"from_node": jint(get(r, "from_node"), "from_node", 32),
+                          "msg_id": msg_id_int(get(r, "msg_id"))} for r in rs],
+        }
+    if type_name == "roster_announce":
+        return {
+            "sent_at_ms": jint(get(body, "sent_at_ms"), "sent_at_ms"),
+            "uid": get(body, "uid"), "display_name": get(body, "display_name"),
+            "node_num": jint(get(body, "node_num"), "node_num"),
+        }
+    raise FormatError(f"unknown type {type_name!r}")
+
+
+def body_to_json(type_name: str, body: dict) -> dict:
+    if type_name == "receipts":
+        return {"sent_at_ms": body["sent_at_ms"],
+                "receipts": [{"from_node": r["from_node"], "msg_id": f"{r['msg_id']:016x}"}
+                             for r in body["receipts"]]}
+    return dict(body)
+
+
+def expect_eq(rep: Reporter, case: str, what: str, expected: Any, got: Any) -> None:
+    if expected != got:
+        rep.fail(case, what, expected, got)
+
+
+def expect_error(rep: Reporter, case: str, exc_type: type, code: str, fn: Callable[[], Any]) -> None:
+    """fn must raise exc_type with .code == code."""
+    try:
+        result = fn()
+    except exc_type as e:
+        expect_eq(rep, case, "error code", code, e.code)
+        return
+    except Exception as e:  # noqa: BLE001
+        rep.fail(case, "error", code, f"{type(e).__name__}: {e}")
+        return
+    rep.fail(case, "error", code, f"success: {result!r}")
+
+
+# ---- per-file checkers -----------------------------------------------------------
+
+def check_crew_key(data: dict, rep: Reporter) -> None:
+    for case in get(data, "cases"):
+        name = str(case.get("name"))
+
+        def one(case: dict = case, name: str = name) -> None:
+            key = crew_key_of(case)
+            expect_eq(rep, name, "key_id", get(case, "key_id"), key.key_id_hex)
+            key_id_int(case["key_id"])
+            expect_eq(rep, name, "envelope_key", get(case, "envelope_key"), key.envelope_key.hex())
+            expect_eq(rep, name, "channel_name", get(case, "channel_name"), key.channel_name)
+
+        rep.run(name, one, "cases")
+
+
+def check_envelope(data: dict, rep: Reporter) -> None:
+    for case in get(data, "seal_open"):
+        name = str(case.get("name"))
+
+        def seal_open(case: dict = case, name: str = name) -> None:
+            key = crew_key_of(case)
+            from_node = jint(get(case, "from_node"), "from_node", 32)
+            nonce = hexbytes(get(case, "nonce"), "nonce", 12)
+            type_name = get(case, "type")
+            body = body_from_json(type_name, get(case, "body"))
+            exp_msg_id = msg_id_int(get(case, "msg_id"))
+            exp = {k: hexbytes(get(case, k), k) for k in ("body_plaintext", "aad", "ciphertext", "envelope")}
+            exp_len = jint(get(case, "envelope_length"), "envelope_length")
+
+            sealed = env.seal_detailed(key, from_node, type_name, body, nonce)
+            for k in ("body_plaintext", "aad", "ciphertext", "envelope"):
+                expect_eq(rep, name, f"seal {k}", exp[k].hex(), sealed[k].hex())
+            expect_eq(rep, name, "seal msg_id", exp_msg_id, sealed["msg_id"])
+
+            got_type, got_msg_id, got_body = env.open_envelope(key, from_node, exp["envelope"])
+            expect_eq(rep, name, "open type", type_name, got_type)
+            expect_eq(rep, name, "open msg_id", f"{exp_msg_id:016x}", f"{got_msg_id:016x}")
+            expect_eq(rep, name, "open body", get(case, "body"), body_to_json(got_type, got_body))
+
+            expect_eq(rep, name, "envelope_length", exp_len, len(exp["envelope"]))
+            if len(exp["envelope"]) > 233:
+                rep.fail(name, "envelope size", "<= 233", len(exp["envelope"]))
+
+        rep.run(name, seal_open, "seal_open")
+
+    for case in get(data, "open_ok"):
+        name = str(case.get("name"))
+
+        def open_ok(case: dict = case, name: str = name) -> None:
+            key = crew_key_of(case)
+            from_node = jint(get(case, "from_node"), "from_node", 32)
+            data_bytes = hexbytes(get(case, "envelope"), "envelope")
+            type_name = get(case, "type")
+            exp_msg_id = msg_id_int(get(case, "msg_id"))
+            exp_body = body_from_json(type_name, get(case, "body"))
+            got_type, got_msg_id, got_body = env.open_envelope(key, from_node, data_bytes)
+            expect_eq(rep, name, "type", type_name, got_type)
+            expect_eq(rep, name, "msg_id", exp_msg_id, got_msg_id)
+            expect_eq(rep, name, "body", exp_body, got_body)
+
+        rep.run(name, open_ok, "open_ok")
+
+    for case in get(data, "open_errors"):
+        name = str(case.get("name"))
+
+        def open_err(case: dict = case, name: str = name) -> None:
+            key = crew_key_of(case)
+            from_node = jint(get(case, "from_node"), "from_node", 32)
+            data_bytes = hexbytes(get(case, "envelope"), "envelope")
+            expect_error(rep, name, env.EnvelopeError, get(case, "expect_error"),
+                         lambda: env.open_envelope(key, from_node, data_bytes))
+
+        rep.run(name, open_err, "open_errors")
+
+    for case in get(data, "seal_errors"):
+        name = str(case.get("name"))
+
+        def seal_err(case: dict = case, name: str = name) -> None:
+            key = crew_key_of(case)
+            from_node = jint(get(case, "from_node"), "from_node", 32)
+            nonce = hexbytes(get(case, "nonce"), "nonce")
+            type_name = get(case, "type")
+            body = get(case, "body")
+            # Bodies in error vectors may be deliberately invalid, so convert leniently:
+            # only the msg_id hex strings of receipts are rewritten to ints.
+            if type_name == "receipts" and isinstance(body, dict) and isinstance(body.get("receipts"), list):
+                body = dict(body)
+                body["receipts"] = [
+                    dict(r, msg_id=msg_id_int(r["msg_id"])) if isinstance(r, dict) and isinstance(r.get("msg_id"), str) else r
+                    for r in body["receipts"]
+                ]
+            expect_error(rep, name, env.EnvelopeError, get(case, "expect_error"),
+                         lambda: env.seal(key, from_node, type_name, body, nonce))
+
+        rep.run(name, seal_err, "seal_errors")
+
+
+def check_qr(data: dict, rep: Reporter) -> None:
+    for case in get(data, "encode"):
+        name = str(case.get("name"))
+
+        def enc(case: dict = case, name: str = name) -> None:
+            key = crew_key_of(case)
+            expect_eq(rep, name, "qr", get(case, "qr"), qr.encode_invite(key, get(case, "crew_name")))
+
+        rep.run(name, enc, "encode")
+
+    for case in get(data, "decode_ok"):
+        name = str(case.get("name"))
+
+        def dec(case: dict = case, name: str = name) -> None:
+            key, crew_name = qr.decode_invite(get(case, "qr"))
+            expect_eq(rep, name, "crew_key", get(case, "crew_key"), key.key_bytes.hex())
+            expect_eq(rep, name, "key_id", get(case, "key_id"), key.key_id_hex)
+            key_id_int(case["key_id"])
+            expect_eq(rep, name, "crew_name", get(case, "crew_name"), crew_name)
+
+        rep.run(name, dec, "decode_ok")
+
+    for case in get(data, "decode_errors"):
+        name = str(case.get("name"))
+
+        def dec_err(case: dict = case, name: str = name) -> None:
+            expect_error(rep, name, qr.InviteError, get(case, "expect_error"),
+                         lambda: qr.decode_invite(get(case, "qr")))
+
+        rep.run(name, dec_err, "decode_errors")
+
+
+def check_replay(data: dict, rep: Reporter) -> None:
+    def consts() -> None:
+        expect_eq(rep, "constants", "max_age_ms", get(data, "max_age_ms"), replay.MAX_AGE_MS)
+        expect_eq(rep, "constants", "max_future_ms", get(data, "max_future_ms"), replay.MAX_FUTURE_MS)
+
+    rep.run("constants", consts, "constants")
+
+    for sc in get(data, "scenarios"):
+        name = str(sc.get("name"))
+
+        def scenario(sc: dict = sc, name: str = name) -> None:
+            win = replay.ReplayWindow(capacity=jint(get(sc, "capacity"), "capacity"))
+            for i, step in enumerate(get(sc, "steps")):
+                label = f"{name} step {i}"
+                verdict = win.check(
+                    jint(get(step, "from_node"), "from_node", 32),
+                    msg_id_int(get(step, "msg_id")),
+                    jint(get(step, "sent_at_ms"), "sent_at_ms"),
+                    jint(get(step, "now_ms"), "now_ms"),
+                )
+                expect_eq(rep, label, "verdict", get(step, "expect"), verdict)
+                expect_eq(rep, label, "stored count", jint(get(step, "expect_size"), "expect_size"), len(win))
+
+        rep.run(name, scenario, "scenarios")
+
+
+# Anti-vacuity floor: a vector file that shrinks (or a group that silently
+# disappears) must fail, not pass with zero cases.
+MINIMUMS: dict[str, dict[str, int]] = {
+    "crew_key.json": {"cases": 8},
+    "envelope.json": {"seal_open": 20, "open_ok": 20, "open_errors": 50, "seal_errors": 15},
+    "qr.json": {"encode": 9, "decode_ok": 20, "decode_errors": 50},
+    "replay.json": {"scenarios": 10},
+}
+
+CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {
+    "crew_key.json": check_crew_key,
+    "envelope.json": check_envelope,
+    "qr.json": check_qr,
+    "replay.json": check_replay,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dir", type=Path, default=HERE.parent.parent / "spec" / "vectors",
+                    help="vector directory (default: <repo>/spec/vectors)")
+    ap.add_argument("--allow-missing", action="store_true", help="a missing vector file is not a failure")
+    args = ap.parse_args(argv)
+
+    ok = True
+    missing: list[str] = []
+    total_cases = 0
+    for fname in FILES:
+        path = args.dir / fname
+        if not path.is_file():
+            missing.append(fname)
+            print(f"{fname}: MISSING ({path})")
+            continue
+        rep = Reporter(fname)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data.get("format") != 1:
+                rep.fail("file", "format", 1, data.get("format"))
+            else:
+                CHECKERS[fname](data, rep)
+        except (OSError, ValueError, FormatError, AttributeError, TypeError) as e:
+            rep.fail("file", "load/parse", "valid vector file", f"{type(e).__name__}: {e}")
+        for group, minimum in MINIMUMS[fname].items():
+            if rep.groups.get(group, 0) < minimum:
+                rep.fail(group, "case count", f">= {minimum}", rep.groups.get(group, 0))
+        total_cases += rep.cases
+        for line in rep.failures:
+            print(line)
+        status = "OK" if not rep.failures else f"FAILED ({len(rep.failures)} mismatches)"
+        counts = ", ".join(f"{g}={n}" for g, n in rep.groups.items() if g != "constants")
+        print(f"{fname}: {rep.cases} cases checked ({counts}), {status}")
+        ok &= not rep.failures
+
+    if missing:
+        if args.allow_missing:
+            print(f"NOTE: {len(missing)} vector file(s) missing (allowed by --allow-missing): {', '.join(missing)}")
+        else:
+            print(f"FAIL: {len(missing)} vector file(s) missing: {', '.join(missing)}")
+            ok = False
+    print(f"{'PASS' if ok else 'FAIL'}: {total_cases} cases checked in {len(FILES) - len(missing)} file(s)")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

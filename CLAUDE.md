@@ -8,13 +8,14 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
 - `Sources/meshctl/`: macOS CLI for desktop tests.
 - `proto/meshtastic/`: git submodule pinned to Meshtastic protobufs `v2.8.1`. `proto/festy_mesh.proto`: our schema.
 - `spec/PROTOCOL.md` + `spec/vectors/*.json`: the over-the-air contract an Android client implements. **The spec is normative; fix the spec first, then the code.**
-- `tools/ref_python/`: independent Python reference implementation and vector checker (venv in `.venv`, gitignored).
+- `tools/ref_python/`: independent Python reference implementation and vector checker (venv in `.venv`, gitignored). `tools/vectors/generate.py` writes `spec/vectors/` from the spec.
 - `App/` + `project.yml`: demo app (XcodeGen), added in Phase 3.
 
 ## Commands
 - Build and test: `swift build`, `swift test`
 - Regenerate MeshProto: `tools/gen-proto.sh` (needs `brew install protobuf swift-protobuf`)
-- Python checker: `tools/ref_python/.venv/bin/python tools/ref_python/check_vectors.py` (run from the repo root)
+- Python checker: `tools/ref_python/.venv/bin/python tools/ref_python/check_vectors.py` (run from the repo root); Python unit tests: `cd tools/ref_python && .venv/bin/python -m unittest discover -s tests -t .`
+- Regenerate vectors (deterministic; independent of both implementations): `tools/ref_python/.venv/bin/python tools/vectors/generate.py`. Swift reads them from `spec/vectors/` (override with `MESHKIT_VECTOR_DIR`).
 - Regenerate the demo Xcode project (Phase 3 on): `xcodegen generate`
 
 ## Conventions (mirrors festy_app)

@@ -1,0 +1,305 @@
+"""FestyEnvelope seal/open and the three body types (spec sections 3-7).
+
+Dict form of bodies (mirrors the "body" objects of the vector JSON, except that
+msg_id is an int here, not a 16-hex string):
+
+    text:            {"sent_at_ms": int, "text": str}
+    receipts:        {"sent_at_ms": int, "receipts": [{"from_node": int, "msg_id": int}, ...]}
+    roster_announce: {"sent_at_ms": int, "uid": str, "display_name": str, "node_num": int}
+"""
+
+from __future__ import annotations
+
+import os
+import struct
+from typing import Any
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from . import protobuf_min as pb
+from .crew import CrewKey
+
+VERSION = 1
+MAX_PAYLOAD = 233
+NONCE_LEN = 12
+TAG_LEN = 16
+MAX_SENT_AT_MS = 1 << 42  # exclusive
+
+TYPE_IDS = {"text": 1, "receipts": 2, "roster_announce": 3}
+TYPE_NAMES = {v: k for k, v in TYPE_IDS.items()}
+
+MAX_TEXT_BYTES = 180
+MAX_RECEIPTS = 10
+MAX_UID_BYTES = 64
+MAX_NAME_BYTES = 32
+
+ERROR_CODES = (
+    "malformed", "unsupportedVersion", "unknownType", "badNonceLength",
+    "keyIdMismatch", "ciphertextTooShort", "authFailed", "malformedBody",
+    "invalidBody", "payloadTooLarge",
+)
+
+
+class EnvelopeError(Exception):
+    """code is one of ERROR_CODES (the exact spec strings)."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+# ---- body validation --------------------------------------------------------
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _u(v: Any, bits: int) -> bool:
+    return _is_int(v) and 0 <= v < (1 << bits)
+
+
+def _utf8_len(s: Any, lo: int, hi: int) -> bool:
+    """True if s is a str whose UTF-8 form (must be encodable) is lo..hi bytes."""
+    if not isinstance(s, str):
+        return False
+    try:
+        return lo <= len(s.encode("utf-8")) <= hi
+    except UnicodeEncodeError:  # lone surrogates are not valid UTF-8
+        return False
+
+
+def validate_body(type_name: str, body: Any) -> None:
+    """Raise EnvelopeError('invalidBody') unless body satisfies spec section 5."""
+    bad = EnvelopeError("invalidBody")
+    if type_name not in TYPE_IDS:
+        raise EnvelopeError("unknownType")
+    if not isinstance(body, dict):
+        raise bad
+    sent = body.get("sent_at_ms")
+    if not (_is_int(sent) and 0 <= sent < MAX_SENT_AT_MS):
+        raise bad
+    if type_name == "text":
+        if not _utf8_len(body.get("text"), 1, MAX_TEXT_BYTES):
+            raise bad
+    elif type_name == "receipts":
+        rs = body.get("receipts")
+        if not isinstance(rs, (list, tuple)) or not 1 <= len(rs) <= MAX_RECEIPTS:
+            raise bad
+        for r in rs:
+            if not (isinstance(r, dict) and _u(r.get("from_node"), 32) and _u(r.get("msg_id"), 64)):
+                raise bad
+    else:
+        if not _utf8_len(body.get("uid"), 1, MAX_UID_BYTES):
+            raise bad
+        if not _utf8_len(body.get("display_name"), 1, MAX_NAME_BYTES):
+            raise bad
+        node = body.get("node_num")
+        if not (_u(node, 32) and node != 0):
+            raise bad
+
+
+# ---- body encoding / decoding ------------------------------------------------
+
+def _opt_varint(field: int, v: int) -> bytes:
+    return pb.encode_varint_field(field, v) if v != 0 else b""
+
+
+def _opt_fixed32(field: int, v: int) -> bytes:
+    return pb.encode_fixed32_field(field, v) if v != 0 else b""
+
+
+def _opt_fixed64(field: int, v: int) -> bytes:
+    return pb.encode_fixed64_field(field, v) if v != 0 else b""
+
+
+def _opt_str(field: int, s: str) -> bytes:
+    return pb.encode_bytes_field(field, s.encode("utf-8")) if s else b""
+
+
+def encode_body(type_name: str, body: dict) -> bytes:
+    """Validate, then canonical plaintext (spec section 5). Raises invalidBody."""
+    validate_body(type_name, body)
+    out = _opt_varint(1, body["sent_at_ms"])
+    if type_name == "text":
+        out += _opt_str(2, body["text"])
+    elif type_name == "receipts":
+        for r in body["receipts"]:  # keep caller order
+            content = _opt_fixed32(1, r["from_node"]) + _opt_fixed64(2, r["msg_id"])
+            out += pb.encode_bytes_field(2, content)  # an all-zero receipt is still an entry
+    else:
+        out += (_opt_str(2, body["uid"]) + _opt_str(3, body["display_name"])
+                + _opt_fixed32(4, body["node_num"]))
+    return out
+
+
+def _expect(wt: int, want: int) -> None:
+    if wt != want:
+        raise EnvelopeError("malformedBody")
+
+
+def _decode_str(raw: int | bytes) -> str:
+    try:
+        return bytes(raw).decode("utf-8")  # strict: rejects invalid UTF-8
+    except UnicodeDecodeError:
+        raise EnvelopeError("malformedBody") from None
+
+
+def _decode_receipt(raw: bytes) -> dict:
+    r = {"from_node": 0, "msg_id": 0}
+    for field, wt, val in pb.iter_fields(raw):
+        if field == 1:
+            _expect(wt, pb.WT_FIXED32)
+            r["from_node"] = val
+        elif field == 2:
+            _expect(wt, pb.WT_FIXED64)
+            r["msg_id"] = val
+    return r
+
+
+def decode_body(type_name: str, plaintext: bytes) -> dict:
+    """Parse plaintext (malformedBody on failure), then validate (invalidBody).
+
+    Unknown body fields are skipped like in the envelope (section 3.2 applied to bodies).
+    """
+    try:
+        body = _parse_body(type_name, plaintext)
+    except pb.ProtoError:
+        raise EnvelopeError("malformedBody") from None
+    validate_body(type_name, body)
+    return body
+
+
+def _parse_body(type_name: str, plaintext: bytes) -> dict:
+    sent = 0
+    text = uid = name = ""
+    node = 0
+    receipts: list[dict] = []
+    for field, wt, val in pb.iter_fields(plaintext):
+        if field == 1:
+            _expect(wt, pb.WT_VARINT)
+            sent = val - (1 << 64) if val >= (1 << 63) else val  # int64
+        elif field == 2:
+            _expect(wt, pb.WT_LEN)
+            if type_name == "receipts":
+                receipts.append(_decode_receipt(val))
+            elif type_name == "text":
+                text = _decode_str(val)
+            else:
+                uid = _decode_str(val)
+        elif field == 3 and type_name == "roster_announce":
+            _expect(wt, pb.WT_LEN)
+            name = _decode_str(val)
+        elif field == 4 and type_name == "roster_announce":
+            _expect(wt, pb.WT_FIXED32)
+            node = val
+    if type_name == "text":
+        return {"sent_at_ms": sent, "text": text}
+    if type_name == "receipts":
+        return {"sent_at_ms": sent, "receipts": receipts}
+    return {"sent_at_ms": sent, "uid": uid, "display_name": name, "node_num": node}
+
+
+# ---- envelope ----------------------------------------------------------------
+
+def _check_node(from_node: int) -> None:
+    if not _u(from_node, 32):
+        raise ValueError("from_node must be a uint32")
+
+
+def build_aad(version: int, type_id: int, key_id: int, from_node: int) -> bytes:
+    """10 bytes: version, type, keyId BE, fromNode BE (spec section 4)."""
+    return struct.pack(">BBII", version, type_id, key_id, from_node)
+
+
+def msg_id_from_nonce(nonce: bytes) -> int:
+    return int.from_bytes(nonce[:8], "big")
+
+
+def encode_envelope(type_id: int, key_id: int, nonce: bytes, ciphertext: bytes) -> bytes:
+    """Canonical envelope (spec 3.1); raises payloadTooLarge above MAX_PAYLOAD."""
+    out = pb.encode_varint_field(1, VERSION) + pb.encode_varint_field(2, type_id)
+    out += _opt_fixed32(3, key_id)
+    out += pb.encode_bytes_field(4, nonce) + pb.encode_bytes_field(5, ciphertext)
+    if len(out) > MAX_PAYLOAD:
+        raise EnvelopeError("payloadTooLarge")
+    return out
+
+
+def seal_detailed(crew_key: CrewKey, from_node: int, type_name: str, body: dict,
+                  nonce: bytes | None = None) -> dict:
+    """Seal and return every intermediate: keys type_id, msg_id, nonce, body_plaintext,
+    aad, ciphertext (with tag) and envelope.
+
+    `nonce` is for test vectors ONLY. Production callers MUST pass None so a fresh
+    CSPRNG nonce is used; reusing a nonce under one key breaks AES-GCM.
+    """
+    _check_node(from_node)
+    plaintext = encode_body(type_name, body)  # validates (step 1)
+    if nonce is None:
+        nonce = os.urandom(NONCE_LEN)
+    elif len(nonce) != NONCE_LEN:
+        raise EnvelopeError("badNonceLength")
+    type_id = TYPE_IDS[type_name]
+    aad = build_aad(VERSION, type_id, crew_key.key_id, from_node)
+    ciphertext = AESGCM(crew_key.envelope_key).encrypt(bytes(nonce), plaintext, aad)
+    envelope = encode_envelope(type_id, crew_key.key_id, bytes(nonce), ciphertext)
+    return {
+        "type_id": type_id, "msg_id": msg_id_from_nonce(nonce), "nonce": bytes(nonce),
+        "body_plaintext": plaintext, "aad": aad, "ciphertext": ciphertext,
+        "envelope": envelope,
+    }
+
+
+def seal(crew_key: CrewKey, from_node: int, type_name: str, body: dict,
+         nonce: bytes | None = None) -> bytes:
+    """Seal a body into FestyEnvelope bytes. `nonce` is for test vectors only (see seal_detailed)."""
+    return seal_detailed(crew_key, from_node, type_name, body, nonce)["envelope"]
+
+
+def parse_envelope(data: bytes) -> dict:
+    """Decode the outer frame with spec 3.2 tolerance; absent fields take proto3 defaults.
+
+    Raises EnvelopeError('malformed') on any parse failure or wire-type mismatch.
+    """
+    env = {"version": 0, "type": 0, "key_id": 0, "nonce": b"", "ciphertext": b""}
+    wanted = {1: ("version", pb.WT_VARINT), 2: ("type", pb.WT_VARINT),
+              3: ("key_id", pb.WT_FIXED32), 4: ("nonce", pb.WT_LEN),
+              5: ("ciphertext", pb.WT_LEN)}
+    try:
+        for field, wt, val in pb.iter_fields(bytes(data)):
+            if field in wanted:
+                name, want = wanted[field]
+                if wt != want:
+                    raise EnvelopeError("malformed")
+                env[name] = val  # last wins
+    except pb.ProtoError:
+        raise EnvelopeError("malformed") from None
+    return env
+
+
+def open_envelope(crew_key: CrewKey, from_node: int, data: bytes) -> tuple[str, int, dict]:
+    """Open an envelope; returns (type_name, msg_id, body). Checks follow spec section 7 order.
+
+    Freshness and duplicates are NOT checked here (see replay.ReplayWindow).
+    """
+    _check_node(from_node)
+    env = parse_envelope(data)                                    # 1 malformed
+    if env["version"] != VERSION:                                 # 2
+        raise EnvelopeError("unsupportedVersion")
+    if env["type"] not in TYPE_NAMES:                             # 3
+        raise EnvelopeError("unknownType")
+    if len(env["nonce"]) != NONCE_LEN:                            # 4
+        raise EnvelopeError("badNonceLength")
+    if env["key_id"] != crew_key.key_id:                          # 5
+        raise EnvelopeError("keyIdMismatch")
+    if len(env["ciphertext"]) < TAG_LEN + 1:                      # 6
+        raise EnvelopeError("ciphertextTooShort")
+    aad = build_aad(env["version"], env["type"], env["key_id"], from_node)
+    try:                                                          # 7
+        plaintext = AESGCM(crew_key.envelope_key).decrypt(env["nonce"], env["ciphertext"], aad)
+    except InvalidTag:
+        raise EnvelopeError("authFailed") from None
+    type_name = TYPE_NAMES[env["type"]]
+    body = decode_body(type_name, plaintext)                      # 8, 9
+    return type_name, msg_id_from_nonce(env["nonce"]), body

@@ -202,9 +202,10 @@ Files in `spec/vectors/`, all JSON, UTF-8. Top-level key `"format": 1`. Hex fiel
 
 **`crew_key.json`**: `{"format":1, "cases":[{"name", "crew_key", "key_id", "envelope_key", "channel_name"}]}`. A checker derives the last three from `crew_key` and compares.
 
-**`envelope.json`**: `{"format":1, "seal_open":[...], "open_errors":[...], "seal_errors":[...]}`.
+**`envelope.json`**: `{"format":1, "seal_open":[...], "open_ok":[...], "open_errors":[...], "seal_errors":[...]}`.
 
 - `seal_open` case: `{"name", "crew_key", "from_node", "nonce", "type", "body", "msg_id", "body_plaintext", "aad", "ciphertext", "envelope", "envelope_length"}`. `type` is `"text"`, `"receipts"` or `"roster_announce"`. `body` per type: text `{"sent_at_ms", "text"}`; receipts `{"sent_at_ms", "receipts":[{"from_node", "msg_id"}]}`; roster `{"sent_at_ms", "uid", "display_name", "node_num"}`. A checker MUST (1) seal with the given `nonce` and compare `body_plaintext`, `aad`, `ciphertext`, `envelope` byte for byte, (2) open `envelope` and compare `type`, `msg_id`, `body`, and (3) assert `envelope_length == len(envelope) <= 233`.
+- `open_ok` case: `{"name", "crew_key", "from_node", "envelope", "type", "msg_id", "body"}`. Envelopes (and authenticated bodies) in valid but non-canonical protobuf encodings (section 3.2); opening MUST succeed and return exactly `type`, `msg_id` and `body`. Only decoding is checked; there is no re-seal.
 - `open_errors` case: `{"name", "crew_key", "from_node", "envelope", "expect_error"}`; opening MUST fail with exactly `expect_error`.
 - `seal_errors` case: `{"name", "crew_key", "from_node", "nonce", "type", "body", "expect_error"}`; sealing MUST fail with exactly `expect_error`.
 
