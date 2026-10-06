@@ -66,7 +66,15 @@ Fields in ascending field-number order, no unknown fields, minimal varints, defa
 
 ### 3.2 Decoding (decoders MUST accept these)
 
-Standard protobuf parsing: any field order, repeated singular fields (last wins), non-minimal varints, and unknown fields (skipped by wire type, never an error). Wire-type mismatch for a known field, truncation, or a bad length is `malformed`. Decoders MUST NOT require canonical form; only encoders produce it. Bytes that follow a version bump (section 3.3) are the way to make incompatible changes, not unknown fields.
+Standard protobuf parsing: any field order, repeated singular fields (last wins), non-minimal varints, and unknown fields (skipped by wire type, never an error). Decoders MUST NOT require canonical form; only encoders produce it. Edge cases, pinned so independent decoders agree:
+
+- Wire-type mismatch for a known field, truncation, or a length that runs past the end of the input is `malformed`.
+- Wire types 3 and 4 (groups), 6 and 7 (reserved), and field number 0 are `malformed`, even for unknown fields.
+- A varint longer than 10 bytes is `malformed`.
+- `version` and `type` are compared as the **full 64-bit** varint value, not truncated to 32 bits: a `version` of `2^32 + 1` is `unsupportedVersion`, not version 1; a `type` of `2^32 + 1` is `unknownType`.
+- An absent field has its proto3 default (0 or empty) and then fails the normal checks in section 7 (an empty input is `unsupportedVersion`; an absent `nonce` is `badNonceLength`; an absent `ciphertext` is `ciphertextTooShort`).
+- The same tolerance and the same edge cases apply to the plaintext bodies of section 5 (a failure there is `malformedBody`).
+- Open does not enforce the 233-byte limit on its input; that limit is a property of what is sent. Bytes that follow a version bump (section 3.3) are the way to make incompatible changes, not unknown fields.
 
 ### 3.3 Version
 
@@ -100,7 +108,7 @@ Canonical encodings (same rules as section 3.1: field order, minimal varints, de
 | 2 receipts | `ReceiptsBody` | `sent_at_ms` (1, varint), `receipts` (2, repeated `Receipt`) | `0 <= sent_at_ms < 2^42`; **1 to 10** receipts |
 | 3 roster announce | `RosterAnnounceBody` | `sent_at_ms` (1, varint), `uid` (2, string), `display_name` (3, string), `node_num` (4, fixed32) | `0 <= sent_at_ms < 2^42`; `uid` 1 to 64 bytes; `display_name` 1 to 32 bytes; both valid UTF-8; `node_num != 0` |
 
-`Receipt` is `from_node` (1, fixed32) then `msg_id` (2, fixed64, little-endian on the wire like all protobuf fixed64; `msg_id` is the **numeric** msgId, i.e. the BE reading of `nonce[0..8]` of the acknowledged envelope). A zero field is omitted, so a receipt is at most 14 bytes of content, 16 with its own tag and length. Receipt entries are an unordered set to the receiver; senders SHOULD keep the order given by the caller.
+`Receipt` is `from_node` (1, fixed32) then `msg_id` (2, fixed64, little-endian on the wire like all protobuf fixed64; `msg_id` is the **numeric** msgId, i.e. the BE reading of `nonce[0..8]` of the acknowledged envelope). A zero field is omitted, so a receipt is at most 14 bytes of content, 16 with its own tag and length. Receipt entries are an unordered set to the receiver; senders SHOULD keep the order given by the caller. A receipt whose `from_node` or `msg_id` is 0 is valid (a fully zero receipt encodes as the empty entry `12 00`).
 
 Wire tags for reference: `08` sent_at_ms; text `12`; receipts entries `12` (each followed by a length); roster `12` uid, `1a` display_name, `25` node_num; inside `Receipt` `0d` from_node, `11` msg_id.
 
@@ -122,7 +130,7 @@ The text cap of 180 bytes leaves exactly **1 byte** of headroom. Senders MUST re
 
 **Seal(crewKey, fromNode, type, body, nonce) -> envelope bytes**
 
-1. Validate `body` against section 5, else `invalidBody`.
+1. Validate `body` against section 5, else `invalidBody`. (This check comes before the nonce-length check: an invalid body with a bad nonce reports `invalidBody`; a test nonce that is not 12 bytes reports `badNonceLength`.)
 2. Derive `envelopeKey`, `keyId` (section 2).
 3. Serialize body canonically; build AAD; AES-256-GCM encrypt with `nonce`.
 4. Serialize the envelope canonically (section 3.1). If longer than 233 bytes, `payloadTooLarge`.
@@ -157,18 +165,20 @@ festymesh://join?v=1&id=<keyId, 8 lowercase hex>&k=<crew key, base64url>&n=<crew
 - `n`: the crew name, UTF-8, **1 to 32 bytes**, no control characters (U+0000 to U+001F, U+007F). Encoders percent-encode every byte that is not an unreserved character (`A-Z a-z 0-9 - . _ ~`) as `%` plus two **uppercase** hex digits. Space is `%20`; `+` is `%2B`.
 - Encoders MUST emit the parameters in the order `v`, `id`, `k`, `n`, with nothing before `festymesh://join?` and nothing after `n`'s value.
 
-Decoder rules (strict; no whitespace trimming, no fragment, no authority other than `join`):
+Decoder rules (strict; no whitespace trimming, no fragment, no authority other than `join`). Checks run **in the order of the table**, and the first failure is the reported error:
 
 | Step | Failure | Error |
 | --- | --- | --- |
 | Starts with exactly `festymesh://join?` | no | `badScheme` |
 | Contains `#` | yes | `malformed` |
-| Split on `&`, each item is `name=value` with a non-empty name; a parameter name appears twice | violation | `malformed` |
+| Split everything after `?` on `&`; each item is `name=value` with a non-empty name (so an empty query, an empty item such as a trailing `&`, and an item without `=` are all violations); a parameter name appears twice, even an unknown one | violation | `malformed` |
 | `v`, `id`, `k`, `n` all present (other parameters are ignored) | missing | `missingField` |
 | `v == "1"` | no | `unsupportedVersion` |
-| `k` is valid unpadded base64url (alphabet `A-Za-z0-9-_`) decoding to exactly 32 bytes | no | `badKey` |
+| `k` is valid unpadded base64url (alphabet `A-Za-z0-9-_`) decoding to exactly 32 bytes (decoders accept a final character whose unused low bits are non-zero; encoders always emit zero bits) | no | `badKey` |
 | `id` is exactly 8 hex digits (either case) and equals the derived `keyId` | no | `keyIdMismatch` (if not 8 hex digits: `malformed`) |
 | `n` percent-decodes (`%XX`, either case; `+` is a literal `+`, never a space) to 1 to 32 valid UTF-8 bytes without control characters | no | `badName` (a bad `%` escape is `badName`) |
+
+Only `n` is percent-decoded; `v`, `id` and `k` are compared as written. In `n`, a raw (unescaped) space, `/` or non-ASCII character is accepted as is. Control characters means exactly U+0000 to U+001F and U+007F (C1 controls are allowed).
 
 The QR carries the key in the clear: showing it is an invitation. Rotating the crew key means a new QR; there is no in-band rekey in version 1.
 
@@ -184,7 +194,7 @@ Radio links deliver duplicates (relays, retries) and an attacker can replay reco
 4. If `(fromNode, msgId)` is present: return `duplicate`.
 5. Insert the pair with its `sentAtMs` and an increasing insertion sequence number. While size exceeds `CAPACITY`, remove the entry with the smallest `(sentAtMs, insertion sequence)`. Return `accept`.
 
-Boundaries: a message exactly `MAX_AGE_MS` old is accepted; exactly `MAX_FUTURE_MS` ahead is accepted. Verdict strings are exact. The window SHOULD be persisted by the app so a restart does not reopen the replay hole; its serialization is not part of the wire contract.
+Step 1 runs on every call, including calls that return `stale` or `future`. A new entry that is the oldest at capacity is inserted and then immediately evicted by step 5; the verdict is still `accept`, and a later copy is accepted again. Boundaries: a message exactly `MAX_AGE_MS` old is accepted; exactly `MAX_FUTURE_MS` ahead is accepted. Verdict strings are exact. The window SHOULD be persisted by the app so a restart does not reopen the replay hole; its serialization is not part of the wire contract.
 
 ## 10. Test vectors
 
