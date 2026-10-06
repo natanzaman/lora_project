@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+// App-layer messages carried on Meshtastic PRIVATE_APP (256). The normative
+// byte layout, AAD and key derivation live in spec/PROTOCOL.md; this file is
+// only the schema. Hand-written codecs (Python, Kotlin) must match it exactly.
+
+package festy_mesh;
+
+option java_package = "app.festy.mesh.proto";
+option java_multiple_files = true;
+
+enum PayloadType {
+  PAYLOAD_TYPE_UNSPECIFIED = 0;
+  PAYLOAD_TYPE_TEXT = 1;
+  PAYLOAD_TYPE_RECEIPTS = 2;
+  PAYLOAD_TYPE_ROSTER_ANNOUNCE = 3;
+}
+
+// Outer, unencrypted frame. Tags are all <= 15 to keep each field header one byte.
+message FestyEnvelope {
+  // Wire format version. 1 for this spec.
+  uint32 version = 1;
+  // Selects the body message inside `ciphertext`; authenticated via AAD.
+  PayloadType type = 2;
+  // First 4 bytes of HKDF(crew key, "key-id"), big-endian. Picks the crew key.
+  fixed32 key_id = 3;
+  // 12 random bytes. The first 8 (big-endian) are the message id, so the
+  // envelope needs no separate msg_id field (saves 9 bytes of the 233 budget).
+  bytes nonce = 4;
+  // AES-256-GCM output: encrypted body bytes followed by the 16-byte tag.
+  bytes ciphertext = 5;
+}
+
+// Plaintext bodies (what is inside `ciphertext`). Each starts with sent_at_ms
+// so one freshness check covers every type.
+
+message TextBody {
+  // Sender's wall clock, ms since epoch. Used for replay freshness and ordering.
+  int64 sent_at_ms = 1;
+  // UTF-8, 1...180 bytes.
+  string text = 2;
+}
+
+// One acknowledged message: who sent it (Meshtastic node number) and its id.
+message Receipt {
+  fixed32 from_node = 1;
+  fixed64 msg_id = 2;
+}
+
+message ReceiptsBody {
+  int64 sent_at_ms = 1;
+  // 1...10 entries so the envelope stays under the 233-byte payload limit.
+  repeated Receipt receipts = 2;
+}
+
+// Maps a Meshtastic node number to a crew member.
+message RosterAnnounceBody {
+  int64 sent_at_ms = 1;
+  // App-level user id (a Firebase uid in festy). 1...64 UTF-8 bytes.
+  string uid = 2;
+  // 1...32 UTF-8 bytes.
+  string display_name = 3;
+  // The member's paired node, Meshtastic node number.
+  fixed32 node_num = 4;
+}

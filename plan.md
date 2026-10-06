@@ -1,0 +1,212 @@
+# Meshtastic mesh prototype: plan
+
+Source of truth for the lora_project. Copied from the approved Cursor plan (`meshtastic_mesh_prototype_bd3650c8`); this file is now the live copy. Update the Progress log at the end of every session.
+
+## Status
+
+| Phase | State |
+| --- | --- |
+| Hardware order | pending (user) |
+| Toolchain | done 2026-10-05 |
+| Scaffold (p0-scaffold) | done 2026-10-05 |
+| Phase 0 hardware bring-up | pending (needs devices) |
+| Phase 1 transport + session | pending |
+| Phase 2 crew protocol + crypto + spec | in progress: crypto/spec part done, policy part open (see Progress log) |
+| Phase 3 demo app | pending |
+| Phase 4 field | pending |
+
+# Meshtastic Mesh Prototype (standalone, festy-ready)
+
+## Key decisions
+
+- **The phone is the only interface; the LoRa node is a radio modem.** Reading and writing messages, the map and crew management all live in the app. The node only has to send and receive reliably (RF, routing, dedupe), and track and broadcast its own GPS position. So screenless nodes are fine: the target crew device is the Seeed SenseCAP Card Tracker T1000-E (screenless, single-band GPS, about 700 mAh). The newer MeshTracker X1 (dual-band GPS, 1100 mAh) is the preferred upgrade once it's in stock, and the code must not depend on either model. The T-Echo is the debug and relay node, and its screen shows link state, GPS fix and nearby nodes.
+
+## First hardware set (about $150, 915 MHz US versions)
+
+| Qty | Device | Role |
+|---|---|---|
+| 2 | SenseCAP Card Tracker T1000-E for Meshtastic (about $40 each) | Crew trackers; the two ends of the multi-hop line |
+| 1 | LILYGO T-Echo Plus, 915 MHz (about $69; BME280 version is fine, leave environment telemetry off) | Debug screen, middle relay, later the basecamp relay. 2400 mAh battery, 1/4-inch tripod mount |
+
+- Also needed: two iPhones (or one phone plus a Mac with USB running `meshctl` for the second end), a USB-C cable for each node, and a power bank each.
+- **Why T1000-E:** the MeshTracker X1 was not available to buy when the first set was ordered. The T1000-E is proven in the field. Its limits are single-band GPS (expect worse accuracy in crowds), a 700 mAh battery, a small internal antenna, and a proprietary magnetic charging cable (buy spares).
+- **Swap in the X1 later:** when available, add one or two X1s ($50, dual-band L1+L5 GPS, 1100 mAh, USB-C, IP66) and run the same Phase 4 tests. Its claims (accuracy CEP50 of 3 m or less, CEP95 of 10 m or less, up to 5 days of battery, 8 km line-of-sight) are Seeed's and unverified. It is new (July 2026) with a new LR2021 LoRa chip, so check Meshtastic release notes first.
+- **Why T-Echo Plus over the regular T-Echo or a Heltec V4:** about 3 times the battery for the same price, enclosed with GPS built in, and the same nRF52840 family as the trackers. It is thicker and heavier than the regular T-Echo (no official weight published), which doesn't matter for a relay and debug node. A Heltec V4 draws roughly 10 times the current and is only worth it as a plugged-in repeater.
+- **Not yet bought:** repeater or basecamp hardware (Heltec V4 or T114, RAK, Station G2). Add later if needed.
+- **Location comes from the node's GPS whenever a node is paired; the phone's GPS is used only when there is no node.** This keeps the phone's GPS off all day. See "Location source" below.
+- **Stack: native Swift package + spec, not React Native, Flutter, KMP or Rust.** `festy_app` is SwiftUI + Firebase (iOS 17+). The BLE and backend layer differs per OS no matter what, so the only shared contract is the over-the-air envelope format and crypto. That lives in `spec/PROTOCOL.md` + `spec/vectors/*.json`, checked by a Python reference implementation, so a future Kotlin client can match it byte for byte.
+- **UI-agnostic core.** `MeshKit` has no SwiftUI. It exposes `AsyncStream`s and plain `Sendable`/`Codable` value types (matching the FestyCore conventions: `Int64` ms timestamps, `lat`/`lng` doubles). The demo app can be thrown away.
+- **Dependencies:** `SwiftProtobuf` (same as the official Meshtastic iOS app) and Apple `CryptoKit`. festy_app requires approval before adding any SPM package, so `SwiftProtobuf` gets flagged at integration time.
+- **Corrections to the brief:**
+  - BLE service `6ba1b218-15a8-461f-9fa8-5dcae273eafd`; ToRadio (write) `f75c76d2-129e-4dad-a1dd-7866124401e7`; FromRadio (read) `2c55e69e-4993-11ed-b878-0242ac120002`; FromNum (notify) `ed9da18c-a800-4f66-a670-aa7547e34453`.
+  - The flow is: request MTU 512, send `want_config_id`, drain FromRadio until it returns empty, then subscribe to FromNum.
+  - Hop limit: keep it at 3 (the default), not 7. Seven hops floods a crowded festival channel.
+  - The node's private key can't be read by the phone, so app-layer E2E uses app identity keys kept in the Keychain. Meshtastic 2.5+ already encrypts DMs with per-node keys (PKI), so DMs use that first. App-layer DM ECDH is optional, later work.
+  - Payload budget: about 233 bytes per Meshtastic data packet.
+  - Docs: [Client API](https://meshtastic.org/docs/development/device/client-api/), [protobufs](https://github.com/meshtastic/protobufs), [JS SDK](https://github.com/meshtastic/web) (reference only).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph phone [Phone app]
+    UI["Demo UI (SwiftUI, disposable)"]
+    Core["MeshKit: Session, Policy, Crypto, Codec"]
+    Transport["MeshTransport protocol"]
+    BLE["BLETransport (CoreBluetooth)"]
+    Serial["SerialTransport (macOS USB, for desktop tests)"]
+    Mock["MockTransport (tests)"]
+  end
+  Node["Node as radio modem: RF, routing, dedupe, fallback GPS"]
+  Mesh["915 MHz mesh, hop limit 3"]
+  UI --> Core --> Transport
+  Transport --> BLE --> Node
+  Transport --> Serial --> Node
+  Transport --> Mock
+  Node --> Mesh
+```
+
+
+
+## Location source
+
+```mermaid
+flowchart TD
+  start{"Node paired and connected?"}
+  start -->|yes| nodeGps["Node GPS: node broadcasts its own position natively on the crew channel. Phone GPS stays off."]
+  start -->|no| phoneGps["Phone GPS (CoreLocation). In festy: the existing Firebase live path. No mesh without a node."]
+```
+
+- **The node does the broadcasting itself, with no phone in the loop.** Its Meshtastic position module sends `POSITION_APP` on the crew channel on a timer plus "smart" movement triggers: `position_broadcast_secs` 600, smart broadcast on, minimum distance about 25 m. The phone doesn't need to wake up, and positions keep flowing even if the app is killed or the phone dies. This also makes the throttling policy a node setting instead of app logic.
+- **Encryption for positions is the crew channel's PSK, not the app envelope.** Native position packets can't carry our envelope. To keep this equal to the brief's crew key, the crew channel PSK *is* the crew key: a random 256-bit key, shared by QR, used only by that crew. The public mesh key is never used for crew data. Text messages still get the app-layer envelope on top.
+- **"Where are you" ping:** the app sends a native position request (`POSITION_APP` with `want_response`) to a friend's node, and the node answers from its own GPS without waking that friend's phone.
+- **My own dot on the map** comes from my node's position, which arrives over BLE in NodeInfo and position updates. The phone's GPS is only switched on when there's no node, or for a short foreground-only precise view if one is added later.
+- **Mapping node to person:** when a member joins or pairs a node, their app sends a `RosterAnnounce` envelope (uid, display name, node number). Receivers then attribute that node's native positions to that member.
+- **Battery moves to the node.** The T1000-E's roughly 700 mAh battery then has to cover GPS and LoRa, so the GPS fix rate matters a lot. The GPS update interval is tuned together with the broadcast interval, and measured in Phase 4.
+
+## App envelope
+
+App payloads go out on `PortNum.PRIVATE_APP` (256) as an encrypted `FestyEnvelope` (protobuf, `proto/festy_mesh.proto`): version, type, keyId (4 bytes), msgId, nonce (12 bytes), then ciphertext + tag (AES-256-GCM, available natively on both iOS and Android). The plaintext carries one of:
+
+- **Text message:** at most 180 bytes.
+- **Receipts:** the `msgId`s this member has received, batched.
+- **RosterAnnounce:** uid, display name, node number.
+
+## Delivery and reliability
+
+Because the node is only a modem, reliability lives in `MeshKit`:
+
+- **Locations: native node broadcasts, newest wins.** No retries, since a stale position is worthless. Receivers keep the newest position time per node.
+- **Text messages: tracked delivery.** Each message has a `msgId` and goes through the states queued, handed to node, heard on mesh, delivered.
+  - "Heard on mesh" comes from Meshtastic `want_ack`. On a channel broadcast, that only means a neighbour rebroadcast the packet, not that the recipient got it.
+  - "Delivered" comes from app-level receipts. Positions are now native packets, so receipts can't ride along on them. Instead, recipients send one batched `Receipts` envelope a few seconds after a burst of messages, which keeps the extra airtime small.
+  - The sender retries a limited number of times with backoff if there's no receipt.
+- **Phone disconnected from its node:** the phone keeps an outbound queue on disk and sends it on reconnect. The node buffers inbound data packets (the FromRadio queue keeps every data packet, but only the latest position per node), and the app drains them on reconnect.
+- **Size limits enforced at send time:** text is capped at 180 bytes, with no chunking.
+
+## Repo layout (`/Users/natanzamanzadeh/lora_project`)
+
+- `[Package.swift](Package.swift)`: `MeshProto` (generated), `MeshKit`, `meshctl` (macOS CLI); platforms iOS 17 and macOS 14; Swift 5 mode.
+- `[proto/meshtastic](proto/meshtastic)` (git submodule pinned to the firmware release on the nodes) and `[proto/festy_mesh.proto](proto/festy_mesh.proto)`.
+- `[Sources/MeshKit/](Sources/MeshKit/)`: `Transport/`, `Session.swift` (handshake, NodeDB, send queue, acks), `Crew/` (key, QR payload, envelope crypto, replay window, roster), `Location/` (`LocationSource` protocol with `NodeLocationSource` and `PhoneLocationSource`, plus the selector between them), `NodeConfig.swift` (pushes the crew channel and position settings to the node), `Diagnostics.swift`.
+- `[App/](App/)` + `project.yml` (XcodeGen, same as festy): demo app.
+- `[spec/](spec/)`, `[tools/ref_python/](tools/ref_python/)` (vector checker + desktop peer using the `meshtastic` Python library), `[tools/configure-node.sh](tools/configure-node.sh)`.
+- `[plan.md](plan.md)` with a Progress log, plus `CLAUDE.md`/`AGENTS.md` (same conventions as festy).
+
+## Build order (devices take days to arrive)
+
+Work that needs no hardware starts now; hardware phases follow when the nodes land.
+
+1. **Now, no hardware:** toolchain, scaffold, `MeshProto` generated from the protobufs, Phase 2 crypto and spec (Swift and Python vectors), Phase 1 session logic against `MockTransport` and recorded fixtures (the Python `meshtastic` library or Meshtastic's published captures can supply fixtures).
+2. **Devices arrive:** Phase 0 bring-up and the critical position-channel spike. Record real FromRadio captures and add them as fixtures.
+3. **Then:** Phase 1 BLE transport, first on macOS (CoreBluetooth works on a Mac, so `meshctl` can test BLE without an iPhone), then on a real iPhone. The iOS Simulator has no Bluetooth, so BLE can't be tested there.
+4. **Then:** Phase 3 demo app, then Phase 4 field tests.
+
+## Working rules (same as festy)
+
+- One phase per session, ending with a Progress log line in `plan.md` and a commit.
+- A phase is done only when `swift test` passes, the app builds, and its checks pass. Anything needing a real phone, a real node or an outdoor test is logged as UNVERIFIED rather than claimed.
+- Never hand-edit the Xcode project; run `xcodegen generate`. No dependencies beyond `SwiftProtobuf` without asking.
+- Don't add anything to `festy_app` during this plan.
+
+## Toolchain (checked on this Mac)
+
+- Present: Xcode 16.4, Swift 6.1.2 (use Swift 5 language mode), `xcodegen` 2.46, Python 3.13, `iPhone 16 Pro` simulators.
+- Installed 2026-10-05: `protoc` 36.2 and `protoc-gen-swift` 1.38.1 (`brew install protobuf swift-protobuf`); Python venv `tools/ref_python/.venv` with `cryptography` only (the `meshtastic` pip package is deferred to the hardware phase).
+- Regenerate MeshProto with `tools/gen-proto.sh` (generated files are committed).
+
+## Prototype is done when
+
+- Two phones, each paired to its own node, show each other's positions on a map and exchange text with tracked delivery, with the app killed or the phone locked on one side.
+- Multi-hop works across the T-Echo Plus relay.
+- Node battery and position accuracy are measured for both models.
+- `spec/PROTOCOL.md` and the test vectors let someone write an Android client without reading the Swift code.
+
+## Phases
+
+**Phase 0: Hardware bring-up (no code).**
+
+- Flash all three nodes to the current stable firmware, region US.
+- Write a repeatable `configure-node.sh` (meshtastic CLI) that sets:
+  - the crew channel;
+  - the public default channel kept as a channel that still relays;
+  - native position broadcasts off on the public channel (privacy);
+  - BLE PIN pairing;
+  - device role `CLIENT`, so the node still relays for others (not `CLIENT_MUTE`);
+  - node GPS on, with smart position broadcast (600 s timer, about 25 m minimum distance) at full precision on the crew channel.
+- **Critical spike, because the location design depends on it:** confirm which channel the node's native position broadcast goes out on.
+  - If it only goes out on the primary channel, make the crew channel the primary, keep the LongFast modem preset, and pin the frequency slot to the US default so public nodes still relay us.
+  - Also confirm that strangers' default-preset nodes relay crew packets they can't decrypt (`rebroadcast_mode` ALL).
+  - Confirm that a native position request gets an answer from a node whose phone is off.
+- Set environment telemetry off explicitly (the BME280 version of the T-Echo Plus must behave like a node without the sensor).
+- Measure node battery drain with GPS on at the chosen intervals (on both the T1000-E and the T-Echo Plus).
+- Write the results to `docs/hardware.md`.
+
+**Phase 1: Transport + session.**
+
+- `MeshTransport` protocol with BLE, Serial and Mock implementations.
+- Handshake and drain loop; write queue; reconnect with backoff; CoreBluetooth state restoration and the `bluetooth-central` background mode.
+- `meshctl` can list nodes, send text, and watch packets, over USB serial or over BLE on macOS.
+- Tests run on recorded FromRadio fixtures.
+
+**Phase 2: Crew protocol + crypto + spec.**
+
+- Crew key: 256-bit random key; QR payload holds the key, keyId and crew name. The same key is the crew channel PSK, and `NodeConfig` writes it to the node when you join.
+- Envelope encrypt/decrypt; replay and dedupe window keyed by (sender, msgId); size-budget tests.
+- `RosterAnnounce` maps node numbers to members; `Receipts` are batched.
+- Location sources: `NodeLocationSource` parses native positions (mine over BLE, friends' over the mesh). `PhoneLocationSource` (CoreLocation) is started only when no node is connected. Tests cover the selector switching both ways.
+- `spec/PROTOCOL.md` and JSON test vectors, checked by both `swift test` and the Python reference implementation.
+
+**Phase 3: Demo app.**
+
+- Pair with a node; create or join a crew by QR (this configures the node's crew channel); MapKit view of crew members, with my dot taken from my node; "where are you" ping as a native position request; text messages.
+- Status panel: link state, location source (node or phone), node battery and GPS fix state, `channelUtilization`/`airUtilTx`, hops away, last heard.
+- Airtime policy: if channel utilization goes above 25%, the app raises the node's broadcast interval and limits pings and retries.
+
+**Phase 4: Field reliability.**
+
+- Diagnostics log (JSONL) on each phone.
+- Test matrix with pass criteria written in `docs/field-tests.md`:
+  - range in open ground and in a crowd;
+  - phone locked for 60 min while still receiving;
+  - phone battery over 4 hours with a node paired, compared with phone-GPS mode;
+  - node battery over a full day at the chosen intervals, and position accuracy compared with the phone's GPS;
+  - phone off or app killed: friends still see the node's position, and pings are still answered;
+  - reconnect after the node goes out of range;
+  - delivery rate and latency at fixed distances.
+- Text delivery: share of messages reaching "delivered", and time to delivery, including messages sent while the recipient's phone was disconnected from its node.
+- Multi-hop: place the two T1000-Es out of range of each other with the T-Echo between them as the relay, ideally mounted high on its tripod thread (only the two ends need phones). Check hop counts and delivery across it.
+- T1000-E vs T-Echo Plus (and vs X1 once available): compare position accuracy against the phone's GPS (open sky, crowd; worn on a lanyard and in a pocket), range, and battery drain at the chosen intervals.
+- Heltec V3/V4 works as a repeater later, but it is ESP32-based and draws more power, so only use it plugged in.
+
+**Later (not in this plan): festy integration.**
+
+- Move `MeshKit` in as a sibling SPM target, or vendor it into FestyCore. Needs approval for `SwiftProtobuf`.
+- Feed mesh positions into the existing "newer `fixTs` wins" merge between `live` and `relayed`. When a node is paired, festy's `LocationManager` stops continuous phone GPS, and any phone with signal can upload the node positions it hears to `relayed/` (that upload is network only, no GPS). With no node, festy keeps its current phone-GPS behaviour.
+- Derive the mesh crew key from the festy crew: hand it out through Firebase while online, with QR as the offline fallback.
+- This replaces the Multipeer relay planned for festy phase 4. Android follows the spec + vectors.
+
+## Progress log
+
+Newest last. One line per session: date, phase, what is done, what is UNVERIFIED.
+
