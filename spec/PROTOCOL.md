@@ -104,7 +104,7 @@ Canonical encodings (same rules as section 3.1: field order, minimal varints, de
 
 Wire tags for reference: `08` sent_at_ms; text `12`; receipts entries `12` (each followed by a length); roster `12` uid, `1a` display_name, `25` node_num; inside `Receipt` `0d` from_node, `11` msg_id.
 
-The `2^42` bound on `sent_at_ms` (year 2109) caps its varint at 6 bytes, which the size budget (section 6) depends on. Strings MUST be valid UTF-8 and MUST NOT be normalised or trimmed by the protocol layer; UI may validate more.
+The `2^42` bound on `sent_at_ms` (year 2109) caps its varint at 6 bytes, which the size budget (section 6) depends on. Strings MUST be valid UTF-8 (a decoder that finds invalid UTF-8 reports `malformedBody`, because protobuf parsers reject it before limits are checked) and MUST NOT be normalised or trimmed by the protocol layer; UI may validate more.
 
 ## 6. Size budget
 
@@ -138,7 +138,7 @@ The text cap of 180 bytes leaves exactly **1 byte** of headroom. Senders MUST re
 | 5 | `key_id` differs from this crew's `keyId` | `keyIdMismatch` |
 | 6 | `ciphertext` shorter than 17 bytes | `ciphertextTooShort` |
 | 7 | GCM authentication fails (wrong key, wrong `fromNode`, any tampered byte of nonce, ciphertext, version, type or key_id) | `authFailed` |
-| 8 | Body protobuf parse fails | `malformedBody` |
+| 8 | Body protobuf parse fails, including invalid UTF-8 in a string field (proto3 strings must be valid UTF-8) | `malformedBody` |
 | 9 | Body violates section 5 limits | `invalidBody` |
 
 Open does **not** check freshness or duplicates; the caller then runs the replay window (section 9) with the returned `sent_at_ms` and `(fromNode, msgId)`, and only inserts into the window after Open succeeded. A message that fails to open MUST NOT touch the window.
