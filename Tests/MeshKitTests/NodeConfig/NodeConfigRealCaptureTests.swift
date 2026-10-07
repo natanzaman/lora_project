@@ -1,0 +1,134 @@
+import Foundation
+import MeshProto
+import XCTest
+@testable import MeshKit
+
+/// Phase 0's real config download (`Tests/Fixtures/real/`, node A on firmware 2.7.26,
+/// configured crew-only by `tools/configure-node.sh` with a throwaway key) replayed
+/// through `Session` and checked against `NodeConfigPlan`. The capture's PSK and PIN
+/// are zeroed and its crew key is not in the repo, so only the channel name and PSK
+/// may differ: every other setting must already match the plan.
+final class NodeConfigRealCaptureTests: XCTestCase {
+    private let crewKey = try! CrewKey(bytes: Data((0..<32).map { UInt8($0) }))
+    private let nodeA: UInt32 = 0xF1B1_CEFE
+
+    private struct Entry: Decodable {
+        let dir: String
+        let file: String?
+    }
+
+    private func captureFrames(_ name: String) throws -> [FromRadio] {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Fixtures/real/\(name)").standardizedFileURL
+        let index = try String(contentsOf: dir.appendingPathComponent("index.jsonl"), encoding: .utf8)
+        return try index.split(separator: "\n").compactMap { line in
+            let entry = try JSONDecoder().decode(Entry.self, from: Data(line.utf8))
+            guard entry.dir == "from", let file = entry.file else { return nil }
+            return try FromRadio(serializedBytes: Data(contentsOf: dir.appendingPathComponent(file)))
+        }
+    }
+
+    private func split(_ frames: [FromRadio]) throws -> (handshake: [FromRadio], live: [FromRadio]) {
+        let end = try XCTUnwrap(frames.firstIndex { if case .configCompleteID? = $0.payloadVariant { true } else { false } })
+        return (Array(frames[...end]), Array(frames[(end + 1)...]))
+    }
+
+    private func readyRig(_ handshake: [FromRadio]) async -> SessionRig {
+        let rig = await SessionRig.make()
+        rig.node.myNodeNum = nodeA
+        rig.node.scriptedHandshake = handshake
+        await rig.startAndWaitReady()
+        return rig
+    }
+
+    func testRealCrewOnlyNodeDiffersOnlyInTheRedactedChannel() async throws {
+        let (handshake, _) = try split(captureFrames("handshake-and-traffic"))
+        let rig = await readyRig(handshake)
+        let me = await rig.session.myNode()
+        XCTAssertEqual(me?.nodeNum, nodeA)
+
+        let report = try await NodeConfigExecutor(session: rig.session, clock: rig.clock)
+            .check(crewKey: crewKey, options: NodeConfigOptions())
+        XCTAssertEqual(report.differs, ["channel[0].name", "channel[0].psk"])
+        XCTAssertTrue(report.written.isEmpty)
+        XCTAssertTrue(rig.node.adminReceived.isEmpty, "check-only writes nothing")
+
+        let current = await rig.session.nodeConfigState()
+        let state = try XCTUnwrap(current)
+        XCTAssertTrue(state.enabledExtraChannels.isEmpty)
+        XCTAssertEqual(state.channel(0).settings.name, "fm24e06ac2")
+        XCTAssertEqual(state.bluetooth.mode, .fixedPin)
+    }
+
+    /// The same download with the capture's own channel values put back as the plan's:
+    /// nothing differs, so the plan matches what `configure-node.sh` wrote on a real node.
+    func testRealCrewOnlyNodeMatchesThePlanWhenTheChannelMatches() async throws {
+        var (handshake, _) = try split(captureFrames("handshake-and-traffic"))
+        for i in handshake.indices {
+            guard case .channel(var c)? = handshake[i].payloadVariant, c.index == 0 else { continue }
+            c.settings.name = crewKey.channelName
+            c.settings.psk = crewKey.channelPSK
+            handshake[i].channel = c
+        }
+        let rig = await readyRig(handshake)
+        let report = try await NodeConfigExecutor(session: rig.session, clock: rig.clock)
+            .check(crewKey: crewKey, options: NodeConfigOptions())
+        XCTAssertEqual(report.differs, [])
+        XCTAssertTrue(report.isConfigured)
+    }
+
+    /// A dump that lost a channel frame: the slot may be enabled (an SOS channel), so
+    /// direct packets stay refused, and the executor will not plan against the gap.
+    func testMissingChannelSlotBlocksDirectPacketsAndConfig() async throws {
+        let (full, _) = try split(captureFrames("handshake-and-traffic"))
+        let handshake = full.filter { if case .channel(let c)? = $0.payloadVariant { c.index != 1 } else { true } }
+        XCTAssertEqual(handshake.count, full.count - 1)
+        let rig = await readyRig(handshake)
+        rig.node.emulatesAdmin = true
+
+        let direct = await sessionThrownError { try await rig.sendPacket(to: Fixtures.friendNodeNum, wantAck: false) }
+        XCTAssertEqual(direct as? PacketSendError, .extraChannelEnabled)
+        _ = try await rig.sendPacket(to: MeshKit.broadcastNode, wantAck: false)
+
+        let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
+        let check = await sessionThrownError { _ = try await executor.check(crewKey: self.crewKey) }
+        XCTAssertEqual(check as? NodeConfigError, .incompleteConfig)
+        let removal = await sessionThrownError { _ = try await executor.removeExtraChannels() }
+        XCTAssertEqual(removal as? NodeConfigError, .incompleteConfig)
+        XCTAssertEqual(rig.node.wantConfigNonces.count, 3, "one re-read per operation")
+        XCTAssertTrue(rig.node.adminReceived.isEmpty)
+    }
+
+    /// Without our own `NodeInfo.user`, `set_owner` would send a guessed `is_licensed`.
+    func testMissingOwnUserWritesNothing() async throws {
+        let (full, _) = try split(captureFrames("handshake-and-traffic"))
+        let handshake = full.filter { if case .nodeInfo(let n)? = $0.payloadVariant { n.num != nodeA } else { true } }
+        XCTAssertEqual(handshake.count, full.count - 1)
+        let rig = await readyRig(handshake)
+        rig.node.emulatesAdmin = true
+
+        let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
+        let error = await sessionThrownError {
+            _ = try await executor.apply(
+                crewKey: self.crewKey, options: NodeConfigOptions(ownerLongName: "Crew A", ownerShortName: "CRWA"))
+        }
+        XCTAssertEqual(error as? NodeConfigError, .incompleteConfig)
+        XCTAssertTrue(rig.node.adminReceived.isEmpty)
+    }
+
+    /// Live traffic from the same capture: strangers' undecryptable packets (channel
+    /// hashes) never surface, and anything from node A is marked as our own echo.
+    func testRealLiveTrafficEchoesAndChannelHashes() async throws {
+        let (handshake, live) = try split(captureFrames("handshake-and-traffic"))
+        let rig = await readyRig(handshake)
+        let packets = live.filter { if case .packet? = $0.payloadVariant { true } else { false } }
+        let ownBroadcasts = packets.filter { $0.packet.from == nodeA }.count
+        XCTAssertGreaterThan(ownBroadcasts, 0, "the capture holds A's own telemetry echoes")
+        XCTAssertGreaterThan(packets.count, ownBroadcasts, "and strangers' undecryptable packets")
+        rig.emit(live.map { .fromRadio($0) })
+        await rig.received.waitForCount(packets.filter { if case .decoded? = $0.packet.payloadVariant { true } else { false } }.count)
+        XCTAssertFalse(rig.received.items.contains { $0.channel > 7 })
+        XCTAssertEqual(rig.received.items.filter(\.isFromMe).count, ownBroadcasts)
+        XCTAssertTrue(rig.received.items.filter { $0.from != nodeA }.allSatisfy { !$0.isFromMe })
+    }
+}

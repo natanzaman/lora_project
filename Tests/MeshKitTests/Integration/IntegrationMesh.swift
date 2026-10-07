@@ -24,12 +24,53 @@ enum IntegrationHash {
         return z ^ (z >> 31)
     }
 
+    static func combine(seed: UInt64, _ parts: [UInt64]) -> UInt64 {
+        var h = mix(seed)
+        for p in parts { h = mix(h ^ mix(p)) }
+        return h
+    }
+
     /// A value in [0, 1) that depends only on `seed` and `parts`, not on call order,
     /// so a rule built on it stays deterministic however the tasks interleave.
     static func unit(seed: UInt64, _ parts: UInt64...) -> Double {
-        var h = mix(seed)
-        for p in parts { h = mix(h ^ mix(p)) }
-        return Double(h >> 11) / Double(1 << 53)
+        Double(combine(seed: seed, parts) >> 11) / Double(1 << 53)
+    }
+
+    /// FNV-1a over the bytes, then mixed.
+    static func digest(_ data: Data) -> UInt64 {
+        var h: UInt64 = 0xCBF2_9CE4_8422_2325
+        for byte in data { h = (h ^ UInt64(byte)) &* 0x0000_0100_0000_01B3 }
+        return mix(h)
+    }
+}
+
+/// SplitMix64 stream. Each endpoint gets its own streams, and each stream is read by
+/// one sequential caller, so the values it hands out do not depend on scheduling.
+final class IntegrationRandom: @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    /// Stream `stream` of endpoint `index` under `seed`.
+    convenience init(seed: UInt64, endpoint index: Int, stream: UInt64) {
+        self.init(seed: IntegrationHash.combine(seed: seed, [UInt64(index), stream]))
+    }
+
+    func next() -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        defer { state &+= 0x9E37_79B9_7F4A_7C15 }
+        return IntegrationHash.mix(state)
+    }
+
+    func unit() -> Double { Double(next() >> 11) / Double(1 << 53) }
+
+    func bytes(_ count: Int) -> Data {
+        var out = Data()
+        while out.count < count {
+            withUnsafeBytes(of: next().bigEndian) { out.append(contentsOf: $0) }
+        }
+        return out.prefix(count)
     }
 }
 
@@ -75,6 +116,11 @@ final class IntegrationUpdateLog: @unchecked Sendable {
     var items: [DeliveryUpdate] {
         lock.lock(); defer { lock.unlock() }
         return stored
+    }
+
+    var count: Int {
+        lock.lock(); defer { lock.unlock() }
+        return stored.count
     }
 
     var incomingTexts: [IncomingText] {
@@ -182,6 +228,13 @@ struct IntegrationAirPacket: Sendable, Equatable {
     /// The envelope's msgId when it opens under the mesh key.
     var msgId: UInt64?
     var timeMs: Int64
+    /// Stable content key: the opened body (plus msgId for texts) for crew envelopes,
+    /// the payload bytes otherwise. Not the raw envelope: receipts are sealed under a
+    /// CSPRNG nonce, so their bytes differ on every run.
+    var digest: UInt64
+    /// How many times this `digest` from this sender was already carried to `to`
+    /// (0 in `sourcePackets`). A retry repeats the content, so this tells attempts apart.
+    var occurrence: Int
 }
 
 enum IntegrationFate: Sendable, Equatable {
@@ -215,26 +268,28 @@ enum IntegrationRules {
         { p in p.timeMs >= start && p.timeMs < end ? .drop : .deliver }
     }
 
-    /// Independent per-packet loss, deterministic in (`seed`, packet).
+    /// Independent per-copy loss, deterministic in (`seed`, sender, destination, content,
+    /// occurrence). Packet ids are left out on purpose: they depend on which engine loop
+    /// wrote first.
     static func randomLoss(_ probability: Double, seed: UInt64) -> IntegrationRule {
-        { p in
-            IntegrationHash.unit(seed: seed, UInt64(p.from), UInt64(p.id), UInt64(p.to)) < probability
-                ? .drop : .deliver
-        }
+        { p in unit(seed, p) < probability ? .drop : .deliver }
     }
 
-    /// Loss, duplication and delay mixed, deterministic in (`seed`, packet).
+    /// Loss, duplication and delay mixed, keyed like `randomLoss`.
     static func chaos(loss: Double, duplicate: Double, delay: Double, maxDelayMs: Int64, seed: UInt64) -> IntegrationRule {
         { p in
-            let r = IntegrationHash.unit(seed: seed, UInt64(p.from), UInt64(p.id), UInt64(p.to))
+            let r = unit(seed, p)
             if r < loss { return .drop }
             if r < loss + duplicate { return .duplicate(extra: 1) }
             if r < loss + duplicate + delay {
-                let d = IntegrationHash.unit(seed: seed &+ 1, UInt64(p.from), UInt64(p.id), UInt64(p.to))
-                return .delay(ms: Int64(d * Double(maxDelayMs)) + 1)
+                return .delay(ms: Int64(unit(seed &+ 1, p) * Double(maxDelayMs)) + 1)
             }
             return .deliver
         }
+    }
+
+    private static func unit(_ seed: UInt64, _ p: IntegrationAirPacket) -> Double {
+        IntegrationHash.unit(seed: seed, UInt64(p.from), UInt64(p.to), p.digest, UInt64(p.occurrence))
     }
 }
 
@@ -260,17 +315,26 @@ final class IntegrationEndpoint: @unchecked Sendable {
 
     private let clock: ManualClock
     private let deliveryConfig: DeliveryConfig
-    private let nonces: IntegrationNonceSource
+    private let jitter: @Sendable () -> Double
+    private let nonceSource: @Sendable () -> Data
     private let lock = NSLock()
     private var _engine: DeliveryEngine?
     private var _store: DeliveryStore
     private var _queueModel: IntegrationQueueModel?
+    private var _injected = 0
+    private var _handled = 0
     private var updatesTask: Task<Void, Never>?
     private var forwardTask: Task<Void, Never>?
 
+    /// With a `seed`, the engine's jitter and nonces and the session's reconnect jitter
+    /// come from seeded streams. Each is read by one sequential caller: nonces by
+    /// `send(text:)` (the test awaits each), jitter by the attempt loop (and by refusal
+    /// handling, which only a node with `rejectWith` set triggers), the session's by its
+    /// supervisor. Without one: no jitter and readable counter nonces.
     init(
         index: Int, name: String, nodeNum: UInt32, crewKey: CrewKey, clock: ManualClock,
-        sessionConfig: SessionConfig, deliveryConfig: DeliveryConfig, store: DeliveryStore
+        sessionConfig: SessionConfig, deliveryConfig: DeliveryConfig, store: DeliveryStore,
+        seed: UInt64? = nil
     ) {
         self.index = index
         self.name = name
@@ -279,14 +343,38 @@ final class IntegrationEndpoint: @unchecked Sendable {
         self.cipher = CrewCipher(crewKey: crewKey)
         self.clock = clock
         self.deliveryConfig = deliveryConfig
-        self.nonces = IntegrationNonceSource(nodeIndex: index)
         self._store = store
+        let sessionRandom: @Sendable () -> Double
+        if let seed {
+            let jitter = IntegrationRandom(seed: seed, endpoint: index, stream: 1)
+            let nonces = IntegrationRandom(seed: seed, endpoint: index, stream: 2)
+            let reconnect = IntegrationRandom(seed: seed, endpoint: index, stream: 3)
+            self.jitter = { jitter.unit() }
+            self.nonceSource = { nonces.bytes(CrewCipher.nonceLength) }
+            sessionRandom = { reconnect.unit() }
+        } else {
+            let nonces = IntegrationNonceSource(nodeIndex: index)
+            self.jitter = { 0.5 }
+            self.nonceSource = { nonces.next() }
+            sessionRandom = { 0.5 }
+        }
         // Disjoint id ranges per node: the handshake nonce is the first value taken.
         let ids = IntegrationIdSource(start: UInt32(1000 + index * 1_000_000))
         session = Session(
             transport: transport, clock: clock, config: sessionConfig,
-            random: { 0.5 }, idSource: { ids.take() })
+            random: sessionRandom, idSource: { ids.take() })
     }
+
+    /// Clock tie-break for every task this endpoint's components start (see `ManualClock.rank`).
+    private var rank: Int { index + 1 }
+
+    /// Packets the mesh injected into this node / packets its engine finished handling.
+    /// `handled < injected` means a packet is still on its way through the session.
+    var injected: Int { lock.withLock { _injected } }
+    var handled: Int { lock.withLock { _handled } }
+
+    fileprivate func noteInjected() { lock.withLock { _injected += 1 } }
+    private func noteHandled() { lock.withLock { _handled += 1 } }
 
     var engine: DeliveryEngine {
         lock.lock(); defer { lock.unlock() }
@@ -314,15 +402,19 @@ final class IntegrationEndpoint: @unchecked Sendable {
             for await packet in packets {
                 guard let self else { return }
                 await self.engine.handleInbound(packet)
+                self.noteHandled()
             }
         }
     }
 
+    func startSession() async {
+        await ManualClock.$rank.withValue(rank) { await session.start() }
+    }
+
     private func makeEngine() -> DeliveryEngine {
-        let nonces = self.nonces
-        return DeliveryEngine(
+        DeliveryEngine(
             cipher: cipher, sender: session, store: store, clock: clock, config: deliveryConfig,
-            channelIndex: 0, random: { 0.5 }, nonceSource: { nonces.next() })
+            channelIndex: 0, random: jitter, nonceSource: nonceSource)
     }
 
     private func attachUpdates(_ engine: DeliveryEngine) async {
@@ -332,7 +424,10 @@ final class IntegrationEndpoint: @unchecked Sendable {
         updatesTask = Task { for await update in stream { log.append(update) } }
     }
 
-    func startEngine() async { await engine.start() }
+    func startEngine() async {
+        let engine = self.engine
+        await ManualClock.$rank.withValue(rank) { await engine.start() }
+    }
 
     func stopEngine() async { await engine.stop() }
 
@@ -344,7 +439,7 @@ final class IntegrationEndpoint: @unchecked Sendable {
         let fresh = makeEngine()
         lock.withLock { _engine = fresh }
         await attachUpdates(fresh)
-        await fresh.start()
+        await ManualClock.$rank.withValue(rank) { await fresh.start() }
     }
 
     func shutdown() async {
@@ -427,6 +522,14 @@ final class IntegrationMesh: @unchecked Sendable {
     private var _source: [IntegrationAirPacket] = []
     private var _records: [IntegrationAirRecord] = []
     private var kindCounters: [String: Int] = [:]
+    private var occurrences: [OccurrenceKey: Int] = [:]
+    private var _quiesceTimeouts = 0
+
+    private struct OccurrenceKey: Hashable {
+        var from: Int
+        var to: Int
+        var digest: UInt64
+    }
 
     private struct Scheduled {
         var due: Int64
@@ -452,6 +555,7 @@ final class IntegrationMesh: @unchecked Sendable {
         sessionConfig: SessionConfig = IntegrationMesh.quietSession,
         fileStoreNodes: Set<Int> = [],
         startEngines: Bool = true,
+        seed: UInt64? = nil,
         nodeSetup: ((Int, MockNode) -> Void)? = nil
     ) async -> IntegrationMesh {
         let clock = ManualClock()
@@ -468,7 +572,7 @@ final class IntegrationMesh: @unchecked Sendable {
             }
             let endpoint = IntegrationEndpoint(
                 index: i, name: names[i], nodeNum: nodeNumbers[i], crewKey: key, clock: clock,
-                sessionConfig: sessionConfig, deliveryConfig: delivery, store: store)
+                sessionConfig: sessionConfig, deliveryConfig: delivery, store: store, seed: seed)
             endpoint.node.myNodeNum = nodeNumbers[i]
             endpoint.node.longName = "Node \(names[i])"
             endpoint.node.shortName = "N\(names[i])"
@@ -482,7 +586,7 @@ final class IntegrationMesh: @unchecked Sendable {
             classifier: CrewCipher(crewKey: keys[0] ?? sharedKey))
         mesh.install()
         for e in endpoints { await e.prepare() }
-        for e in endpoints { await e.session.start() }
+        for e in endpoints { await e.startSession() }
         for e in endpoints {
             let ok = await eventually { await e.isReady() }
             XCTAssertTrue(ok, "node \(e.name) never became ready")
@@ -580,6 +684,8 @@ final class IntegrationMesh: @unchecked Sendable {
         let now = clock.nowMs()
         var kind = IntegrationKind.other
         var msgId: UInt64?
+        var digest = IntegrationHash.combine(
+            seed: UInt64(data.portnum.rawValue), [IntegrationHash.digest(data.payload)])
         if data.portnum.rawValue == MeshKit.privateAppPort,
            let opened = try? classifier.open(data.payload, fromNode: sender.nodeNum) {
             msgId = opened.msgId
@@ -588,6 +694,7 @@ final class IntegrationMesh: @unchecked Sendable {
             case .receipts: kind = .receipts
             case .rosterAnnounce: kind = .roster
             }
+            digest = Self.contentDigest(opened)
         }
         let (sourceSeq, kindSeq): (Int, Int) = {
             lock.lock(); defer { lock.unlock() }
@@ -600,13 +707,20 @@ final class IntegrationMesh: @unchecked Sendable {
             sourceSeq: sourceSeq, from: index, fromNum: sender.nodeNum, to: -1, destAddress: packet.to,
             id: packet.id, channel: packet.channel, portNum: data.portnum.rawValue, payload: data.payload,
             wantAck: packet.wantAck, hopLimit: packet.hopLimit, kind: kind, kindSeq: kindSeq, msgId: msgId,
-            timeMs: now)
+            timeMs: now, digest: digest, occurrence: 0)
         lock.lock(); _source.append(base); lock.unlock()
 
         let rule = self.rule
         for j in endpoints.indices where j != index {
             if packet.to != MeshKit.broadcastNode, packet.to != endpoints[j].nodeNum { continue }
             base.to = j
+            base.occurrence = {
+                lock.lock(); defer { lock.unlock() }
+                let key = OccurrenceKey(from: index, to: j, digest: digest)
+                let k = occurrences[key, default: 0]
+                occurrences[key] = k + 1
+                return k
+            }()
             let fate = rule(base)
             let delivery = base
             switch fate {
@@ -625,6 +739,18 @@ final class IntegrationMesh: @unchecked Sendable {
         }
     }
 
+    /// The plaintext, not the sealed bytes. The msgId comes from the injected nonce source
+    /// for texts but from the cipher's own CSPRNG for receipts, so only texts include it.
+    private static func contentDigest(_ opened: OpenedEnvelope) -> UInt64 {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let body = IntegrationHash.digest((try? encoder.encode(opened.body)) ?? Data())
+        if case .text = opened.body {
+            return IntegrationHash.combine(seed: 1, [body, opened.msgId])
+        }
+        return IntegrationHash.combine(seed: 2, [body])
+    }
+
     private func record(_ packet: IntegrationAirPacket, _ fate: IntegrationFate, arrived: Bool) {
         lock.lock(); defer { lock.unlock() }
         _records.append(IntegrationAirRecord(packet: packet, fate: fate, arrived: arrived))
@@ -636,6 +762,7 @@ final class IntegrationMesh: @unchecked Sendable {
     func deliver(_ packet: IntegrationAirPacket) -> Bool {
         let dest = endpoints[packet.to]
         guard dest.transport.isConnected else { return false }
+        dest.noteInjected()
         // One relay hop used: hop_start is what the sender set, hop_limit what is left.
         dest.transport.emit(dest.node.inject(
             from: packet.fromNum, to: packet.destAddress, id: packet.id, channel: packet.channel,
@@ -661,6 +788,11 @@ final class IntegrationMesh: @unchecked Sendable {
         scheduled.append(Scheduled(due: clock.nowMs() + ms, order: nextOrder, run: run))
     }
 
+    private var nextScheduledDue: Int64? {
+        lock.lock(); defer { lock.unlock() }
+        return scheduled.map(\.due).min()
+    }
+
     private func popDue(upTo limit: Int64) -> Scheduled? {
         lock.lock(); defer { lock.unlock() }
         guard let i = scheduled.indices.min(by: {
@@ -675,32 +807,107 @@ final class IntegrationMesh: @unchecked Sendable {
         try? await Task.sleep(nanoseconds: 1_000_000)
     }
 
-    /// Moves the shared clock forward, delivering delayed packets and queue drains at
-    /// their exact due times and letting the tasks react in between.
-    func advance(byMs ms: Int64) async {
-        let target = clock.nowMs() + ms
-        while let event = popDue(upTo: target) {
-            let delta = event.due - clock.nowMs()
-            if delta > 0 {
-                await clock.advance(byMs: delta)
-                await settle()
+    /// How often `quiesce` gave up. A run with timeouts may have let time move while a
+    /// task was still reacting, so it is not deterministic.
+    var quiesceTimeouts: Int { lock.withLock { _quiesceTimeouts } }
+
+    struct Fingerprint: Equatable {
+        var registrations: Int
+        var sleepers: Int
+        var scheduled: Int
+        var source: Int
+        var records: Int
+        /// Per endpoint: writes, published updates, injected and handled packets.
+        var endpoints: [[Int]]
+        /// No injected packet is still on its way to an engine.
+        var drained: Bool
+    }
+
+    private func fingerprint() -> Fingerprint {
+        let (scheduledCount, sourceCount, recordCount) = lock.withLock { (scheduled.count, _source.count, _records.count) }
+        let perEndpoint = endpoints.map { [$0.transport.sent.count, $0.log.count, $0.injected, $0.handled] }
+        return Fingerprint(
+            registrations: clock.registrations, sleepers: clock.sleeperCount, scheduled: scheduledCount,
+            source: sourceCount, records: recordCount, endpoints: perEndpoint,
+            drained: endpoints.allSatisfy { $0.handled >= $0.injected })
+    }
+
+    /// Waits (real time) until nothing in the mesh moves: the fingerprint is unchanged for
+    /// `stableRounds` rounds in a row (a round is ~1 ms: `Task.sleep` overshoots) and no
+    /// packet is in flight. `since`: the fingerprint taken just before an event was fired;
+    /// until the first visible effect of that event shows (briefly bounded), the mesh does
+    /// not count as quiet, so a slow-to-start task cannot look idle. Gives up after
+    /// `maxRounds` (a broken test must not hang) and counts that in `quiesceTimeouts`.
+    @discardableResult
+    func quiesce(since baseline: Fingerprint? = nil) async -> Bool {
+        let stableRounds = 3, changeRounds = 20, maxRounds = 3_000, idleUndrainedRounds = 200
+        var last = fingerprint()
+        var waitingForChange = baseline == last
+        var stable = 0
+        for round in 1...maxRounds {
+            for _ in 0..<8 { await Task.yield() }
+            try? await Task.sleep(nanoseconds: 50_000)
+            let now = fingerprint()
+            if now != last {
+                last = now
+                stable = 0
+                waitingForChange = false
+                continue
             }
-            event.run()
-            await settle()
+            if waitingForChange {
+                if round < changeRounds { continue }
+                waitingForChange = false
+            }
+            stable += 1
+            if now.drained, stable >= stableRounds { return true }
+            // A session that swallowed a packet (stopped mid-flight) would never drain.
+            if stable >= idleUndrainedRounds { break }
         }
-        let rest = target - clock.nowMs()
-        if rest > 0 { await clock.advance(byMs: rest) }
-        await settle()
+        lock.withLock { _quiesceTimeouts += 1 }
+        return false
+    }
+
+    /// Moves the shared clock forward one due event at a time (the earliest clock
+    /// sleeper or mesh delivery/drain; on a tie the mesh event first, then sleepers by
+    /// `ManualClock.rank`), and lets the mesh go quiet after each one. With one event in
+    /// flight at a time, the order things happen in, and so the times every packet is
+    /// written and read at, do not depend on how the tasks get scheduled.
+    func advance(byMs ms: Int64) async {
+        await advance(byMs: ms, settleFirst: true)
+    }
+
+    /// `settleFirst: false` only when nothing ran since the last `advance` ended quiet.
+    private func advance(byMs ms: Int64, settleFirst: Bool) async {
+        let target = clock.nowMs() + ms
+        if settleFirst { await quiesce() }
+        while true {
+            let sleeperDue = clock.nextDeadline
+            if let meshDue = nextScheduledDue, meshDue <= target, meshDue <= (sleeperDue ?? .max),
+               let event = popDue(upTo: meshDue) {
+                let before = fingerprint()
+                clock.jump(toMs: event.due)
+                event.run()
+                await quiesce(since: before)
+            } else if let sleeperDue, sleeperDue <= target {
+                let before = fingerprint()
+                clock.wakeNext(upTo: sleeperDue)
+                await quiesce(since: before)
+            } else {
+                break
+            }
+        }
+        clock.jump(toMs: target)
     }
 
     /// Advances in `stepMs` steps until `condition` holds; false if `maxMs` ran out first.
+    /// `condition` must only read state: it is the only thing that runs between steps.
     @discardableResult
     func advance(until condition: @Sendable () async -> Bool, maxMs: Int64, stepMs: Int64 = 500) async -> Bool {
         var elapsed: Int64 = 0
         while true {
             if await condition() { return true }
             if elapsed >= maxMs { return false }
-            await advance(byMs: stepMs)
+            await advance(byMs: stepMs, settleFirst: elapsed == 0)
             elapsed += stepMs
         }
     }
@@ -760,11 +967,12 @@ class IntegrationTestCase: XCTestCase {
         sessionConfig: SessionConfig = IntegrationMesh.quietSession,
         fileStoreNodes: Set<Int> = [],
         startEngines: Bool = true,
+        seed: UInt64? = nil,
         nodeSetup: ((Int, MockNode) -> Void)? = nil
     ) async -> IntegrationMesh {
         let mesh = await IntegrationMesh.make(
             nodes: nodes, keys: keys, ack: ack, delivery: delivery, sessionConfig: sessionConfig,
-            fileStoreNodes: fileStoreNodes, startEngines: startEngines, nodeSetup: nodeSetup)
+            fileStoreNodes: fileStoreNodes, startEngines: startEngines, seed: seed, nodeSetup: nodeSetup)
         meshes.append(mesh)
         return mesh
     }

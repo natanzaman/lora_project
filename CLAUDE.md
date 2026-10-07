@@ -4,8 +4,8 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
 
 ## Layout
 - `Sources/MeshProto/`: generated SwiftProtobuf code (Meshtastic protobufs plus `festy_mesh.proto`). Never hand-edit; run `tools/gen-proto.sh`. Generated files are committed.
-- `Sources/MeshKit/`: UI-agnostic library (no SwiftUI). `Crew/` holds the crew key, QR payload, envelope crypto and replay window. `Transport/` (`MeshTransport` protocol, `StreamFramer`, `SerialTransport`, `MockTransport`, `RecordingTransport`; `BLE/`: `BLECentral`/`BLEPeripheral` seam, `CoreBluetoothCentral`, `BLETransport`), `Session/` (handshake, NodeDB, acks, reconnect), `Delivery/` (`DeliveryEngine`: queue, retry, receipts), `Location/` (node/phone sources and selector). Later: `NodeConfig.swift`.
-- `Sources/meshctl/`: macOS CLI for desktop tests (`ports`, `ble-scan`, `nodes`, `send-text`, `watch`, `record`, `decode`, `channel-psk`, `channel-name`; node commands take `--port PATH` or `--ble auto|ID|NAME`). Its Info.plist (Bluetooth usage string) is linked into the binary from `Package.swift`. Pass the crew link with `--crew-file PATH|-`; `--crew` is development only and warns. Never point tests at a real `/dev/cu.*` port (use ptys) or real Bluetooth (use the fakes in `Tests/MeshKitTests/BLE/`); ask the user before any connection to a real device.
+- `Sources/MeshKit/`: UI-agnostic library (no SwiftUI). `Crew/` holds the crew key, QR payload, envelope crypto and replay window. `Transport/` (`MeshTransport` protocol, `StreamFramer`, `SerialTransport`, `MockTransport`, `RecordingTransport`; `BLE/`: `BLECentral`/`BLEPeripheral` seam, `CoreBluetoothCentral`, `BLETransport`), `Session/` (handshake, NodeDB, acks, reconnect), `Delivery/` (`DeliveryEngine`: queue, retry, receipts), `Location/` (node/phone sources and selector), `NodeConfig/` (`NodeConfigPlan`: pure crew-only plan and diff, spec section 13; `NodeConfigExecutor`: writes only what differs through `Session`, readback, SOS, connect guard).
+- `Sources/meshctl/`: macOS CLI for desktop tests (`ports`, `ble-scan`, `nodes`, `send-text`, `watch`, `record`, `decode`, `channel-psk`, `channel-name`, `configure-node` (`--check-only`, `--ble-pin-file`), `sos`; node commands take `--port PATH` or `--ble auto|ID|NAME`). Its Info.plist (Bluetooth usage string) is linked into the binary from `Package.swift`. Pass the crew link with `--crew-file PATH|-`; `--crew` is development only and warns. Never point tests at a real `/dev/cu.*` port (use ptys) or real Bluetooth (use the fakes in `Tests/MeshKitTests/BLE/`); ask the user before any connection to a real device.
 - `proto/meshtastic/`: git submodule pinned to Meshtastic protobufs `v2.7.26` (the stable firmware on the nodes; re-pinned from `v2.8.1` on 2026-10-07). `proto/festy_mesh.proto`: our schema.
 - `spec/PROTOCOL.md` + `spec/vectors/*.json`: the over-the-air contract an Android client implements. **The spec is normative; fix the spec first, then the code.**
 - `tools/ref_python/`: independent Python reference implementation and vector checker (venv in `.venv`, gitignored). `tools/vectors/generate.py` writes `spec/vectors/` from the spec.
@@ -37,7 +37,21 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
 - Do not modify `/Users/natanzamanzadeh/festy_app`. Ask the user before: `brew install`, any dependency beyond SwiftProtobuf, a new Python venv, editing CI or hooks, and opening any Bluetooth or serial connection to a real device. Tests never touch real Bluetooth or a real `/dev/cu.*` port.
 
 ## Orchestrating a session
-- One phase per chat. When the checks and the exit review pass, update the Progress log and status table in `plan.md`, commit, then STOP and report: what changed, review findings and verdicts, anything UNVERIFIED, decisions needed, and a one-paragraph scope for the next chat. Do not start the next phase.
+- One phase per chat. When the checks and the exit review pass, update the Progress log and status table in `plan.md`, commit, then STOP. Do not start the next phase. The final message is ONE fenced markdown block, under about 80 lines, describing the final state only; write "unknown" rather than leaving a line out:
+  ```
+  # Handoff report: <phase name>
+  - Commit(s): <hashes and one-line subjects>; branch; working tree clean? <yes/no>
+  - Gate: tools/check.sh result (tests count and runs, warnings, iOS build, vectors, Python tests, secret scan, festy_app untouched)
+  - What changed: <5 to 10 bullets, files or areas>
+  - Decisions I made (that the user should know about): <bullets, each with the reason and how to reverse it>
+  - Decisions needed from the user: <numbered, each with options and my recommendation>
+  - Contradictions with docs/plan/spec: <what, where, which one I followed>
+  - Exit review: <table: finding | severity | reviewer and model | verdict (confirmed / rejected with reason / needs decision) | fixed? (commit)>; include every rejected finding
+  - Subagents: <for each: model it actually ran on, what it found (real vs noise), anything in its instructions that got in the way>
+  - UNVERIFIED: <everything not run on real hardware or otherwise unproven>
+  - Deferred findings added to plan.md: <list>
+  - Next chat: <one paragraph scope, preconditions, and which model to run it on>
+  ```
 - Delegate well-scoped work to subagents with self-contained briefs: goal, files to read, the exact files they may create or edit, done-criteria, commands to run. Never let two subagents touch the same file. Subagents never change decisions; they report questions back.
 - Do not trust "done": run `tools/check.sh` yourself (or `meshkit-verifier`) and read its output before logging or committing.
 - Another chat may own files in the tree; the kickoff prompt names them. Commit only your own files with explicit `git add <paths>`, never `git add -A`.

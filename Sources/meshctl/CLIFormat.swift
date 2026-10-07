@@ -241,6 +241,7 @@ enum CLIFormat {
             "id=\(packetId(p.id))", "ch=\(p.channel)", "hops=\(p.hopsAway.map(String.init) ?? "?")",
             "snr=\(String(format: "%.1f", p.rxSnr))",
         ]
+        if p.isFromMe { parts.append("(echo)") }
         parts.append(packetSummary(portNum: p.portNum, payload: p.payload))
         return parts.joined(separator: " ")
     }
@@ -323,6 +324,7 @@ enum CLIFormat {
             d["snr"] = round2(p.rxSnr)
             d["rssi"] = Int(p.rxRssi)
             d["payloadBytes"] = p.payload.count
+            if p.isFromMe { d["fromMe"] = true }
             d["summary"] = packetSummary(portNum: p.portNum, payload: p.payload)
         case .queueStatus(let free, let maxlen):
             d["event"] = "queueStatus"

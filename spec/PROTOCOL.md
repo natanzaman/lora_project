@@ -2,7 +2,7 @@
 
 Normative wire contract between MeshKit (Swift) and any other client (Python reference, future Kotlin/Android). Implement from this file and `spec/vectors/*.json`; you should never need to read the Swift code. The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-Status: Draft 2. Everything here is verified by software only (Swift tests, Python reference, shared vectors). Nothing has crossed real radio hardware yet (**UNVERIFIED**).
+Status: Draft 3 (Draft 2 plus node configuration, section 13, which is provisional until Phase 0 signs it off). Everything here is verified by software only (Swift tests, Python reference, shared vectors). Nothing has crossed real radio hardware yet (**UNVERIFIED**).
 
 ## 0. Conventions
 
@@ -248,6 +248,14 @@ Files in `spec/vectors/`, all JSON, UTF-8. Top-level key `"format": 1`. Hex fiel
 
 **`replay.json`**: `{"format":1, "max_age_ms", "max_future_ms", "scenarios":[{"name", "capacity", "steps":[{"now_ms", "from_node", "msg_id", "sent_at_ms", "expect", "expect_size"}]}]}`. Each scenario starts with an empty window of the given `capacity`; for each step the checker calls `check` and compares the verdict to `expect`, then compares the number of entries stored to `expect_size`.
 
+**`node_config.json`** (section 13, provisional): `{"format":1, "layout":"crew-only", "plan":[...], "plan_errors":[...], "diff":[...], "sos":{"add", "remove"}}`.
+
+- Operations are JSON objects with an `"op"` key: `{"op":"set_channel", "index", "role", "name", "psk", "position_precision", "uplink_enabled", "downlink_enabled"}` (`psk` hex; a removal is `{"op":"set_channel", "index", "role":"DISABLED"}` with no other keys); `{"op":"remove_channels_above", "index"}`; `{"op":"begin_edit_settings"}`; `{"op":"set_config", "section", "fields":{...}}` and `{"op":"set_module_config", "section", "fields":{...}}` (protobuf field names; enum values as names; the fields are the planned fields of that section); `{"op":"set_owner", "fields":{"long_name", "short_name"}}`; `{"op":"commit_edit_settings"}`. `options` is `{}` or holds `ble_pin` (integer), `owner_long_name` and `owner_short_name`.
+- `plan` case: `{"name", "crew_key", "options", "steps":[op...]}`. A checker builds the plan and compares the operations in order, every key and value.
+- `plan_errors` case: `{"name", "crew_key", "options", "expect_error"}`; building the plan MUST fail with exactly `badPin` or `badOwnerName`.
+- `diff` case: `{"name", "crew_key", "options", "node", "differs":[setting id...], "writes":[op...]}`. `node` is the node's state: `{"channels":[{"index", "role", "name", "psk", "has_module_settings", "position_precision", "uplink_enabled", "downlink_enabled"}], "config":{"device":{...}, "lora":{...}, "position":{...}, "bluetooth":{...}}, "module_config":{"telemetry":{...}}, "owner":{"long_name", "short_name"}}`, where any absent key, section or channel has its protobuf default (DISABLED for a channel, `has_module_settings` false, the name of enum value 0 for an enum, and 0, false or empty otherwise). The value-0 names (pinned protobufs `v2.7.26`): `device.role` `CLIENT`, `device.rebroadcast_mode` `ALL`, `lora.region` `UNSET`, `lora.modem_preset` `LONG_FAST`, `position.gps_mode` `DISABLED`, `bluetooth.mode` `RANDOM_PIN`, channel `role` `DISABLED`. `position_precision` counts only when `has_module_settings` is true. Values have their protobuf field's JSON type (bools `true`/`false`, integers, enum names as strings, bytes as lowercase hex); `1` is not `true`. Every channel entry has an `index` from 0 to 7 and no index appears twice; anything else is an invalid vector. Keys the plan does not check (such as `lora.tx_power`, or a whole `security` section) may appear and MUST be ignored. A write operation lists only the planned values; merging them into the node's current message (section 13.3) is not part of the vector. A checker computes the checks of section 13.4 and compares `differs` (setting ids in plan order: the `channel[0]` checks in the order listed in 13.4, extra channels by ascending index, then operations 4 to 9 in the order their fields are listed in the 13.3 table), then the writes in order (removals expanded highest index first; `differs` empty means `writes` empty). A readback is the same computation on the state after writing: operation 1 leaves channel 0 with `has_module_settings` true and exactly the listed values, a removal leaves `{index, role: DISABLED}` with empty settings, and a section write sets the listed fields.
+- `sos`: `add` and `remove` are the two `set_channel` operations of section 13.6.
+
 ## 11. Delivery policy (reference behaviour of MeshKit)
 
 Not wire format, so no vectors, but a client that wants to interoperate with tracked delivery MUST follow the rules marked MUST; the numbers are the reference defaults and SHOULD be matched so crews behave alike. Everything here is verified by software only (**UNVERIFIED** on real radios, in particular `want_ack` on a broadcast).
@@ -294,8 +302,97 @@ The crew key is the trust boundary. Anyone who has seen the crew QR (section 8) 
 
 Also out of scope: radio jamming and denial of service, traffic analysis of the Meshtastic headers, a compromised phone (it holds the crew key), and anyone who photographs the QR (they become an insider).
 
-## 13. Not yet specified (later revisions)
+## 13. Node configuration
+
+> **Pending Phase 0 decision.** This section describes the layout Phase 0 chose on 2026-10-07 (`crew-only`, `docs/hardware.md`). Phase 0 has not signed it off, and none of the steps below has been run by MeshKit against a real node (MeshKit's plan does match the configuration Phase 0's `configure-node.sh` wrote on a real node, checked against the committed capture). Until Phase 0 records its sign-off here, this section is **provisional**: implementations follow it and its vectors, but it may still change without a version bump. Firmware facts are read from the Meshtastic firmware source at tag `v2.7.26.54e0d8d` (file names given) and are **UNVERIFIED** on air unless `docs/hardware.md` says otherwise.
+
+A client configures the node it is connected to (USB serial or BLE) so that a crew's nodes interoperate whichever client configured them. The node only ever receives `channelPSK` and the channel name (section 2), never the crew key.
+
+### 13.1 Layout `crew-only`
+
+The node holds exactly one enabled channel, the **crew channel**, as the PRIMARY channel at index 0. Every channel at index 1 to 7 is DISABLED. Consequences (informative):
+
+- Everything the node sends by itself (positions, NodeInfo, device telemetry, replies) is encrypted with `channelPSK`. Positions go out on the lowest-index channel with a non-zero `position_precision` (`PositionModule::sendOurPosition()`), here the crew channel.
+- The node still relays strangers' LongFast packets it cannot decrypt (`rebroadcast_mode` ALL), because `lora.channel_num` pins the public US LongFast frequency slot. With `channel_num` 0 the slot would come from a hash of the primary channel's name (`RadioInterface.cpp`).
+- With no public default channel, the firmware's default-channel minimums (position interval at least 3600 s, telemetry at least 30 min; `NodeDB.cpp`, at boot) do not apply.
+- A direct packet written with `channel` 0 is sent on the channel the destination was last heard on (`Router.cpp`, `sendLocal`: 0 means "no channel requested"). With channel 0 the only enabled channel, that can only be channel 0 (section 13.5).
+
+### 13.2 Inputs
+
+- The crew key (section 2), giving `channelPSK` and the channel name `fm<keyId>`.
+- Optional BLE PIN: an integer from **100000 to 999999**, else `badPin`. (The firmware turns `fixed_pin` into the pairing code with a decimal conversion, `NRF52Bluetooth.cpp`, so a leading zero would be lost and the code would have 5 digits.)
+- Optional owner long name and short name, set together or not at all (only one given is `badOwnerName`). Long name: 1 to 39 UTF-8 bytes; short name: 1 to 4 UTF-8 bytes (`User.long_name` and `short_name` hold 40 and 5 bytes including the terminator). Neither may consist only of ASCII whitespace (space, tab, LF, VT, FF, CR; the firmware rejects that, `AdminModule.cpp`) or contain a control character (U+0000 to U+001F, U+007F). Any violation is `badOwnerName`. Names are neither normalised nor trimmed: the limits apply to the UTF-8 bytes of the name as given. Only the ASCII whitespace above counts, so a name of only U+00A0, U+3000 or U+0085 is valid. A name that is not a sequence of Unicode scalar values (a lone surrogate) is `badOwnerName` and MUST NOT be repaired by a replacing encoder.
+- The PIN is range-checked on its full integer value, before any narrowing to the `uint32` field (2^32 + 104711 is `badPin`). A PIN entered as text is parsed first, so `012345` is 12345 and `badPin`.
+
+A plan is built only from valid inputs; the first failing check (PIN, then owner) is the error.
+
+### 13.3 The plan
+
+The plan is an ordered list of operations. Every write is a Meshtastic `AdminMessage` (`admin.proto`). Operation names and the JSON form used by the vectors:
+
+| # | Operation | Contents |
+| --- | --- | --- |
+| 1 | `set_channel` index 0 | role `PRIMARY`; `settings.name` = `fm<keyId>`; `settings.psk` = `channelPSK` (32 bytes); `settings.module_settings.position_precision` = 32 (the `module_settings` message present); `settings.uplink_enabled` = false; `settings.downlink_enabled` = false |
+| 2 | `remove_channels_above` 0 | every channel at index 1 to 7 whose role is not DISABLED is written as `{index: i, role: DISABLED}` with empty settings, **highest index first** |
+| 3 | `begin_edit_settings` | `AdminMessage.begin_edit_settings = true` |
+| 4 | `set_config` `device` | `role` = `CLIENT`, `rebroadcast_mode` = `ALL` |
+| 5 | `set_config` `lora` | `region` = `US`, `use_preset` = true, `modem_preset` = `LONG_FAST`, `hop_limit` = 3, `channel_num` = 20 |
+| 6 | `set_config` `position` | `gps_mode` = `ENABLED`, `gps_update_interval` = 120, `position_broadcast_secs` = 600, `position_broadcast_smart_enabled` = true, `broadcast_smart_minimum_distance` = 25 |
+| 7 | `set_config` `bluetooth` | `enabled` = true, `mode` = `FIXED_PIN`, and `fixed_pin` = the PIN only if one is given |
+| 8 | `set_module_config` `telemetry` | `environment_measurement_enabled` = false, `environment_screen_enabled` = false |
+| 9 | `set_owner` | `long_name`, `short_name`, only if given |
+| 10 | `commit_edit_settings` | `AdminMessage.commit_edit_settings = true` |
+
+Field names are the protobuf field names of `config.proto`, `module_config.proto`, `channel.proto` and `mesh.proto` (`User`); enum values are the protobuf enum value names. Slot 20 is the US LongFast slot (906.875 MHz): `djb2("LongFast") mod 104 + 1`, as in `RadioInterface.cpp`. Fields the plan does not name are never changed: `lora.tx_power`, `device.node_info_broadcast_secs`, the device telemetry interval and `position.broadcast_smart_minimum_interval_secs` keep the node's values, and the plan never writes `security` (writing it would mean sending the node's private key back).
+
+**Order is normative.** Channels (operations 1 and 2) MUST be written before the configuration transaction. At boot the firmware raises `position_broadcast_secs` to at least 3600 and `broadcast_smart_minimum_interval_secs` to at least 300, and saves them, when the first channel with a non-zero `position_precision` is the public default channel (`NodeDB.cpp`; seen on a real node in Phase 0). The factory channel is such a channel, so a transaction committed while it is still in place turns 600 s into 3600 s at the reboot.
+
+**Writes replace whole messages.** `set_config` replaces the whole section (`config.device = c.device` in `AdminModule::handleSetConfig`) and `set_channel` replaces the whole channel slot (`Channels::setChannel`). Every write is therefore the node's **current** message (from the latest config dump, section 13.4) with only the planned fields overwritten. Two writes are exact instead, with nothing merged: a channel being removed is written as `{index: i, role: DISABLED}` with empty settings, and the SOS channel (13.6 step 2) is written with only the listed values.
+
+**Deleting channels.** Removal sets the slot to DISABLED in place; the firmware does not move other channels. (The Meshtastic Python client's `deleteChannel` instead shifts every later channel down one index, which is why deletion goes highest index first; going highest first makes both behaviours give the same result.)
+
+### 13.4 Reading the node, the diff and readback
+
+The node's state is the configuration it sends in its config dump after `want_config_id` (`FromRadio.channel`, `.config`, `.moduleConfig`, and the own `NodeInfo.user` for the owner names). A client MAY re-send `want_config_id` on a live link to get a fresh dump without a reboot (`PhoneAPI::handleStartConfig` restarts the dump). The dump includes `config.security.private_key`; a client MUST NOT log or persist it (section 12).
+
+**Checks.** Each planned value is compared with the current one. Setting ids (used in the vectors and in reports):
+
+- `channel[0].role`, `channel[0].name`, `channel[0].psk` (compared as bytes, never shown), `channel[0].position_precision` (a channel without `module_settings` counts as precision 0 and also differs, because the firmware's boot check ignores a channel without it), `channel[0].uplink_enabled`, `channel[0].downlink_enabled`;
+- `channel[i].role` for each index 1 to 7 whose role is not DISABLED (it differs);
+- `<section>.<field>` for each field of operations 4 to 8 (for example `lora.channel_num`, `telemetry.environment_screen_enabled`); `bluetooth.fixed_pin` only when a PIN is given;
+- `owner.long_name`, `owner.short_name` only when given (compared as UTF-8 bytes).
+
+A channel slot missing from the dump counts as DISABLED with empty settings. A missing config section counts as all defaults. These defaults define the computation (and the vectors); a client MUST NOT write, or report a node as configured, on the strength of a real dump that lacks any of the 8 channel slots or the node's own `NodeInfo.user`. The firmware always sends all 8 slots, so a gap means lost frames and the slot may be enabled; without the own user, `set_owner` would have to guess `is_licensed` (see "Writes replace whole messages"). The client re-reads the dump once and, if it is still incomplete, fails without writing.
+
+**Writes (idempotent).** Only what differs is written, in plan order: operation 1 if any `channel[0]` check differs; operation 2's removal for each extra enabled channel, highest index first; and, if any check of operations 4 to 9 differs, `begin_edit_settings`, then one write per differing section (operations 4 to 9 in order, each the current message with all of that section's planned fields applied), then `commit_edit_settings`. Sections that match are not written. If nothing differs, nothing is written. In **check-only** mode a client computes and reports the checks and writes nothing, not even the removal of section 13.5.
+
+**Readback.** After writing, the client reads a fresh dump (after the reboot that follows the commit, or by re-sending `want_config_id` if only channels were written) and computes the checks again. The configuration succeeded only if none differs; otherwise the client reports the differing setting ids and does not retry by itself. (A firmware coercion such as `position_broadcast_secs` turning into 3600 shows up here as a difference.)
+
+**Sending admin messages.** Each `AdminMessage` is the payload of one `MeshPacket` with `to` = the node's own number (`MyNodeInfo.my_node_num`), `channel` 0, `Data.portnum` = `ADMIN_APP` (6), `want_response` false, `want_ack` false, and a fresh random non-zero packet id. A client writes one message at a time and waits for the node's `QueueStatus` for it (`MeshService::sendToMesh` sends one per client packet, including packets to the node itself) before writing the next; a non-zero `res`, or no `QueueStatus` within 10 s, fails the configuration. Configuration, removal and SOS runs are never interleaved: a client runs one at a time. No session passkey is needed: the node stamps `from = 0` on client packets (`MeshService::handleToRadio`), and `AdminModule::handleReceivedProtobuf` checks the passkey only when `from != 0`. A node with `security.is_managed` ignores local admin messages; the readback then fails.
+
+**Reboots and links (informative, firmware source).** `set_channel` saves at once and never reboots. Inside a transaction nothing is saved until `commit_edit_settings`, which saves everything and reboots the node 7 s later (`DEFAULT_REBOOT_SECONDS`). Commit also shuts BLE down at once (`disableBluetooth()`), so a BLE client loses the link at the commit and a serial client at the reboot; the client then reconnects and handshakes as usual. Outside a transaction, every `set_config` except some lora, device, power, display and security changes, and every `set_module_config`, would reboot (and shut BLE down) on its own, which is why the plan uses one transaction.
+
+### 13.5 On every connect, and direct packets
+
+After every completed handshake that follows a connect or a node restart, a client MUST check the channels and remove every enabled channel at index 1 to 7 (operation 2 alone, highest index first, then a readback), whether or not it then runs the whole plan. This covers an SOS interrupted by a crash or a lost link, and a node set up by another client.
+
+A client MUST NOT write a direct packet (`to` not the broadcast address and not its own node) while any channel at index 1 to 7 is enabled on its node: the firmware may re-route it to the channel the destination was last heard on, which can be the public one. A slot the latest dump did not carry counts as enabled. A `set_channel` that enables a slot counts from the moment it is written; one that disables a slot counts once the node has accepted it (`QueueStatus.res` 0) or a dump shows it. Position requests (`POSITION_APP` with `want_response`, `channel` 0) are direct packets. Informative: a node answers at most one position request every 3 minutes (`PositionModule::allocReply`), so silence is not proof of being out of range, and the node drops a client's `POSITION_APP`, `TELEMETRY_APP`, `WAYPOINT_APP` or `ALERT_APP` packet sent within 10 s of the previous one of the same port while still reporting `QueueStatus.res` 0 (`PhoneAPI::handleToRadioPacket`).
+
+### 13.6 SOS
+
+An SOS is the only thing a crew node sends where strangers can read it. Steps, in order:
+
+1. Precondition: no channel at index 1 to 7 is enabled (section 13.5).
+2. `set_channel` index 1: role `SECONDARY`; `settings.name` = `LongFast`; `settings.psk` = the single byte `01` (the public default key); `settings.module_settings.position_precision` = 0; `uplink_enabled` and `downlink_enabled` false. Wait for its `QueueStatus`.
+3. Send the SOS as `TEXT_MESSAGE_APP` (portnum 1), `to` = broadcast, `channel` 1, `hop_limit` 3, `want_ack` false, payload the UTF-8 text (1 to 200 bytes; anything else is refused before step 2, never truncated). Send it only if step 2's `res` was 0. Wait for its `QueueStatus` with `res` 0. The firmware encrypts a packet before queuing it (`Router::send`), so the channel can go as soon as the packet is queued.
+4. `set_channel` index 1 to DISABLED (operation 2). Once step 2 has been attempted, this step MUST be attempted whatever happened in steps 2 and 3.
+5. Readback: no channel at index 1 to 7 is enabled.
+
+No direct packet may be written between steps 2 and 5 (section 13.5). The SOS text format is not specified here. Over USB, adding and removing the channel took about 0.2 and 0.3 s with no reboot (Phase 0, VERIFIED); over BLE, and an SOS on air, are UNVERIFIED.
+
+## 14. Not yet specified (later revisions)
 
 - Roster behaviour as a whole: when and how often a client announces, `want_ack` for announces, whether `node_num` must equal the sealing `fromNode`, how `uid` is formed and compared, and conflict handling (one uid claiming several nodes, node reuse). Version 1 defines only the roster body's wire format; no client sends announces yet.
-- Node configuration (`NodeConfig`), native `POSITION_APP` settings and the BLE transport. `NodeConfig` writes `channelPSK` and the channel name of section 2, never the crew key. Still open, to be settled with real nodes in Phase 0: whether the crew channel MUST be the primary channel at index 0 (the firmware derives the frequency slot from the primary channel's name when `lora.channel_num` is 0, and the node broadcasts its positions on the primary channel), region and modem preset, `lora.channel_num`, MQTT `uplink_enabled`/`downlink_enabled`, and position precision. Until then version 1 makes no interoperability promise for nodes configured by different clients.
+- The BLE transport, and whether the BLE PIN is randomised per node.
+- The SOS text format, and an app-level ping that the friend's phone answers instead of the node.
 - App-layer DM encryption (Meshtastic PKI is used for DMs first).

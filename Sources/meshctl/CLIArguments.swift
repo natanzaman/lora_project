@@ -71,6 +71,24 @@ struct CrewChannelOptions: Equatable {
     var crew: CrewInvite
 }
 
+/// `configure-node`: the crew-only layout of spec section 13 (what tools/configure-node.sh does).
+struct ConfigureNodeOptions: Equatable {
+    var connection = CLIConnection()
+    var crew: CrewInvite
+    /// Holds the BLE PIN (read from `--ble-pin-file`, never from argv); never printed.
+    var node = NodeConfigOptions()
+    var checkOnly = false
+    var json = false
+    var timeoutSeconds = 30.0
+}
+
+/// `sos`: the public-channel broadcast of spec 13.6.
+struct SOSOptions: Equatable {
+    var connection = CLIConnection()
+    var text = ""
+    var timeoutSeconds = 30.0
+}
+
 enum CLICommand: Equatable {
     case help
     case version
@@ -83,13 +101,16 @@ enum CLICommand: Equatable {
     case decode(DecodeOptions)
     case channelPSK(CrewChannelOptions)
     case channelName(CrewChannelOptions)
+    case configureNode(ConfigureNodeOptions)
+    case sos(SOSOptions)
 }
 
 /// Hand-written parser (no argument-parser dependency). Flags may come before or
 /// after positionals; `--flag value` and `--flag=value` both work; `--` ends flags.
 enum CLIArguments {
     static let commandNames = [
-        "ports", "ble-scan", "nodes", "send-text", "watch", "record", "decode", "channel-psk", "channel-name", "help",
+        "ports", "ble-scan", "nodes", "send-text", "watch", "record", "decode", "channel-psk", "channel-name",
+        "configure-node", "sos", "help",
     ]
 
     static let crewFlagWarning =
@@ -183,6 +204,25 @@ enum CLIArguments {
             }
             let o = CrewChannelOptions(crew: invite)
             return first == "channel-psk" ? .channelPSK(o) : .channelName(o)
+        case "configure-node":
+            return try parseConfigureNode(rest, warnings: &warnings)
+        case "sos":
+            let parsed = try scan(rest, values: connectionValues + ["--timeout"], bools: [])
+            if parsed.help { return .help }
+            guard parsed.positionals.count == 1 else {
+                throw CLIUsageError(parsed.positionals.isEmpty ? "sos needs the text to send" : "sos takes one text argument (quote it)")
+            }
+            var o = SOSOptions()
+            o.text = parsed.positionals[0]
+            // Strangers can read this one: never let a crew link out on it.
+            if o.text.range(of: "festymesh://", options: .caseInsensitive) != nil {
+                throw CLIUsageError("the SOS text contains a crew link; it would be readable by anyone on LongFast")
+            }
+            let size = o.text.utf8.count
+            guard (1...200).contains(size) else { throw CLIUsageError("the SOS text needs 1...200 UTF-8 bytes, this one has \(size)") }
+            o.connection = try connection(parsed)
+            o.timeoutSeconds = try handshakeTimeout(parsed, o.connection)
+            return .sos(o)
         default:
             throw CLIUsageError("unknown command '\(first)'")
         }
@@ -222,6 +262,59 @@ enum CLIArguments {
             if let w = parsed.values["--wait-ack"] { o.waitAckSeconds = try seconds("--wait-ack", w, allowZero: true) }
         }
         return .sendText(o)
+    }
+
+    private static func parseConfigureNode(_ rest: [String], warnings: inout [String]) throws -> CLICommand {
+        let parsed = try scan(
+            rest,
+            values: connectionValues + ["--crew", "--crew-file", "--layout", "--owner", "--short", "--ble-pin-file", "--timeout"],
+            bools: ["--check-only", "--json"])
+        warnIfCrewFlag(parsed, &warnings)
+        if parsed.help { return .help }
+        try noPositionals(parsed, command: "configure-node")
+        if let layout = parsed.values["--layout"], layout != NodeConfigLayout.crewOnly.rawValue {
+            throw CLIUsageError("--layout: only 'crew-only' is supported (got '\(layout)')")
+        }
+        if parsed.values["--crew-file"] == "-", parsed.values["--ble-pin-file"] == "-" {
+            throw CLIUsageError("--crew-file - and --ble-pin-file - cannot both read stdin")
+        }
+        guard let invite = try crew(parsed) else {
+            throw CLIUsageError("configure-node needs --crew-file PATH (or --crew-file - to read the link from stdin)")
+        }
+        var o = ConfigureNodeOptions(crew: invite)
+        o.connection = try connection(parsed)
+        o.timeoutSeconds = try handshakeTimeout(parsed, o.connection)
+        o.checkOnly = parsed.bools.contains("--check-only")
+        o.json = parsed.bools.contains("--json")
+        if let file = parsed.values["--ble-pin-file"] { o.node.blePin = try blePin(file) }
+        o.node.ownerLongName = parsed.values["--owner"]
+        o.node.ownerShortName = parsed.values["--short"]
+        do {
+            try o.node.validate()
+        } catch {
+            throw CLIUsageError(
+                "--owner and --short go together: long name 1...39 UTF-8 bytes, short name 1...4, no control characters, not only spaces")
+        }
+        return .configureNode(o)
+    }
+
+    /// The PIN comes from a file (or stdin) so it stays out of `ps` and shell history.
+    /// The message never contains what was read.
+    private static func blePin(_ file: String) throws -> Int {
+        let data: Data?
+        if file == "-" {
+            data = try? FileHandle.standardInput.readToEnd()
+        } else {
+            data = FileManager.default.contents(atPath: (file as NSString).expandingTildeInPath)
+        }
+        guard let data else { throw CLIUsageError("--ble-pin-file: cannot read \(file)") }
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count == 6, text.allSatisfy({ $0.isASCII && $0.isNumber }), let pin = Int(text),
+              (100_000...999_999).contains(pin) else {
+            throw CLIUsageError(
+                "--ble-pin-file must hold exactly 6 digits from 100000 to 999999 (the firmware drops a leading zero)")
+        }
+        return pin
     }
 
     // MARK: Scanning
@@ -433,6 +526,19 @@ enum CLIUsage {
                                      Print the crew channel PSK as base64:<...> (for meshtastic --ch-set psk).
           channel-name --crew-file PATH|-
                                      Print the crew channel name (fm + keyId hex).
+          configure-node --crew-file PATH|-
+                                     Set the node up for the crew (layout crew-only: the crew channel
+                                     alone at index 0), writing only what differs, then read it back.
+                                     The node reboots once if any setting outside the channels changes.
+            --layout crew-only         The only supported layout (default).
+            --owner NAME --short NAME  Also set the owner names (together; 1...39 and 1...4 bytes).
+            --ble-pin-file PATH|-      Fixed BLE PIN, 6 digits 100000...999999, read from a file or stdin.
+            --check-only               Compare and report; write nothing (exit 1 if anything differs).
+            --json                     One JSON object (setting names only, never values).
+            --timeout SECONDS          Handshake deadline (default 30; 90 with --ble).
+          sos "<text>"               Add the public LongFast channel, broadcast the text on it (anyone
+                                     can read it), and remove the channel again.
+            --timeout SECONDS          Handshake deadline (default 30; 90 with --ble).
 
         Crew link options:
           --crew-file PATH|-         Read the crew link (festymesh://join?...) from a file or stdin.

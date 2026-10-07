@@ -1,0 +1,258 @@
+"""Node configuration, layout crew-only (spec section 13). Pure functions, no I/O.
+
+Operations and node state use the JSON form of spec section 10 (`node_config.json`):
+ops are dicts with an "op" key, PSKs are lowercase hex, enum values are their names.
+The node only ever gets channel_psk and the channel name, never the crew key.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .crew import CrewKey
+
+LAYOUT = "crew-only"
+PIN_MIN = 10 ** 5
+PIN_MAX = 10 ** 6 - 1
+LONG_NAME_MAX_BYTES = 39
+SHORT_NAME_MAX_BYTES = 4
+CREW_POSITION_PRECISION = 32
+CHANNEL_SLOTS = 8
+
+# ASCII whitespace as the firmware sees it (spec 13.2); U+00A0 and other Unicode spaces are not.
+_ASCII_WHITESPACE = frozenset(" \t\n\v\f\r")
+_OPTION_KEYS = frozenset(("ble_pin", "owner_long_name", "owner_short_name"))
+
+# Name of enum value 0 for every planned enum field: an absent field has this value (spec 10).
+_ENUM_ZERO = {
+    ("device", "role"): "CLIENT",
+    ("device", "rebroadcast_mode"): "ALL",
+    ("lora", "region"): "UNSET",
+    ("lora", "modem_preset"): "LONG_FAST",
+    ("position", "gps_mode"): "DISABLED",
+    ("bluetooth", "mode"): "RANDOM_PIN",
+}
+_CHANNEL_ROLE_ZERO = "DISABLED"
+
+# Operations 4 to 8 of spec 13.3, fields in plan order. bluetooth.fixed_pin is added only with a PIN.
+_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, Any], ...]], ...] = (
+    ("set_config", "device", (("role", "CLIENT"), ("rebroadcast_mode", "ALL"))),
+    ("set_config", "lora", (("region", "US"), ("use_preset", True), ("modem_preset", "LONG_FAST"),
+                            ("hop_limit", 3), ("channel_num", 20))),
+    ("set_config", "position", (("gps_mode", "ENABLED"), ("gps_update_interval", 120),
+                                ("position_broadcast_secs", 600), ("position_broadcast_smart_enabled", True),
+                                ("broadcast_smart_minimum_distance", 25))),
+    ("set_config", "bluetooth", (("enabled", True), ("mode", "FIXED_PIN"))),
+    ("set_module_config", "telemetry", (("environment_measurement_enabled", False),
+                                        ("environment_screen_enabled", False))),
+)
+
+
+class NodeConfigError(Exception):
+    """code is one of the exact spec strings (badPin, badOwnerName)."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+# ---- inputs (13.2) ---------------------------------------------------------------
+
+def _valid_name(name: Any, max_bytes: int) -> bool:
+    if not isinstance(name, str):
+        return False
+    try:
+        raw = name.encode("utf-8")
+    except UnicodeEncodeError:  # lone surrogate: not text
+        return False
+    if not 1 <= len(raw) <= max_bytes:
+        return False
+    if all(c in _ASCII_WHITESPACE for c in name):
+        return False
+    return not any(ord(c) < 0x20 or ord(c) == 0x7F for c in name)
+
+
+def validate_options(options: dict) -> tuple[int | None, tuple[str, str] | None]:
+    """(pin or None, (long_name, short_name) or None). PIN is checked first, then the owner.
+
+    A key that is absent or None counts as not given.
+    """
+    if not isinstance(options, dict):
+        raise TypeError("options must be a dict")
+    unknown = set(options) - _OPTION_KEYS
+    if unknown:
+        raise ValueError(f"unknown options: {sorted(unknown)}")
+
+    pin = options.get("ble_pin")
+    if pin is not None:
+        # bool is an int in Python but never a PIN
+        if not isinstance(pin, int) or isinstance(pin, bool) or not PIN_MIN <= pin <= PIN_MAX:
+            raise NodeConfigError("badPin")
+
+    long_name, short_name = options.get("owner_long_name"), options.get("owner_short_name")
+    owner = None
+    if long_name is not None or short_name is not None:
+        if not (_valid_name(long_name, LONG_NAME_MAX_BYTES) and _valid_name(short_name, SHORT_NAME_MAX_BYTES)):
+            raise NodeConfigError("badOwnerName")
+        owner = (long_name, short_name)
+    return pin, owner
+
+
+# ---- the plan (13.3) ---------------------------------------------------------------
+
+def crew_channel_op(crew_key: CrewKey) -> dict:
+    """Operation 1: the crew channel as PRIMARY at index 0."""
+    return {"op": "set_channel", "index": 0, "role": "PRIMARY", "name": crew_key.channel_name,
+            "psk": crew_key.channel_psk.hex(), "position_precision": CREW_POSITION_PRECISION,
+            "uplink_enabled": False, "downlink_enabled": False}
+
+
+def removal_op(index: int) -> dict:
+    """A removed channel is written as DISABLED with empty settings."""
+    return {"op": "set_channel", "index": index, "role": "DISABLED"}
+
+
+def _settings_ops(pin: int | None, owner: tuple[str, str] | None) -> list[tuple[str, str, dict]]:
+    """Operations 4 to 9 as (op, section, planned fields); set_owner uses section "owner"."""
+    out = []
+    for op, section, fields in _SECTIONS:
+        planned = dict(fields)
+        if section == "bluetooth" and pin is not None:
+            planned["fixed_pin"] = pin
+        out.append((op, section, planned))
+    if owner is not None:
+        out.append(("set_owner", "owner", {"long_name": owner[0], "short_name": owner[1]}))
+    return out
+
+
+def _write_op(op: str, section: str, fields: dict) -> dict:
+    if op == "set_owner":
+        return {"op": op, "fields": dict(fields)}
+    return {"op": op, "section": section, "fields": dict(fields)}
+
+
+def build_plan(crew_key: CrewKey, options: dict) -> list[dict]:
+    """The full ordered plan; raises NodeConfigError for invalid options."""
+    pin, owner = validate_options(options)
+    steps = [crew_channel_op(crew_key), {"op": "remove_channels_above", "index": 0},
+             {"op": "begin_edit_settings"}]
+    steps += [_write_op(op, section, fields) for op, section, fields in _settings_ops(pin, owner)]
+    steps.append({"op": "commit_edit_settings"})
+    return steps
+
+
+# ---- reading the node, checks and writes (13.4) -------------------------------------
+
+def _obj(parent: dict, key: str) -> dict:
+    """A sub-object of the node state; absent means all defaults."""
+    value = parent.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"node state {key!r} must be an object")
+    return value
+
+
+def _channels(node_state: dict) -> dict[int, dict]:
+    raw = node_state.get("channels")
+    if raw is None:
+        return {}
+    if not isinstance(raw, list):
+        raise ValueError("node state channels must be a list")
+    out: dict[int, dict] = {}
+    for ch in raw:
+        if not isinstance(ch, dict):
+            raise ValueError("channel must be an object")
+        index = ch.get("index")
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < CHANNEL_SLOTS:
+            raise ValueError(f"channel index must be 0 to {CHANNEL_SLOTS - 1}, got {index!r}")
+        if index in out:
+            raise ValueError(f"duplicate channel index {index}")
+        out[index] = ch
+    return out
+
+
+def _same(planned: Any, current: Any) -> bool:
+    """Equal with the same JSON type: false is not 0, 1 is not true."""
+    return type(planned) is type(current) and planned == current
+
+
+def _default(section: str, field: str, planned: Any) -> Any:
+    if isinstance(planned, bool):
+        return False
+    if isinstance(planned, int):
+        return 0
+    return _ENUM_ZERO.get((section, field), "")
+
+
+def _channel_role(ch: dict) -> Any:
+    return ch.get("role", _CHANNEL_ROLE_ZERO)
+
+
+def _crew_channel_differs(crew_key: CrewKey, ch: dict) -> list[str]:
+    differs = []
+    if not _same("PRIMARY", _channel_role(ch)):
+        differs.append("channel[0].role")
+    if not _same(crew_key.channel_name, ch.get("name", "")):
+        differs.append("channel[0].name")
+    psk = ch.get("psk", "")
+    if not isinstance(psk, str):
+        raise ValueError("channel psk must be hex")
+    if bytes.fromhex(psk) != crew_key.channel_psk:
+        differs.append("channel[0].psk")
+    # without module_settings the precision counts as 0 and differs, whatever the field says
+    has_settings = ch.get("has_module_settings", False) is True
+    if not has_settings or not _same(CREW_POSITION_PRECISION, ch.get("position_precision", 0)):
+        differs.append("channel[0].position_precision")
+    for flag in ("uplink_enabled", "downlink_enabled"):
+        if not _same(False, ch.get(flag, False)):
+            differs.append(f"channel[0].{flag}")
+    return differs
+
+
+def _owner_bytes(value: Any) -> bytes | None:
+    return value.encode("utf-8", "surrogatepass") if isinstance(value, str) else None
+
+
+def diff(crew_key: CrewKey, options: dict, node_state: dict) -> tuple[list[str], list[dict]]:
+    """(differing setting ids in plan order, idempotent writes in plan order)."""
+    pin, owner = validate_options(options)
+    if not isinstance(node_state, dict):
+        raise TypeError("node state must be a dict")
+    channels = _channels(node_state)
+    config, module_config = _obj(node_state, "config"), _obj(node_state, "module_config")
+
+    differs = _crew_channel_differs(crew_key, channels.get(0, {}))
+    writes = [crew_channel_op(crew_key)] if differs else []
+
+    extra = [i for i in range(1, CHANNEL_SLOTS) if not _same(_CHANNEL_ROLE_ZERO, _channel_role(channels.get(i, {})))]
+    differs += [f"channel[{i}].role" for i in extra]
+    writes += [removal_op(i) for i in reversed(extra)]
+
+    section_writes = []
+    for op, section, fields in _settings_ops(pin, owner):
+        if op == "set_owner":
+            current = _obj(node_state, "owner")
+            changed = [f for f, v in fields.items() if _owner_bytes(current.get(f, "")) != _owner_bytes(v)]
+        else:
+            current = _obj(module_config if op == "set_module_config" else config, section)
+            changed = [f for f, v in fields.items() if not _same(v, current.get(f, _default(section, f, v)))]
+        if changed:
+            differs += [f"{section}.{f}" for f in changed]
+            section_writes.append(_write_op(op, section, fields))
+    if section_writes:
+        writes += [{"op": "begin_edit_settings"}, *section_writes, {"op": "commit_edit_settings"}]
+    return differs, writes
+
+
+# ---- SOS (13.6) ------------------------------------------------------------------------
+
+def sos_add_op() -> dict:
+    """Step 2: the public LongFast channel at index 1, default key 01, no positions."""
+    return {"op": "set_channel", "index": 1, "role": "SECONDARY", "name": "LongFast", "psk": "01",
+            "position_precision": 0, "uplink_enabled": False, "downlink_enabled": False}
+
+
+def sos_remove_op() -> dict:
+    """Step 4: index 1 back to DISABLED (operation 2)."""
+    return removal_op(1)

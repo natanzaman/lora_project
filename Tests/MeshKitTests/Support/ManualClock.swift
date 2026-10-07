@@ -9,8 +9,15 @@ final class ManualClock: MeshClock, @unchecked Sendable {
     private struct Sleeper {
         var id: Int
         var deadline: Int64
+        var rank: Int
         var continuation: CheckedContinuation<Void, Error>
     }
+
+    /// Orders sleepers that share a deadline in `wakeNext` (lower first, then by id).
+    /// Bind it around the code that starts a component's tasks: unstructured and
+    /// child tasks inherit it, so the tie-break no longer depends on which task
+    /// happened to call `sleep` first.
+    @TaskLocal static var rank = 0
 
     private let lock = NSLock()
     private var now: Int64
@@ -32,8 +39,50 @@ final class ManualClock: MeshClock, @unchecked Sendable {
         return sleepers.count
     }
 
+    /// Earliest deadline of a parked task, if any.
+    var nextDeadline: Int64? {
+        lock.lock(); defer { lock.unlock() }
+        return sleepers.map(\.deadline).min()
+    }
+
+    /// Total `sleep` calls so far; it changes whenever a task re-parks.
+    var registrations: Int {
+        lock.lock(); defer { lock.unlock() }
+        return nextId
+    }
+
+    /// Wakes exactly one sleeper, the earliest by (deadline, rank, id), if its deadline
+    /// is at most `limit`; time moves to that deadline. No yielding: the caller decides
+    /// how long to let the woken task run.
+    @discardableResult
+    func wakeNext(upTo limit: Int64) -> Bool {
+        let due: Sleeper? = {
+            lock.lock(); defer { lock.unlock() }
+            guard let i = sleepers.indices.filter({ sleepers[$0].deadline <= limit })
+                .min(by: { Self.wakesFirst(sleepers[$0], sleepers[$1]) })
+            else { return nil }
+            let s = sleepers.remove(at: i)
+            now = max(now, s.deadline)
+            return s
+        }()
+        due?.continuation.resume()
+        return due != nil
+    }
+
+    /// The wake order of both `wakeNext` and `advance`.
+    private static func wakesFirst(_ x: Sleeper, _ y: Sleeper) -> Bool {
+        (x.deadline, x.rank, x.id) < (y.deadline, y.rank, y.id)
+    }
+
+    /// Moves time to `ms` without waking anyone; the caller has woken every sleeper due before it.
+    func jump(toMs ms: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        now = max(now, ms)
+    }
+
     func sleep(forMs ms: Int64) async throws {
         if ms <= 0 { return }
+        let rank = Self.rank
         let id: Int = {
             lock.lock(); defer { lock.unlock() }
             nextId += 1
@@ -47,7 +96,7 @@ final class ManualClock: MeshClock, @unchecked Sendable {
                     c.resume(throwing: CancellationError())
                     return
                 }
-                sleepers.append(Sleeper(id: id, deadline: now + ms, continuation: c))
+                sleepers.append(Sleeper(id: id, deadline: now + ms, rank: rank, continuation: c))
                 lock.unlock()
             }
         } onCancel: {
@@ -67,7 +116,7 @@ final class ManualClock: MeshClock, @unchecked Sendable {
             let due: Sleeper? = {
                 lock.lock(); defer { lock.unlock() }
                 guard let i = sleepers.indices.filter({ sleepers[$0].deadline <= target })
-                    .min(by: { (sleepers[$0].deadline, sleepers[$0].id) < (sleepers[$1].deadline, sleepers[$1].id) })
+                    .min(by: { Self.wakesFirst(sleepers[$0], sleepers[$1]) })
                 else { return nil }
                 let s = sleepers.remove(at: i)
                 now = max(now, s.deadline)

@@ -59,6 +59,7 @@ public actor Session: PacketSender {
         var metadata: DeviceMetadata?
         var nodes: [UInt32: MeshNode] = [:]
         var channels: [Int: ChannelSummary] = [:]
+        var config = NodeConfigState()
     }
 
     private var handshake: Handshake?
@@ -72,6 +73,11 @@ public actor Session: PacketSender {
     private var nodeTable: [UInt32: MeshNode] = [:]
     private var mySummary: MyNodeSummary?
     private var channelTable: [ChannelSummary] = []
+    /// From the last config dump, plus our own channel writes. Holds PSKs and the
+    /// BLE PIN in memory only; never logged or persisted. Nil before a handshake.
+    private var configState: NodeConfigState?
+    /// Admin `set_channel` writes waiting for their QueueStatus, by packet id.
+    private var channelWrites: [UInt32: Channel] = [:]
 
     // MARK: Sending state
 
@@ -231,6 +237,17 @@ public actor Session: PacketSender {
 
     public func channels() -> [ChannelSummary] { channelTable }
 
+    /// The node's configuration as last read (for `NodeConfigExecutor`).
+    func nodeConfigState() -> NodeConfigState? { configState }
+
+    /// Re-reads the node's configuration on the live link with a fresh `want_config`
+    /// (the firmware restarts its dump without a reboot). Pending packets are kept.
+    /// Returns once the request is written; `.handshakeComplete` follows.
+    func refreshConfig() async throws {
+        guard case .ready = sessionState, linkUp else { throw PacketSendError.notReady }
+        await beginHandshake()
+    }
+
     // MARK: Public: streams
 
     /// Independent per call; the first element is `.state(current)`.
@@ -265,6 +282,7 @@ public actor Session: PacketSender {
     public func send(_ packet: OutgoingPacket) async throws -> UInt32 {
         guard case .ready = sessionState else { throw PacketSendError.notReady }
         guard packet.payload.count <= CrewCipher.maxPayloadBytes else { throw PacketSendError.payloadTooLarge }
+        guard !blocksDirect(packet) else { throw PacketSendError.extraChannelEnabled }
         let woken = try await acquireQueueSlot()
         return try await write(packet, afterSlotWake: woken)
     }
@@ -428,6 +446,8 @@ public actor Session: PacketSender {
         handshake = nil
         freeSlots = nil
         queueMaxlen = nil
+        // `configState` stays: the guard must keep assuming an SOS channel until a dump says otherwise.
+        channelWrites.removeAll()
         unanswered.removeAll()
         highestAnsweredSeq = -1
         unansweredExpiryTask?.cancel()
@@ -513,6 +533,7 @@ public actor Session: PacketSender {
 
         nodeTable = table
         channelTable = hs.channels.values.sorted { $0.index < $1.index }
+        configState = hs.config
         var hwModel: String?
         if let md = hs.metadata, md.hwModel != .unset {
             hwModel = SessionProtoNames.hardwareModel(md.hwModel)
@@ -619,8 +640,14 @@ public actor Session: PacketSender {
             handle(queueStatus: status)
         case .logRecord(let record)?:
             log("node log [\(record.level)] \(record.source): \(record.message)")
-        case .config?, .moduleConfig?, .fileInfo?:
-            break  // Phase 1 does not need the node's configuration.
+        case .config(let config)?:
+            handle(config: config)
+        case .moduleConfig(let module)?:
+            if case .telemetry(let telemetry)? = module.payloadVariant {
+                updateConfigState { $0.telemetry = telemetry }
+            }
+        case .fileInfo?:
+            break
         case nil:
             log("empty FromRadio")
         default:
@@ -636,6 +663,12 @@ public actor Session: PacketSender {
     private func handle(nodeInfo info: NodeInfo) {
         guard info.num != 0 else { return }
         let now = clock.nowMs()
+        if info.hasUser, info.num == currentMyNodeNum {
+            updateConfigState {
+                $0.owner = info.user
+                $0.hasOwner = true
+            }
+        }
         if handshake != nil {
             var node = handshake?.nodes[info.num] ?? MeshNode(num: info.num)
             node.apply(nodeInfo: info, receivedAtMs: now)
@@ -649,11 +682,33 @@ public actor Session: PacketSender {
         if let fix { emit(.position(fix)) }
     }
 
+    /// Only the sections NodeConfig checks are kept: `security` carries the node's
+    /// private key and `network` the Wi-Fi password, and neither is ever stored.
+    private func handle(config: Config) {
+        switch config.payloadVariant {
+        case .device(let c)?: updateConfigState { $0.device = c }
+        case .lora(let c)?: updateConfigState { $0.lora = c }
+        case .position(let c)?: updateConfigState { $0.position = c }
+        case .bluetooth(let c)?: updateConfigState { $0.bluetooth = c }
+        default: break
+        }
+    }
+
+    /// Staged during a handshake (the dump replaces the live copy), live otherwise.
+    private func updateConfigState(_ change: (inout NodeConfigState) -> Void) {
+        if handshake != nil {
+            change(&handshake!.config)
+        } else if configState != nil {
+            change(&configState!)
+        }
+    }
+
     private func handle(channel: Channel) {
         let summary = ChannelSummary(
             index: Int(channel.index), role: SessionProtoNames.channelRole(channel.role),
             name: channel.hasSettings ? channel.settings.name : "",
             hasPsk: channel.hasSettings && !channel.settings.psk.isEmpty)
+        if (0...7).contains(summary.index) { updateConfigState { $0.channels[summary.index] = channel } }
         if handshake != nil {
             handshake?.channels[summary.index] = summary
         } else if let i = channelTable.firstIndex(where: { $0.index == summary.index }) {
@@ -688,7 +743,7 @@ public actor Session: PacketSender {
         let received = ReceivedPacket(
             from: p.from, to: p.to, id: p.id, channel: p.channel, portNum: data.portnum.rawValue,
             payload: data.payload, hopLimit: p.hopLimit, hopStart: p.hopStart, rxSnr: p.rxSnr,
-            rxRssi: p.rxRssi, receivedAtMs: now)
+            rxRssi: p.rxRssi, receivedAtMs: now, isFromMe: p.from != 0 && p.from == currentMyNodeNum)
 
         var position: NodePosition?
         var user: MeshUser?
@@ -793,6 +848,9 @@ public actor Session: PacketSender {
             unansweredExpiryTask = nil
         }
         emit(.queueStatus(free: Int(q.free), maxlen: Int(q.maxlen)))
+        if q.meshPacketID != 0, let channel = channelWrites.removeValue(forKey: q.meshPacketID), q.res == 0 {
+            applyChannelWrite(channel)
+        }
         prunePending()
         if q.meshPacketID != 0, let index = pending.firstIndex(where: { $0.id == q.meshPacketID }) {
             let id = q.meshPacketID
@@ -845,6 +903,40 @@ public actor Session: PacketSender {
     private func prunePending() {
         let cutoff = clock.nowMs() - config.pendingResultExpiryMs
         pending.removeAll { $0.sentAtMs < cutoff }
+    }
+
+    // MARK: Channel writes and the direct-packet guard (spec 13.5)
+
+    /// A direct packet may be re-routed by the firmware to the channel its
+    /// destination was last heard on, which can be the public SOS channel.
+    private func blocksDirect(_ packet: OutgoingPacket) -> Bool {
+        guard packet.to != MeshKit.broadcastNode, packet.to != currentMyNodeNum else { return false }
+        return configState?.mayHaveExtraChannels ?? false
+    }
+
+    /// The channel an admin `set_channel` to our own node writes, if that is what this is.
+    private func adminChannelWrite(_ packet: OutgoingPacket) -> Channel? {
+        guard packet.portNum == PortNum.adminApp.rawValue, packet.to == currentMyNodeNum,
+              let admin = try? AdminMessage(serializedBytes: packet.payload),
+              case .setChannel(let channel)? = admin.payloadVariant,
+              (0...7).contains(channel.index) else { return nil }
+        return channel
+    }
+
+    private func applyChannelWrite(_ channel: Channel) {
+        guard configState != nil else { return }
+        let index = Int(channel.index)
+        configState?.channels[index] = channel
+        let summary = ChannelSummary(
+            index: index, role: SessionProtoNames.channelRole(channel.role),
+            name: channel.hasSettings ? channel.settings.name : "",
+            hasPsk: channel.hasSettings && !channel.settings.psk.isEmpty)
+        if let i = channelTable.firstIndex(where: { $0.index == index }) {
+            channelTable[i] = summary
+        } else {
+            channelTable.append(summary)
+            channelTable.sort { $0.index < $1.index }
+        }
     }
 
     private func failPending(_ outcome: PacketOutcome) {
@@ -960,6 +1052,11 @@ public actor Session: PacketSender {
             releaseSlot()
             throw PacketSendError.notReady
         }
+        // An SOS channel may have appeared while this packet waited.
+        guard !blocksDirect(packet) else {
+            releaseSlot()
+            throw PacketSendError.extraChannelEnabled
+        }
         prunePending()
         let id = makeUniquePacketId()
         guard id != 0 else {
@@ -995,11 +1092,18 @@ public actor Session: PacketSender {
         expireUnanswered()
         unanswered.append(UnansweredWrite(id: id, seq: nextWriteSeq, sentAtMs: clock.nowMs()))
         nextWriteSeq += 1
+        if let channel = adminChannelWrite(packet) {
+            channelWrites[id] = channel
+            // Enabling counts at once (the guard errs towards blocking); disabling
+            // only once the node has taken the write.
+            if channel.index > 0, channel.role != .disabled { applyChannelWrite(channel) }
+        }
         do {
             try await transport.send(bytes)
         } catch {
             pending.removeAll { $0.id == id }
             unanswered.removeAll { $0.id == id }
+            channelWrites[id] = nil
             releaseSlot()
             throw PacketSendError.transportFailed(Self.describe(error))
         }

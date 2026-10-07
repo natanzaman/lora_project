@@ -78,6 +78,30 @@ final class MockNode: @unchecked Sendable {
         var ackPolicy: AckPolicy = .none
         /// The neighbour that "relays" broadcasts for `ackAll`.
         var relayNode: UInt32 = 0xBEEF_0001
+
+        /// Serve the config dump from `firmware` and apply admin messages to it
+        /// (NodeConfig tests). Off: the fixed Phase 1 handshake.
+        var emulatesAdmin = false
+        /// How a reboot caused by an admin message shows up on the link.
+        var adminReboot: AdminReboot = .inPlace
+        /// When set, admin packets get `QueueStatus.res` = this and are not applied.
+        var adminRejectWith: Int32?
+        /// Admin packets get no QueueStatus at all.
+        var adminSilent = false
+        /// A recorded config download replayed as the handshake (real captures),
+        /// with `config_complete_id` swapped for the requested nonce.
+        var scriptedHandshake: [FromRadio]?
+    }
+
+    enum AdminReboot: Sendable, Equatable {
+        /// `rebooted = true` on the live link (serial-like).
+        case inPlace
+        /// QueueStatus, then the link drops.
+        case dropLink
+        /// The link drops before the commit's QueueStatus (BLE: `disableBluetooth()` at commit).
+        case dropLinkBeforeStatus
+        /// Never reboots (to test the in-place re-read fallback).
+        case never
     }
 
     private let lock = NSLock()
@@ -90,8 +114,27 @@ final class MockNode: @unchecked Sendable {
     private var _pending: [UInt32: MeshPacket] = [:]
     private var nextAssignedId: UInt32 = 0x7000_0001
     private var nextRoutingId: UInt32 = 0x0200_0001
+    private var _firmware = MockFirmware.factory()
+    private var _admin: [AdminMessage] = []
 
     init() {}
+
+    /// The node-side configuration (used when `emulatesAdmin` is on).
+    var firmware: MockFirmware {
+        get { locked { _firmware } }
+        set { locked { _firmware = newValue } }
+    }
+
+    /// Every admin message received (applied or not), in order.
+    var adminReceived: [AdminMessage] { locked { _admin } }
+
+    /// Forgets what was received so far (not the settings or firmware state).
+    func resetObservations() {
+        locked {
+            _received.removeAll()
+            _admin.removeAll()
+        }
+    }
 
     subscript<T>(dynamicMember keyPath: WritableKeyPath<Settings, T>) -> T {
         get { locked { settings[keyPath: keyPath] } }
@@ -145,8 +188,23 @@ final class MockNode: @unchecked Sendable {
             _wantConfigNonces.append(nonce)
             return settings
         }
+        if let script = s.scriptedHandshake {
+            return script.map { frame in
+                guard case .configCompleteID? = frame.payloadVariant else { return .fromRadio(frame) }
+                return .fromRadio(Fixtures.configComplete(nonce: nonce))
+            }
+        }
         var out: [FromRadio] = []
         out.append(Fixtures.myInfo(nodeNum: s.myNodeNum, rebootCount: s.rebootCount))
+        if s.emulatesAdmin {
+            let fw = firmware
+            out.append(fw.ownNodeInfo(num: s.myNodeNum))
+            out.append(Fixtures.metadata(firmwareVersion: s.firmwareVersion, hwModel: s.hwModel))
+            out += fw.channelDump + fw.configDump + fw.moduleConfigDump
+            out.append(contentsOf: s.otherNodes ?? Fixtures.nodeInfoList(count: s.nodeCount))
+            if !s.neverComplete { out.append(Fixtures.configComplete(nonce: nonce)) }
+            return out.map { .fromRadio($0) }
+        }
         out.append(
             Fixtures.ownNodeInfo(
                 num: s.myNodeNum, longName: s.longName, shortName: s.shortName, hwModel: s.hwModel,
@@ -173,6 +231,10 @@ final class MockNode: @unchecked Sendable {
             _pending[p.id] = p
             return settings
         }
+        if s.emulatesAdmin, p.to == s.myNodeNum, case .decoded(let data)? = p.payloadVariant,
+           data.portnum == .adminApp {
+            return acceptAdmin(p, data: data, settings: s)
+        }
         var out: [MockTransport.Reply] = []
         if s.sendsQueueStatus {
             out.append(
@@ -197,6 +259,25 @@ final class MockNode: @unchecked Sendable {
             out.append(contentsOf: ack(packetId: p.id, from: node))
         }
         return out
+    }
+
+    /// A local admin message: QueueStatus, then the firmware's effect (MeshService
+    /// sends a QueueStatus for every client packet, including ones to itself).
+    private func acceptAdmin(_ p: MeshPacket, data: DataMessage, settings s: Settings) -> [MockTransport.Reply] {
+        _ = locked { _pending.removeValue(forKey: p.id) }
+        let status = MockTransport.Reply.fromRadio(
+            Fixtures.queueStatus(res: s.adminRejectWith ?? 0, free: s.queueFree, maxlen: s.queueMaxLen, meshPacketId: p.id))
+        guard let admin = try? AdminMessage(serializedBytes: data.payload) else {
+            return s.adminSilent ? [] : [status]
+        }
+        locked { _admin.append(admin) }
+        guard s.adminRejectWith == nil else { return s.adminSilent ? [] : [status] }
+        let effect: MockFirmware.Effect = locked { _firmware.apply(admin) }
+        var out: [MockTransport.Reply] = s.adminSilent ? [] : [status]
+        guard effect != .none, s.adminReboot != .never else { return out }
+        if effect == .commit, s.adminReboot == .dropLinkBeforeStatus { out = [] }
+        locked { _firmware.boot() }
+        return out + restart(s.adminReboot == .inPlace ? .inPlace : .dropLink)
     }
 
     // MARK: Routing results (manual policy, or extra results after the fact)

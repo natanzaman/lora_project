@@ -65,6 +65,9 @@ public enum PacketSendError: Error, Sendable, Equatable {
     case notReady
     case payloadTooLarge
     case transportFailed(String)
+    /// A direct packet while a channel above 0 (the SOS channel) is enabled on the
+    /// node: the firmware could send it on that public channel (spec 13.5).
+    case extraChannelEnabled
 }
 
 /// What the delivery layer needs from the session: hand a packet to the node and
@@ -97,13 +100,17 @@ public struct ReceivedPacket: Sendable, Equatable {
     /// Local clock (`MeshClock.nowMs`) when the Session saw it; the node's
     /// `rx_time` is often unset, so this is the one to trust.
     public var receivedAtMs: Int64
+    /// Sent by our own node: the firmware hands our own broadcasts (positions at
+    /// least, Phase 0) back to the client. Not traffic heard from the mesh.
+    public var isFromMe: Bool
 
     public init(
         from: UInt32, to: UInt32 = MeshKit.broadcastNode, id: UInt32 = 0, channel: UInt32 = 0,
         portNum: Int = MeshKit.privateAppPort, payload: Data = Data(),
         hopLimit: UInt32 = 0, hopStart: UInt32 = 0, rxSnr: Float = 0, rxRssi: Int32 = 0,
-        receivedAtMs: Int64 = 0
+        receivedAtMs: Int64 = 0, isFromMe: Bool = false
     ) {
+        self.isFromMe = isFromMe
         self.from = from
         self.to = to
         self.id = id

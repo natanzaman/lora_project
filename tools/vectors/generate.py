@@ -1528,6 +1528,856 @@ def add_review_replay(scenario):
     ])
 
 
+# ---------------------------------------------------------------- node_config.json (spec 13)
+
+# Planned fields per section, in the order of spec 13.3 (operations 4 to 8).
+NC_SECTIONS = [
+    ("set_config", "device", [("role", "CLIENT"), ("rebroadcast_mode", "ALL")]),
+    ("set_config", "lora", [("region", "US"), ("use_preset", True), ("modem_preset", "LONG_FAST"),
+                            ("hop_limit", 3), ("channel_num", 20)]),
+    ("set_config", "position", [("gps_mode", "ENABLED"), ("gps_update_interval", 120),
+                                ("position_broadcast_secs", 600), ("position_broadcast_smart_enabled", True),
+                                ("broadcast_smart_minimum_distance", 25)]),
+    ("set_config", "bluetooth", [("enabled", True), ("mode", "FIXED_PIN")]),
+    ("set_module_config", "telemetry", [("environment_measurement_enabled", False),
+                                        ("environment_screen_enabled", False)]),
+]
+# Proto3 defaults for the fields above (enum value 0 names), used for absent keys.
+NC_DEFAULTS = {
+    ("device", "role"): "CLIENT", ("device", "rebroadcast_mode"): "ALL",
+    ("lora", "region"): "UNSET", ("lora", "modem_preset"): "LONG_FAST",
+    ("position", "gps_mode"): "DISABLED", ("bluetooth", "mode"): "RANDOM_PIN",
+}
+NC_WS = " \t\n\v\f\r"
+
+
+class NodeConfigError(Exception):
+    pass
+
+
+def nc_check_options(o):
+    if "ble_pin" in o:
+        pin = o["ble_pin"]
+        if not isinstance(pin, int) or isinstance(pin, bool) or not 100000 <= pin <= 999999:
+            raise NodeConfigError("badPin")
+    has_long, has_short = "owner_long_name" in o, "owner_short_name" in o
+    if has_long != has_short:
+        raise NodeConfigError("badOwnerName")
+    if has_long:
+        for value, limit in ((o["owner_long_name"], 39), (o["owner_short_name"], 4)):
+            b = value.encode("utf-8")
+            if not 1 <= len(b) <= limit:
+                raise NodeConfigError("badOwnerName")
+            if all(c in NC_WS for c in value):
+                raise NodeConfigError("badOwnerName")
+            if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+                raise NodeConfigError("badOwnerName")
+
+
+def nc_crew_channel(key):
+    return {"op": "set_channel", "index": 0, "role": "PRIMARY", "name": f"fm{key_id(key):08x}",
+            "psk": hx(channel_psk(key)), "position_precision": 32,
+            "uplink_enabled": False, "downlink_enabled": False}
+
+
+def nc_sections(o):
+    """(op, section, fields dict) for operations 4 to 9, PIN and owner applied."""
+    out = []
+    for op, section, fields in NC_SECTIONS:
+        f = dict(fields)
+        if section == "bluetooth" and "ble_pin" in o:
+            f["fixed_pin"] = o["ble_pin"]
+        out.append((op, section, f))
+    if "owner_long_name" in o:
+        out.append(("set_owner", "owner", {"long_name": o["owner_long_name"], "short_name": o["owner_short_name"]}))
+    return out
+
+
+def nc_plan(key, o):
+    nc_check_options(o)
+    steps = [nc_crew_channel(key), {"op": "remove_channels_above", "index": 0}, {"op": "begin_edit_settings"}]
+    for op, section, f in nc_sections(o):
+        steps.append({"op": op, "fields": f} if op == "set_owner" else {"op": op, "section": section, "fields": f})
+    steps.append({"op": "commit_edit_settings"})
+    return steps
+
+
+def nc_diff(key, o, node):
+    """Oracle for spec 13.4: (differs, writes)."""
+    nc_check_options(o)
+    chans = {c["index"]: c for c in node.get("channels", [])}
+    want = nc_crew_channel(key)
+    c0 = chans.get(0, {})
+    differs = []
+    for fld in ("role", "name", "psk", "position_precision", "uplink_enabled", "downlink_enabled"):
+        if fld == "role":
+            got = c0.get("role", "DISABLED")
+        elif fld == "position_precision":
+            got = c0.get("position_precision", 0) if c0.get("has_module_settings", False) else None
+        elif fld in ("name", "psk"):
+            got = c0.get(fld, "")
+        else:
+            got = c0.get(fld, False)
+        if got != want[fld]:
+            differs.append(f"channel[0].{fld}")
+    extra = sorted(i for i, c in chans.items() if 1 <= i <= 7 and c.get("role", "DISABLED") != "DISABLED")
+    differs += [f"channel[{i}].role" for i in extra]
+    section_writes = []
+    for op, section, f in nc_sections(o):
+        if section == "owner":
+            cur = node.get("owner", {})
+        elif op == "set_config":
+            cur = node.get("config", {}).get(section, {})
+        else:
+            cur = node.get("module_config", {}).get(section, {})
+        bad = []
+        for k, v in f.items():
+            default = NC_DEFAULTS.get((section, k), "" if isinstance(v, str) else (False if isinstance(v, bool) else 0))
+            if cur.get(k, default) != v:
+                bad.append(f"{section}.{k}")
+        differs += bad
+        if bad:
+            section_writes.append({"op": op, "fields": f} if op == "set_owner" else {"op": op, "section": section, "fields": f})
+    writes = []
+    if any(d.startswith("channel[0].") for d in differs):
+        writes.append(want)
+    writes += [{"op": "set_channel", "index": i, "role": "DISABLED"} for i in reversed(extra)]
+    if section_writes:
+        writes += [{"op": "begin_edit_settings"}] + section_writes + [{"op": "commit_edit_settings"}]
+    return differs, writes
+
+
+def nc_configured_node(key, pin=None, owner=None):
+    """A node state that matches the plan exactly (plus unrelated fields the plan must ignore)."""
+    ch = nc_crew_channel(key)
+    node = {
+        "channels": [{"index": 0, "role": "PRIMARY", "name": ch["name"], "psk": ch["psk"], "has_module_settings": True,
+                      "position_precision": 32, "uplink_enabled": False, "downlink_enabled": False}],
+        "config": {
+            "device": {"role": "CLIENT", "rebroadcast_mode": "ALL"},
+            "lora": {"region": "US", "use_preset": True, "modem_preset": "LONG_FAST", "hop_limit": 3, "channel_num": 20},
+            "position": {"gps_mode": "ENABLED", "gps_update_interval": 120, "position_broadcast_secs": 600,
+                         "position_broadcast_smart_enabled": True, "broadcast_smart_minimum_distance": 25},
+            "bluetooth": {"enabled": True, "mode": "FIXED_PIN", "fixed_pin": pin if pin is not None else 123456},
+        },
+        "module_config": {"telemetry": {"environment_measurement_enabled": False, "environment_screen_enabled": False}},
+        "owner": {"long_name": owner[0], "short_name": owner[1]} if owner else {"long_name": "Meshtastic cefe", "short_name": "cefe"},
+    }
+    return node
+
+
+def nc_public_channel(index, name, precision):
+    return {"index": index, "role": "PRIMARY" if index == 0 else "SECONDARY", "name": name, "psk": "01",
+            "has_module_settings": True, "position_precision": precision,
+            "uplink_enabled": False, "downlink_enabled": False}
+
+
+def nc_review_cases(k1_psk):
+    """Inputs proposed by the Phase 2b exit review (meshkit-spec-adversary), all with crew key K1.
+    Expected outputs come from nc_plan / nc_diff; the listed differs and error codes are asserted."""
+    return {'plan': [('owner_long_39_bytes_nfd_kept',
+               {'owner_long_name': 'ééééééééééééé', 'owner_short_name': 'é'}),
+              ('owner_non_ascii_whitespace_only_allowed',
+               {'owner_long_name': '\xa0', 'owner_short_name': '\u3000'}),
+              ('owner_nel_only_allowed', {'owner_long_name': '\x85', 'owner_short_name': '\x85'}),
+              ('owner_long_39_bytes_4byte_tail',
+               {'owner_long_name': 'LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL😀', 'owner_short_name': 'A'}),
+              ('owner_bom_and_noncharacter_kept',
+               {'owner_long_name': '\ufeffA\uffff', 'owner_short_name': '\ufeff'}),
+              ('owner_space_with_one_visible_char', {'owner_long_name': '   x   ', 'owner_short_name': ' x '})],
+     'plan_errors': [('pin_uint32_wrap', {'ble_pin': 4_295_072_007}, 'badPin'),
+                     ('pin_negative_wrap', {'ble_pin': -4_294_862_585}, 'badPin'),
+                     ('pin_one_below_min_with_valid_owner',
+                      {'ble_pin': 99_999, 'owner_long_name': 'A', 'owner_short_name': 'A'},
+                      'badPin'),
+                     ('owner_long_40_bytes_nfd',
+                      {'owner_long_name': 'ééééééééééééée', 'owner_short_name': 'A'},
+                      'badOwnerName'),
+                     ('owner_short_5_bytes_combining',
+                      {'owner_long_name': 'A', 'owner_short_name': 'ABĆ'},
+                      'badOwnerName'),
+                     ('owner_long_40_bytes_4byte_tail',
+                      {'owner_long_name': 'LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL😀', 'owner_short_name': 'A'},
+                      'badOwnerName'),
+                     ('owner_long_unit_separator',
+                      {'owner_long_name': 'A\x1f', 'owner_short_name': 'A'},
+                      'badOwnerName'),
+                     ('owner_long_single_space',
+                      {'owner_long_name': ' ', 'owner_short_name': 'A'},
+                      'badOwnerName'),
+                     ('owner_long_all_ascii_whitespace',
+                      {'owner_long_name': ' \t\n\x0b\x0c\r', 'owner_short_name': 'A'},
+                      'badOwnerName')],
+     'diff': [('channel0_no_module_settings_precision_32',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': False,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['channel[0].position_precision']),
+              ('channel0_has_module_settings_absent_precision_32',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['channel[0].position_precision']),
+              ('channel0_module_settings_present_precision_absent',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['channel[0].position_precision']),
+              ('channel0_missing_crew_primary_at_1',
+               {},
+               {'channels': [{'index': 1,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['channel[0].role',
+                'channel[0].name',
+                'channel[0].psk',
+                'channel[0].position_precision',
+                'channel[1].role']),
+              ('all_seven_extras',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False},
+                             {'index': 1, 'role': 'SECONDARY', 'name': 'c1', 'psk': '01'},
+                             {'index': 2, 'role': 'SECONDARY', 'name': 'c2', 'psk': '01'},
+                             {'index': 3, 'role': 'SECONDARY', 'name': 'c3', 'psk': '01'},
+                             {'index': 4, 'role': 'SECONDARY', 'name': 'c4', 'psk': '01'},
+                             {'index': 5, 'role': 'SECONDARY', 'name': 'c5', 'psk': '01'},
+                             {'index': 6, 'role': 'SECONDARY', 'name': 'c6', 'psk': '01'},
+                             {'index': 7, 'role': 'SECONDARY', 'name': 'c7', 'psk': '01'}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['channel[1].role',
+                'channel[2].role',
+                'channel[3].role',
+                'channel[4].role',
+                'channel[5].role',
+                'channel[6].role',
+                'channel[7].role']),
+              ('dump_channels_unordered_second_primary',
+               {},
+               {'channels': [{'index': 6, 'role': 'SECONDARY', 'name': 'b', 'psk': '01'},
+                             {'index': 3, 'role': 'PRIMARY', 'name': 'a', 'psk': '01'},
+                             {'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['channel[3].role', 'channel[6].role']),
+              ('owner_absent_owner_given',
+               {'owner_long_name': 'Crew tracker A', 'owner_short_name': 'FSTA'},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}}},
+               ['owner.long_name', 'owner.short_name']),
+              ('owner_absent_owner_not_given',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}}},
+               []),
+              ('owner_short_name_differs_only',
+               {'owner_long_name': 'Crew tracker A', 'owner_short_name': 'FSTA'},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Crew tracker A', 'short_name': 'FST'}},
+               ['owner.short_name']),
+              ('unplanned_sections_and_channel_keys_ignored',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False,
+                              'is_muted': True,
+                              'id': 7}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456},
+                           'display': {'screen_on_secs': 60},
+                           'power': {'is_power_saving': True},
+                           'security': {'private_key': "11" * 32,
+                                        'is_managed': False}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False},
+                                  'mqtt': {'enabled': True}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               []),
+              ('absent_enum_fields_are_value_0',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {},
+                           'lora': {'region': 'US', 'use_preset': True, 'hop_limit': 3, 'channel_num': 20},
+                           'position': {'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['position.gps_mode']),
+              ('readback_after_empty_state_writes',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN'}}},
+               []),
+              ('channel0_psk_empty',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': '',
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['channel[0].psk']),
+              ('channel0_name_trailing_nul',
+               {},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63\x00',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['channel[0].name']),
+              ('bluetooth_no_pin_mode_pin_matches',
+               {'ble_pin': 104_711},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': False,
+                              'downlink_enabled': False}],
+                'config': {'device': {'role': 'CLIENT', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 3,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 25},
+                           'bluetooth': {'enabled': True, 'mode': 'NO_PIN', 'fixed_pin': 104_711}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': False,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['bluetooth.mode']),
+              ('every_operation_differs',
+               {'ble_pin': 104_711, 'owner_long_name': 'Crew tracker A', 'owner_short_name': 'FSTA'},
+               {'channels': [{'index': 0,
+                              'role': 'PRIMARY',
+                              'name': 'fm4febea63',
+                              'psk': k1_psk,
+                              'has_module_settings': True,
+                              'position_precision': 32,
+                              'uplink_enabled': True,
+                              'downlink_enabled': False},
+                             {'index': 4, 'role': 'SECONDARY', 'name': 'z', 'psk': '01'}],
+                'config': {'device': {'role': 'ROUTER', 'rebroadcast_mode': 'ALL'},
+                           'lora': {'region': 'US',
+                                    'use_preset': True,
+                                    'modem_preset': 'LONG_FAST',
+                                    'hop_limit': 4,
+                                    'channel_num': 20},
+                           'position': {'gps_mode': 'ENABLED',
+                                        'gps_update_interval': 120,
+                                        'position_broadcast_secs': 600,
+                                        'position_broadcast_smart_enabled': True,
+                                        'broadcast_smart_minimum_distance': 100},
+                           'bluetooth': {'enabled': False, 'mode': 'FIXED_PIN', 'fixed_pin': 123_456}},
+                'module_config': {'telemetry': {'environment_measurement_enabled': True,
+                                                'environment_screen_enabled': False}},
+                'owner': {'long_name': 'Meshtastic cefe', 'short_name': 'cefe'}},
+               ['channel[0].uplink_enabled',
+                'channel[4].role',
+                'device.role',
+                'lora.hop_limit',
+                'position.broadcast_smart_minimum_distance',
+                'bluetooth.enabled',
+                'bluetooth.fixed_pin',
+                'telemetry.environment_measurement_enabled',
+                'owner.long_name',
+                'owner.short_name'])]}
+
+
+def gen_node_config():
+    import copy
+
+    doc = {"format": 1, "layout": "crew-only", "plan": [], "plan_errors": [], "diff": [], "sos": {}}
+    pin_a = 100000 + 4711
+    owner_utf8 = "Zo\u00eb's \u2764 tracker"  # 2-byte and 3-byte sequences
+
+    def plan(name, key, o):
+        doc["plan"].append({"name": name, "crew_key": hx(key), "options": o, "steps": nc_plan(key, o)})
+
+    plan("no_options", K1, {})
+    plan("no_options_other_key", K3, {})
+    plan("key_id_zero", K0, {})
+    plan("key_id_leading_zeros", KZ4, {})
+    plan("ble_pin", K1, {"ble_pin": pin_a})
+    plan("ble_pin_minimum", K1, {"ble_pin": 100_000})
+    plan("ble_pin_maximum", K2, {"ble_pin": 999_999})
+    plan("owner", K1, {"owner_long_name": "Crew tracker A", "owner_short_name": "FSTA"})
+    plan("ble_pin_and_owner", K2, {"ble_pin": pin_a, "owner_long_name": "Crew tracker B", "owner_short_name": "FSTB"})
+    long39 = "L" * 38 + "x"
+    plan("owner_limits_ascii", K1, {"owner_long_name": long39, "owner_short_name": "ABCD"})
+    plan("owner_limits_utf8", K1, {"owner_long_name": "\u00e9" * 19 + "e", "owner_short_name": "\U0001F600"})
+    plan("owner_multibyte", K3, {"owner_long_name": owner_utf8, "owner_short_name": "Zo\u00eb"})
+    plan("owner_leading_space_kept", K1, {"owner_long_name": " A", "owner_short_name": "B "})
+    plan("owner_c1_control_allowed", K1, {"owner_long_name": "A\u0085B", "owner_short_name": "AB"})
+    for c in doc["plan"]:
+        assert c["steps"][0]["name"] == f"fm{key_id(bytes.fromhex(c['crew_key'])):08x}"
+    assert doc["plan"][2]["steps"][0]["name"] == "fm00000000"
+
+    def err(name, o, code, key=K1):
+        try:
+            nc_plan(key, o)
+        except NodeConfigError as e:
+            assert str(e) == code, (name, str(e))
+        else:
+            raise AssertionError(name)
+        doc["plan_errors"].append({"name": name, "crew_key": hx(key), "options": o, "expect_error": code})
+
+    err("pin_five_digits", {"ble_pin": 99999}, "badPin")
+    err("pin_seven_digits", {"ble_pin": 1000000}, "badPin")
+    err("pin_zero", {"ble_pin": 0}, "badPin")
+    err("pin_negative", {"ble_pin": -123456}, "badPin")
+    err("pin_leading_zero_value", {"ble_pin": 12345}, "badPin")
+    err("pin_checked_before_owner", {"ble_pin": 5, "owner_long_name": "", "owner_short_name": ""}, "badPin")
+    err("owner_long_only", {"owner_long_name": "A"}, "badOwnerName")
+    err("owner_short_only", {"owner_short_name": "A"}, "badOwnerName")
+    err("owner_long_empty", {"owner_long_name": "", "owner_short_name": "A"}, "badOwnerName")
+    err("owner_short_empty", {"owner_long_name": "A", "owner_short_name": ""}, "badOwnerName")
+    err("owner_long_40_bytes", {"owner_long_name": "L" * 40, "owner_short_name": "A"}, "badOwnerName")
+    err("owner_long_40_bytes_utf8", {"owner_long_name": "\u00e9" * 20, "owner_short_name": "A"}, "badOwnerName")
+    err("owner_short_5_bytes", {"owner_long_name": "A", "owner_short_name": "ABCDE"}, "badOwnerName")
+    err("owner_short_5_bytes_utf8", {"owner_long_name": "A", "owner_short_name": "a\U0001F600"}, "badOwnerName")
+    err("owner_long_whitespace_only", {"owner_long_name": " \t ", "owner_short_name": "A"}, "badOwnerName")
+    err("owner_short_whitespace_only", {"owner_long_name": "A", "owner_short_name": "  "}, "badOwnerName")
+    err("owner_long_control", {"owner_long_name": "A\u0007B", "owner_short_name": "A"}, "badOwnerName")
+    err("owner_long_del", {"owner_long_name": "A\u007f", "owner_short_name": "A"}, "badOwnerName")
+    err("owner_short_newline", {"owner_long_name": "A", "owner_short_name": "A\n"}, "badOwnerName")
+    err("owner_short_nul", {"owner_long_name": "A", "owner_short_name": "A\u0000"}, "badOwnerName")
+
+    def diff(name, node, o=None, key=K1, expect_differs=None):
+        o = o or {}
+        d, w = nc_diff(key, o, node)
+        if expect_differs is not None:
+            assert d == expect_differs, (name, d)
+        doc["diff"].append({"name": name, "crew_key": hx(key), "options": o, "node": node, "differs": d, "writes": w})
+
+    good = nc_configured_node(K1)
+    diff("configured_nothing_to_write", good, expect_differs=[])
+    diff("configured_with_pin_option_matching", nc_configured_node(K1, pin=pin_a), {"ble_pin": pin_a}, expect_differs=[])
+    diff("configured_pin_not_given_any_pin_ok", nc_configured_node(K1, pin=999_999), expect_differs=[])
+    n = nc_configured_node(K1, pin=123_456)
+    diff("pin_differs", n, {"ble_pin": pin_a}, expect_differs=["bluetooth.fixed_pin"])
+    diff("configured_owner_matching", nc_configured_node(K1, owner=("Crew tracker A", "FSTA")),
+         {"owner_long_name": "Crew tracker A", "owner_short_name": "FSTA"}, expect_differs=[])
+    diff("owner_long_name_differs", nc_configured_node(K1, owner=("Crew tracker", "FSTA")),
+         {"owner_long_name": "Crew tracker A", "owner_short_name": "FSTA"}, expect_differs=["owner.long_name"])
+    diff("owner_not_given_any_owner_ok", nc_configured_node(K1, owner=("Anything", "ANY")), expect_differs=[])
+
+    # Factory T1000-E after region US (docs/hardware.md step 3 defaults).
+    factory = {
+        "channels": [{"index": 0, "role": "PRIMARY", "name": "", "psk": "01", "has_module_settings": True,
+                      "position_precision": 13}],
+        "config": {
+            "device": {"role": "CLIENT", "rebroadcast_mode": "ALL"},
+            "lora": {"region": "US", "use_preset": True, "modem_preset": "LONG_FAST", "hop_limit": 3, "channel_num": 0},
+            "position": {"gps_mode": "ENABLED", "gps_update_interval": 120, "position_broadcast_secs": 3600,
+                         "position_broadcast_smart_enabled": True, "broadcast_smart_minimum_distance": 100},
+            "bluetooth": {"enabled": True, "mode": "FIXED_PIN", "fixed_pin": 123_456},
+        },
+        "module_config": {"telemetry": {}},
+        "owner": {"long_name": "Meshtastic cefe", "short_name": "cefe"},
+    }
+    diff("factory_t1000e_region_us", factory, expect_differs=[
+        "channel[0].name", "channel[0].psk", "channel[0].position_precision", "lora.channel_num",
+        "position.position_broadcast_secs", "position.broadcast_smart_minimum_distance"])
+    f2 = copy.deepcopy(factory)
+    f2["config"]["lora"]["region"] = "UNSET"
+    diff("factory_region_unset", f2, {"ble_pin": pin_a, "owner_long_name": "FSTA", "owner_short_name": "FSTA"})
+    diff("empty_state_everything_differs", {})
+    n = copy.deepcopy(good)
+    n["config"]["position"]["position_broadcast_secs"] = 3600
+    diff("firmware_coerced_interval_3600", n, expect_differs=["position.position_broadcast_secs"])
+    n = copy.deepcopy(good)
+    n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    diff("sos_channel_left_over", n, expect_differs=["channel[1].role"])
+    n = copy.deepcopy(good)
+    n["channels"] += [nc_public_channel(1, "LongFast", 0), nc_public_channel(2, "x", 0),
+                      {"index": 3, "role": "DISABLED"}, nc_public_channel(5, "y", 13)]
+    diff("extra_channels_removed_highest_first", n, expect_differs=["channel[1].role", "channel[2].role", "channel[5].role"])
+    assert [w["index"] for w in doc["diff"][-1]["writes"]] == [5, 2, 1]
+    n = copy.deepcopy(good)
+    n["channels"].append({"index": 7, "role": "SECONDARY"})
+    diff("extra_channel_at_index_7_without_settings", n, expect_differs=["channel[7].role"])
+    n = copy.deepcopy(good)
+    n["channels"].append({"index": 4, "role": "DISABLED", "name": "old", "psk": "01"})
+    diff("disabled_channel_with_settings_ignored", n, expect_differs=[])
+    # Phase 0 layouts that crew-only supersedes.
+    crew = {k: v for k, v in good["channels"][0].items()}
+    n = copy.deepcopy(good)
+    n["channels"] = [nc_public_channel(0, "", 0), dict(crew, index=1, role="SECONDARY")]
+    diff("old_layout_secondary", n, expect_differs=[
+        "channel[0].name", "channel[0].psk", "channel[0].position_precision", "channel[1].role"])
+    n = copy.deepcopy(good)
+    n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    diff("old_layout_primary", n, expect_differs=["channel[1].role"])
+    # Channel 0 details.
+    n = copy.deepcopy(good)
+    n["channels"][0]["psk"] = hx(K1)
+    diff("crew_channel_psk_is_raw_crew_key_draft1", n, expect_differs=["channel[0].psk"])
+    n = copy.deepcopy(good)
+    n["channels"][0]["psk"] = hx(channel_psk(K1)[:16])
+    diff("crew_channel_psk_aes128_prefix", n, expect_differs=["channel[0].psk"])
+    n = copy.deepcopy(good)
+    n["channels"][0]["has_module_settings"] = False
+    n["channels"][0]["position_precision"] = 0
+    diff("crew_channel_without_module_settings", n, expect_differs=["channel[0].position_precision"])
+    n = copy.deepcopy(good)
+    n["channels"][0]["position_precision"] = 31
+    diff("crew_channel_precision_31", n, expect_differs=["channel[0].position_precision"])
+    n = copy.deepcopy(good)
+    n["channels"][0]["uplink_enabled"] = True
+    n["channels"][0]["downlink_enabled"] = True
+    diff("crew_channel_mqtt_flags", n, expect_differs=["channel[0].uplink_enabled", "channel[0].downlink_enabled"])
+    n = copy.deepcopy(good)
+    n["channels"][0]["role"] = "SECONDARY"
+    diff("crew_channel_role_secondary", n, expect_differs=["channel[0].role"])
+    n = copy.deepcopy(good)
+    n["channels"][0]["role"] = "DISABLED"
+    diff("crew_channel_disabled", n, expect_differs=["channel[0].role"])
+    n = copy.deepcopy(good)
+    n["channels"][0]["name"] = "FM" + n["channels"][0]["name"][2:]
+    diff("crew_channel_name_case_differs", n, expect_differs=["channel[0].name"])
+    n = copy.deepcopy(good)
+    n["channels"][0]["name"] = f"fm{key_id(K2):08x}"
+    n["channels"][0]["psk"] = hx(channel_psk(K2))
+    diff("other_crew_on_channel_0", n, expect_differs=["channel[0].name", "channel[0].psk"])
+    # Config sections.
+    n = copy.deepcopy(good)
+    n["config"]["device"]["role"] = "CLIENT_MUTE"
+    n["module_config"]["telemetry"]["environment_screen_enabled"] = True
+    diff("device_role_and_telemetry", n, expect_differs=["device.role", "telemetry.environment_screen_enabled"])
+    n = copy.deepcopy(good)
+    n["config"]["device"]["rebroadcast_mode"] = "LOCAL_ONLY"
+    diff("rebroadcast_local_only", n, expect_differs=["device.rebroadcast_mode"])
+    n = copy.deepcopy(good)
+    n["config"]["lora"] = {"region": "US", "use_preset": False, "modem_preset": "LONG_FAST", "hop_limit": 7, "channel_num": 20}
+    diff("lora_custom_and_hops", n, expect_differs=["lora.use_preset", "lora.hop_limit"])
+    n = copy.deepcopy(good)
+    n["config"]["lora"]["modem_preset"] = "MEDIUM_FAST"
+    n["config"]["lora"]["region"] = "EU_868"
+    diff("lora_other_region_and_preset", n, expect_differs=["lora.region", "lora.modem_preset"])
+    n = copy.deepcopy(good)
+    del n["config"]["lora"]["modem_preset"]
+    diff("lora_absent_preset_is_long_fast", n, expect_differs=[])
+    n = copy.deepcopy(good)
+    n["config"]["position"]["gps_mode"] = "NOT_PRESENT"
+    n["config"]["position"]["position_broadcast_smart_enabled"] = False
+    n["config"]["position"]["gps_update_interval"] = 30
+    diff("position_three_fields", n, expect_differs=[
+        "position.gps_mode", "position.gps_update_interval", "position.position_broadcast_smart_enabled"])
+    n = copy.deepcopy(good)
+    n["config"]["bluetooth"] = {"enabled": False, "mode": "RANDOM_PIN", "fixed_pin": pin_a}
+    diff("bluetooth_off_random_pin", n, {"ble_pin": pin_a}, expect_differs=["bluetooth.enabled", "bluetooth.mode"])
+    n = copy.deepcopy(good)
+    del n["config"]["bluetooth"]
+    diff("bluetooth_section_absent", n, expect_differs=["bluetooth.enabled", "bluetooth.mode"])
+    n = copy.deepcopy(good)
+    n["module_config"]["telemetry"] = {"environment_measurement_enabled": True, "environment_screen_enabled": False,
+                                       "device_update_interval": 900}
+    diff("telemetry_environment_on", n, expect_differs=["telemetry.environment_measurement_enabled"])
+    n = copy.deepcopy(good)
+    n["config"]["lora"]["tx_power"] = 30
+    n["config"]["device"]["node_info_broadcast_secs"] = 10800
+    n["config"]["position"]["broadcast_smart_minimum_interval_secs"] = 30
+    diff("unplanned_fields_ignored", n, expect_differs=[])
+    n = copy.deepcopy(good)
+    n["owner"] = {"long_name": "\u00c5sa", "short_name": "A\u030asa"[:2]}
+    diff("owner_bytes_compared_not_normalised",
+         n, {"owner_long_name": "A\u030asa", "owner_short_name": "A\u030a"}, expect_differs=["owner.long_name"])
+    n = copy.deepcopy(good)
+    n["channels"][0]["psk"] = hx(K1)
+    n["channels"].append(nc_public_channel(2, "LongFast", 0))
+    n["config"]["position"]["position_broadcast_secs"] = 900
+    diff("channel_removal_and_transaction", n)
+    w = doc["diff"][-1]["writes"]
+    assert [x["op"] for x in w] == ["set_channel", "set_channel", "begin_edit_settings", "set_config", "commit_edit_settings"]
+
+    # Readbacks are the same computation: every plan applied to its state reads back clean.
+    for c in doc["diff"]:
+        assert c["writes"] == [] or c["differs"], c["name"]
+
+    review = nc_review_cases(hx(channel_psk(K1)))
+    for name, o in review["plan"]:
+        plan(name, K1, o)
+    for name, o, code in review["plan_errors"]:
+        err(name, o, code)
+    for name, o, node, expect in review["diff"]:
+        diff(name, node, o, expect_differs=expect)
+
+    doc["sos"] = {
+        "add": {"op": "set_channel", "index": 1, "role": "SECONDARY", "name": "LongFast", "psk": "01",
+                "position_precision": 0, "uplink_enabled": False, "downlink_enabled": False},
+        "remove": {"op": "set_channel", "index": 1, "role": "DISABLED"},
+    }
+    names = [c["name"] for k in ("plan", "plan_errors", "diff") for c in doc[k]]
+    assert len(names) == len(set(names))
+    return doc
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -1542,6 +2392,7 @@ def main():
         "envelope.json": gen_envelope(),
         "qr.json": gen_qr(),
         "replay.json": gen_replay(),
+        "node_config.json": gen_node_config(),
     }
     assert_unique_names("crew_key", [files["crew_key.json"]["cases"]])
     for name, doc in files.items():
@@ -1554,7 +2405,9 @@ def main():
         f"envelope seal_open {len(env['seal_open'])} open_ok {len(env['open_ok'])} "
         f"open_errors {len(env['open_errors'])} seal_errors {len(env['seal_errors'])}, "
         f"qr encode {len(files['qr.json']['encode'])} ok {len(files['qr.json']['decode_ok'])} "
-        f"err {len(files['qr.json']['decode_errors'])}, replay {len(files['replay.json']['scenarios'])} scenarios"
+        f"err {len(files['qr.json']['decode_errors'])}, replay {len(files['replay.json']['scenarios'])} scenarios, "
+        f"node_config plan {len(files['node_config.json']['plan'])} errors {len(files['node_config.json']['plan_errors'])} "
+        f"diff {len(files['node_config.json']['diff'])}"
     )
 
 

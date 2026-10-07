@@ -90,6 +90,14 @@ struct CLIMain {
             return await withTransport(options.connection, env) { await CLISendTextCommand.run(options, transport: $0, env: env) }
         case .watch(let options):
             return await withTransport(options.connection, env) { await CLIWatchCommand.run(options, transport: $0, env: env) }
+        case .configureNode(let options):
+            return await withTransport(options.connection, env) {
+                await CLIConfigureNodeCommand.run(options, transport: $0, env: env)
+            }
+        case .sos(let options):
+            return await withTransport(options.connection, env) {
+                await CLIConfigureNodeCommand.runSOS(options, transport: $0, env: env)
+            }
         case .record(let options):
             if CLIRecordCommand.isProtectedDirectory(options.outDirectory) {
                 return await CLIRecordCommand.run(options, transport: NoTransport(), env: env)

@@ -30,6 +30,42 @@ final class ManualClockTests: XCTestCase {
         XCTAssertThrowsError(try result.get())
         XCTAssertEqual(clock.sleeperCount, 0)
     }
+
+    /// Equal deadlines wake by rank, then registration order, through both wake paths.
+    func testEqualDeadlinesWakeByRankInAdvanceAndWakeNext() async throws {
+        for useAdvance in [true, false] {
+            let clock = ManualClock(startMs: 0)
+            let order = OrderLog()
+            let late = Task {
+                try await ManualClock.$rank.withValue(1) {
+                    try await clock.sleep(forMs: 100)
+                    await order.append("rank1")
+                }
+            }
+            await clock.waitForSleepers(1)
+            let early = Task {
+                try await clock.sleep(forMs: 100)
+                await order.append("rank0")
+            }
+            await clock.waitForSleepers(2)
+            if useAdvance {
+                await clock.advance(byMs: 100)
+            } else {
+                clock.wakeNext(upTo: 100)
+                try await early.value
+                clock.wakeNext(upTo: 100)
+            }
+            try await late.value
+            try await early.value
+            let woke = await order.items
+            XCTAssertEqual(woke, ["rank0", "rank1"], useAdvance ? "advance" : "wakeNext")
+        }
+    }
+}
+
+private actor OrderLog {
+    private(set) var items: [String] = []
+    func append(_ item: String) { items.append(item) }
 }
 
 private actor ActorFlag {

@@ -14,15 +14,16 @@ enum CLISession {
         var lastLog: String?
     }
 
-    /// Starts a session and waits for the handshake. `autoReconnect` is off: a
-    /// one-shot command must report a dead port, not retry it forever.
+    /// Starts a session and waits for the handshake. `autoReconnect` is off by
+    /// default: a one-shot command must report a dead port, not retry it forever.
+    /// `configure-node` turns it on to ride out the node's reboot.
     /// On success the caller owns the session and must `stop()` it.
     static func connect(
-        transport: MeshTransport, env: CLIEnvironment, timeoutSeconds: Double
+        transport: MeshTransport, env: CLIEnvironment, timeoutSeconds: Double, autoReconnect: Bool = false
     ) async -> Result<Session, CLIFailure> {
         let timeoutMs = CLITime.ms(timeoutSeconds)
         // Our own deadline decides, so the session's handshake timer must not fire first.
-        let config = SessionConfig(handshakeTimeoutMs: timeoutMs + 5_000, autoReconnect: false)
+        let config = SessionConfig(handshakeTimeoutMs: timeoutMs + 5_000, autoReconnect: autoReconnect)
         let session = Session(transport: transport, clock: env.clock, config: config)
         let progress = CLIBox(Progress())
         let events = await session.sessionEvents()

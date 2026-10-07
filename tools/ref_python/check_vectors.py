@@ -10,6 +10,7 @@ if every file is present (unless --allow-missing) and every case passed.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import re
 import sys
@@ -20,10 +21,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from festy_mesh import envelope as env  # noqa: E402
+from festy_mesh import node_config as nc  # noqa: E402
 from festy_mesh import qr, replay  # noqa: E402
 from festy_mesh.crew import CrewKey  # noqa: E402
 
-FILES = ("crew_key.json", "envelope.json", "qr.json", "replay.json")
+FILES = ("crew_key.json", "envelope.json", "qr.json", "replay.json", "node_config.json")
 
 _HEX_RE = re.compile(r"^(?:[0-9a-f]{2})*$")
 _MSG_ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -329,6 +331,113 @@ def check_replay(data: dict, rep: Reporter) -> None:
         rep.run(name, scenario, "scenarios")
 
 
+def _canon(v: Any) -> str:
+    """JSON text with sorted keys: exact compare where Python would equate false and 0."""
+    return json.dumps(v, sort_keys=True, ensure_ascii=False)
+
+
+def ops_of(v: Any, field: str) -> list[dict]:
+    if not isinstance(v, list) or not all(isinstance(op, dict) and isinstance(op.get("op"), str) for op in v):
+        raise FormatError(f"{field} must be an array of operation objects")
+    return v
+
+
+def expect_ops(rep: Reporter, case: str, what: str, expected: list[dict], got: list[dict]) -> None:
+    """Every operation in order, every key and value."""
+    if len(expected) != len(got):
+        rep.fail(case, f"{what} count", [op.get("op") for op in expected], [op.get("op") for op in got])
+        return
+    for i, (e, g) in enumerate(zip(expected, got)):
+        if _canon(e) != _canon(g):
+            rep.fail(case, f"{what}[{i}]", e, g)
+
+
+def options_of(case: dict) -> dict:
+    options = get(case, "options")
+    if not isinstance(options, dict):
+        raise FormatError("options must be an object")
+    return options
+
+
+def apply_node_writes(node: dict, writes: list[dict]) -> dict:
+    """The node state after the writes: a set_channel replaces the slot, a section write
+    overwrites its planned fields (what the readback of spec 13.4 sees)."""
+    state = copy.deepcopy(node)
+    for op in writes:
+        kind = op["op"]
+        if kind == "set_channel":
+            slot = {k: v for k, v in op.items() if k != "op"}
+            if "position_precision" in slot:
+                slot["has_module_settings"] = True
+            state["channels"] = [ch for ch in state.get("channels", []) if ch.get("index") != op["index"]] + [slot]
+        elif kind == "set_config":
+            state.setdefault("config", {}).setdefault(op["section"], {}).update(op["fields"])
+        elif kind == "set_module_config":
+            state.setdefault("module_config", {}).setdefault(op["section"], {}).update(op["fields"])
+        elif kind == "set_owner":
+            state.setdefault("owner", {}).update(op["fields"])
+        elif kind not in ("begin_edit_settings", "commit_edit_settings"):
+            raise ValueError(f"not a write operation: {kind!r}")
+    return state
+
+
+def check_node_config(data: dict, rep: Reporter) -> None:
+    def layout() -> None:
+        expect_eq(rep, "layout", "layout", nc.LAYOUT, get(data, "layout"))
+
+    rep.run("layout", layout, "constants")
+
+    for case in get(data, "plan"):
+        name = rep.name_of(case)
+
+        def plan(case: dict = case, name: str = name) -> None:
+            expected = ops_of(get(case, "steps"), "steps")
+            expect_ops(rep, name, "step", expected, nc.build_plan(crew_key_of(case), options_of(case)))
+
+        rep.run(name, plan, "plan")
+
+    for case in get(data, "plan_errors"):
+        name = rep.name_of(case)
+
+        def plan_err(case: dict = case, name: str = name) -> None:
+            code = get(case, "expect_error")
+            if code not in ("badPin", "badOwnerName"):
+                raise FormatError(f"expect_error must be badPin or badOwnerName, got {code!r}")
+            key, options = crew_key_of(case), options_of(case)
+            expect_error(rep, name, nc.NodeConfigError, code, lambda: nc.build_plan(key, options))
+
+        rep.run(name, plan_err, "plan_errors")
+
+    for case in get(data, "diff"):
+        name = rep.name_of(case)
+
+        def diff(case: dict = case, name: str = name) -> None:
+            key, options, node = crew_key_of(case), options_of(case), get(case, "node")
+            exp_differs = get(case, "differs")
+            if not isinstance(exp_differs, list) or not all(isinstance(s, str) for s in exp_differs):
+                raise FormatError("differs must be an array of setting ids")
+            exp_writes = ops_of(get(case, "writes"), "writes")
+            if bool(exp_differs) != bool(exp_writes):
+                raise FormatError("differs empty iff writes empty")
+
+            differs, writes = nc.diff(key, options, node)
+            expect_eq(rep, name, "differs", exp_differs, differs)
+            expect_ops(rep, name, "write", exp_writes, writes)
+            if bool(differs) != bool(writes):
+                rep.fail(name, "differs empty iff writes empty", True, (differs, writes))
+            after = nc.diff(key, options, apply_node_writes(node, writes))
+            expect_eq(rep, name, "readback", ([], []), after)
+
+        rep.run(name, diff, "diff")
+
+    def sos() -> None:
+        ops = get(data, "sos")
+        expect_ops(rep, "sos", "add", [get(ops, "add")], [nc.sos_add_op()])
+        expect_ops(rep, "sos", "remove", [get(ops, "remove")], [nc.sos_remove_op()])
+
+    rep.run("sos", sos, "sos")
+
+
 # Anti-vacuity floor: a vector file that shrinks (or a group that silently
 # disappears) must fail, not pass with zero cases.
 MINIMUMS: dict[str, dict[str, int]] = {
@@ -336,6 +445,7 @@ MINIMUMS: dict[str, dict[str, int]] = {
     "envelope.json": {"seal_open": 35, "open_ok": 46, "open_errors": 152, "seal_errors": 27},
     "qr.json": {"encode": 17, "decode_ok": 38, "decode_errors": 97},
     "replay.json": {"scenarios": 19},
+    "node_config.json": {"plan": 20, "plan_errors": 29, "diff": 54, "sos": 1},
 }
 
 CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {
@@ -343,6 +453,7 @@ CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {
     "envelope.json": check_envelope,
     "qr.json": check_qr,
     "replay.json": check_replay,
+    "node_config.json": check_node_config,
 }
 
 
