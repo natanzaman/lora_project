@@ -14,6 +14,7 @@ Steps:
 3. Where a case is not covered, write a proposed vector in the vector JSON format of spec section 10 into the scratch folder named in your brief, or `/tmp/meshkit-spec-proposals/` if none is named. Never write under `spec/`, `Sources/` or `Tests/`. Use only obviously fake test keys.
 
 Report:
-- Ambiguities first: each place where two careful readers could implement different behaviour, quoting the spec text and stating both readings. These need a spec change and go to the user.
+- Ambiguities and gaps first: each place where two careful readers could implement different behaviour, quoting the spec text, stating both readings, and proposing exact replacement wording. These need a spec change and go to the user.
+- Give each a severity on the scale `meshkit-code-reviewer` uses: contract-breaking (two careful readers would build implementations that disagree on the wire), security, data-loss, bug, or minor.
 - Then a table of cases: case, covered or not, proposal file if you wrote one.
 - The total number of proposals written and their folder.

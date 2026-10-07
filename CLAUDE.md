@@ -53,14 +53,18 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
   - Next chat: <one paragraph scope, preconditions, and which model to run it on>
   ```
 - Delegate well-scoped work to subagents with self-contained briefs: goal, files to read, the exact files they may create or edit, done-criteria, commands to run. Never let two subagents touch the same file. Subagents never change decisions; they report questions back.
-- Do not trust "done": run `tools/check.sh` yourself (or `meshkit-verifier`) and read its output before logging or committing.
+- Do not trust "done": run `tools/check.sh` yourself (or `meshkit-verifier`) and read its output before logging or committing. The last gate run must be on the tree you commit: if anything changed after it (check the HEAD and status the verifier reports), run it again.
+- Stage your new files with `git add <paths>` before the final gate: the secret scan reads git's index, so it does not see untracked files.
 - Another chat may own files in the tree; the kickoff prompt names them. Commit only your own files with explicit `git add <paths>`, never `git add -A`.
-- Exit review before committing a phase: run `meshkit-code-reviewer` on the code the phase added or changed, and `meshkit-spec-adversary` if the phase touched `spec/`. Triage every finding (confirm, reject with reason, or needs user decision). Fix confirmed contract-breaking, data-loss and security findings with a regression test; send anything that needs a spec change to the user.
+- Exit review before committing a phase: run `meshkit-code-reviewer` on the code the phase added or changed, and `meshkit-spec-adversary` if the phase touched `spec/`. Triage every finding (confirm, reject with reason, or needs user decision). Fix confirmed contract-breaking, security and data-loss findings with a regression test; send anything that needs a spec change to the user. After a reviewer finishes, check that `git status` is unchanged.
 
 ## Subagents
-Defined in `.claude/agents/` (read by Claude Code and Cursor) and `.cursor/agents/` (Cursor only; same names, and Cursor prefers these). The two copies differ only in frontmatter, where Cursor runs the reviewers on a different model family from the code's author. Edit both together.
-- `meshkit-verifier`: runs `tools/check.sh` (or a subset) and reports its output verbatim. Never edits.
-- `meshkit-code-reviewer`: read-only review of the paths in its brief; numbered findings with severity, file and line, fix, and a test that would catch it.
-- `meshkit-spec-adversary`: reads only `spec/`, lists adversarial cases, and writes proposed vectors to a scratch folder outside `spec/`.
+Defined in `.claude/agents/` (read by Claude Code and Cursor) and `.cursor/agents/` (Cursor only; same names, and Cursor prefers these). The two copies differ only in frontmatter, where Cursor runs the reviewers and the Python reference on a different model family from the Swift code's author. Edit both together.
+- `meshkit-verifier`: runs `tools/check.sh` (or a subset) and reports its output verbatim, with the HEAD and `git status` it checked. Never edits.
+- `meshkit-code-reviewer`: reviews the paths in its brief without editing the repo; may run existing tests in `.build-review/` to confirm a finding. Numbered findings with severity, file and line, how each was confirmed, fix, and a test that would catch it; challenges to documented decisions listed separately.
+- `meshkit-spec-adversary`: reads only `spec/`, lists adversarial cases and ambiguities with proposed wording, and writes proposed vectors to a scratch folder outside `spec/`.
+- `meshkit-python-reference`: extends `tools/ref_python/` from the spec alone, never reading `Sources/`, `Tests/` or the vector generator, and reports every ambiguity it resolved.
 
-In Claude Code all three run on the session's model, so a review there is not independent of the author's model family.
+Briefs give scope and context (which paths, what changed, what to focus on). The agent files define the method, the severity scale (contract-breaking, security, data-loss, bug, minor) and the report format, so do not redefine those in a brief. Cursor's `readonly: true` blocks every shell command in a subagent, not only edits, so none of these use it.
+
+In Claude Code all four run on the session's model, so a review or reference implementation there is not independent of the author's model family.

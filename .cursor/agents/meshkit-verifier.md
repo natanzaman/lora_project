@@ -13,6 +13,7 @@ What to run:
 - Never touch real hardware: no `meshctl` against a real `/dev/cu.*` port and no `--ble` connection.
 
 What to report, in this order:
+0. The tree you checked: the output of `git rev-parse --short HEAD` and `git status --short`, both run just before the checks and copied exactly, so the caller can tell whether the result is stale.
 1. The command(s) you ran.
 2. The `==== check.sh summary ====` block, copied exactly.
 3. For each FAIL: the failing test names or the first error lines from the matching log in `.build-check/logs/`, copied exactly, with the log path.
