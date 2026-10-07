@@ -50,7 +50,7 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
   - Subagents: <for each: model it actually ran on, what it found (real vs noise), anything in its instructions that got in the way>
   - UNVERIFIED: <everything not run on real hardware or otherwise unproven>
   - Deferred findings added to plan.md: <list>
-  - Next chat: <one paragraph scope, preconditions, and which orchestrator model to run it on (Opus or Sonnet, per the Models rules) with the reason>
+  - Next chat: <one paragraph scope and preconditions>
   ```
 - Delegate well-scoped work to subagents with self-contained briefs: goal, files to read, the exact files they may create or edit, done-criteria, commands to run. Never let two subagents touch the same file. Subagents never change decisions; they report questions back.
 - Do not trust "done": run `tools/check.sh` yourself (or `meshkit-verifier`) and read its output before logging or committing. The last gate run must be on the tree you commit: if anything changed after it (check the HEAD and status the verifier reports), run it again.
@@ -70,9 +70,10 @@ Defined in `.claude/agents/` and `.cursor/agents/` with the same names. Cursor p
 Briefs give scope and context (which paths, what changed, what to focus on). The agent files define the method, the severity scale (contract-breaking, security, data-loss, bug, minor) and the report format, so do not redefine those in a brief. Cursor's `readonly: true` blocks every shell command in a subagent, not only edits, so none of these use it.
 
 Models:
-- Pick the orchestrator's model when the chat starts; switching models mid-chat re-sends the whole context without the cache. Use Opus 5.5, high effort, for a phase that touches `spec/`, the wire format, `Crew/`, `Session/`, `Delivery/` or `Transport/`, or whose scope is unclear. Use Sonnet 5.5, high effort, for everything else (demo app UI, CLI polish, docs, tooling). The previous handoff report recommends one in its "Next chat" line. Use Fable only if the user asks for it.
-- Do not switch the orchestrator's model mid-chat. If a Sonnet-orchestrated phase turns out to need hard work, launch `meshkit-implementer` with its model set to Opus for that piece. If it needs a spec change or a decision about crypto or concurrency, stop and write the handoff report, recommending an Opus chat for the rest.
-- Swift code is written by `meshkit-implementer`, which runs on Sonnet 5.5, high effort. Launch it without overriding its model, except: use Opus instead for crypto in `Crew/`, concurrency-heavy state machines, or a fix Sonnet has failed twice, and say so in the handoff report. Purely mechanical jobs, such as regenerating files or running a script and reporting, may use a fast model.
+- Run the orchestrator on Sonnet 5.5, high effort, for every phase; use Opus or Fable only if the user asks. Pick the model when the chat starts and do not switch mid-chat: switching re-sends the whole context without the cache.
+- Opus is used only by `meshkit-code-reviewer`, `meshkit-spec-adversary`, and `meshkit-implementer` when it works on crypto in `Crew/`. No other subagent runs on Opus, including ones the orchestrator launches ad hoc: set their model explicitly rather than letting them inherit.
+- Swift code is written by `meshkit-implementer`, which runs on Sonnet 5.5, high effort. Launch it without overriding its model, except with Opus for crypto in `Crew/`, and say so in the handoff report. If Sonnet fails the same fix twice, stop and list it in the handoff report as a decision for the user.
+- Purely mechanical jobs use a fast model (Composer 2.5 Standard in Cursor, Haiku in Claude Code): regenerating files, running a script and reporting, and long polling, soak or hardware-wait loops.
 - `meshkit-code-reviewer` runs on Opus 5.5 (high effort in Cursor, xhigh in Claude Code). In Cursor, `meshkit-cross-reviewer` and `meshkit-python-reference` run on GPT-5.3 Codex, so that one review and the reference implementation do not share the Swift author's model family. If a session's orchestrator and implementers run on a GPT model, run those two on a Claude model instead, and say so in the handoff report.
 - The verifier runs on Composer 2.5 Standard in Cursor and Haiku in Claude Code.
 - Opus 5.5 may hand security-flavoured requests to an older model without saying so. The handoff report's "model it actually ran on" line should catch this; if a reviewer ran on a different model from its file, say so.
