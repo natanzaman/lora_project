@@ -1,7 +1,7 @@
 Connected to radio
 
 Owner: FSTA (FSTA)
-My info: { "myNodeNum": 4054961918, "minAppVersion": 30200, "deviceId": "70+kc/DWjhH+zrHxlX8dQw==", "pioEnv": "tracker-t1000-e", "nodedbCount": 20, "rebootCount": 0, "firmwareEdition": "VANILLA" }
+My info: { "myNodeNum": 4054961918, "minAppVersion": 30200, "deviceId": "70+kc/DWjhH+zrHxlX8dQw==", "pioEnv": "tracker-t1000-e", "nodedbCount": 41, "rebootCount": 0, "firmwareEdition": "VANILLA" }
 Metadata: { "firmwareVersion": "2.7.26.54e0d8d", "deviceStateVersion": 24, "canShutdown": true, "hasBluetooth": true, "positionFlags": 811, "hwModel": "TRACKER_T1000_E", "hasPKC": true, "excludedModules": 24000, "hasWifi": false, "hasEthernet": false, "role": "CLIENT", "hasRemoteHardware": false }
 
 Nodes in mesh: {
@@ -17,13 +17,26 @@ Nodes in mesh: {
       "isUnmessagable": false
     },
     "position": {
-      "time": 1791362208
+      "latitudeI": "<redacted>",
+      "longitudeI": "<redacted>",
+      "altitude": "<redacted>",
+      "time": 1791366981,
+      "locationSource": "LOC_INTERNAL",
+      "latitude": "<redacted>",
+      "longitude": "<redacted>"
     },
-    "lastHeard": 1791362208,
+    "lastHeard": 1791366981,
+    "deviceMetrics": {
+      "batteryLevel": 101,
+      "voltage": 4.196,
+      "channelUtilization": 2.34,
+      "airUtilTx": 0.15641667,
+      "uptimeSeconds": 305
+    },
     "isFavorite": true
   }
 }
-(19 other nodes heard, removed for privacy)
+(40 other nodes heard, removed for privacy)
 
 Preferences: {
   "device": {
@@ -262,9 +275,7 @@ Module preferences: {
 }
 
 Channels:
-  Index 0: PRIMARY psk=default { "psk": "AQ==", "moduleSettings": { "positionPrecision": 0, "isMuted": false }, "channelNum": 0, "name": "", "id": 0, "uplinkEnabled": false, "downlinkEnabled": false }
-  Index 1: SECONDARY psk=secret { "psk": "<redacted psk>", "name": "fm24e06ac2", "moduleSettings": { "positionPrecision": 32, "isMuted": false }, "channelNum": 0, "id": 0, "uplinkEnabled": false, "downlinkEnabled": false }
+  Index 0: PRIMARY psk=secret { "psk": "<redacted psk>", "name": "fm24e06ac2", "moduleSettings": { "positionPrecision": 32, "isMuted": false }, "channelNum": 0, "id": 0, "uplinkEnabled": false, "downlinkEnabled": false }
 
 Primary channel URL: https://meshtastic.org/e/<redacted channel URL>
-Complete URL (includes all channels): https://meshtastic.org/e/<redacted channel URL>
 

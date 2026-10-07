@@ -24,8 +24,11 @@ import os
 import sys
 import time
 
-BROADCAST_SIZES = [100, 200, 232, 233, 236, 239]
-DM_SIZES = [100, 200, 220, 221, 232]
+# Firmware v2.7.26: the encoded Data (portnum 3 bytes, payload tag + 2-byte length, the 2-byte
+# bitfield the node adds to packets it originates) must fit 255 - 16 header bytes, so the payload
+# limit is 231 for broadcasts and 219 for PKI-encrypted DMs (12 more bytes). Measured in step 6.
+BROADCAST_SIZES = [100, 200, 231, 232, 233]
+DM_SIZES = [100, 200, 219, 220]
 
 
 def cmd_seal(args) -> int:
@@ -39,7 +42,7 @@ def cmd_seal(args) -> int:
         env = seal(crew, args.from_node, "text", {"sent_at_ms": sent_at, "text": "x" * n})
         by_len.setdefault(len(env), (n, env.hex()))
     plan = []
-    for kind, sizes in (("broadcast", BROADCAST_SIZES), ("dm", DM_SIZES)):
+    for kind, sizes in (("broadcast", args.broadcast_sizes), ("dm", args.dm_sizes)):
         for size in sizes:
             if size in by_len:
                 n, hexed = by_len[size]
@@ -138,6 +141,8 @@ def main() -> int:
     s.add_argument("--crew-file", required=True)
     s.add_argument("--from-node", type=int, required=True)
     s.add_argument("--out", required=True)
+    s.add_argument("--broadcast-sizes", type=lambda v: [int(x) for x in v.split(",") if x], default=BROADCAST_SIZES)
+    s.add_argument("--dm-sizes", type=lambda v: [int(x) for x in v.split(",") if x], default=DM_SIZES)
     s = sub.add_parser("send")
     s.add_argument("--port", required=True)
     s.add_argument("--plan", required=True)

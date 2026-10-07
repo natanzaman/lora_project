@@ -13,9 +13,9 @@ Nodes under test: two Seeed SenseCAP Card Tracker T1000-E, 915 MHz, called **A**
 | 3 | `tools/configure-node.sh` | Both nodes configured by the script, now layout `crew-only` (the only layout the app supports). Idempotent (second run writes nothing), 10-char name accepted. The firmware raised 600 s to 3600 s until channels were written first (fixed) | VERIFIED |
 | 4 | Native position channel spike | Positions go on the first channel with non-zero precision, not necessarily the primary. All layouts tested put them on the crew channel only. Public traffic is still relayed, including by a crew-only node with no public channel (13 stranger packets in 10 min). Slot 20 pin works. Adding/removing the SOS channel: 0.2 to 0.3 s, no reboot | VERIFIED |
 | 5 | Position request with phone off | Layout `primary`: re-routed to the public channel by the firmware, no position (cause found in source). Replies limited to one per 3 min. Crew-only: answered in 1.66 s on the crew channel, full precision, target with no client | VERIFIED |
-| 6 | Payload and delivery checks | pending | |
-| 7 | Real traffic captures | pending | |
-| 8 | Battery log | pending | |
+| 6 | Payload and delivery checks | PRIVATE_APP, hop_limit 3, crew channel: **broadcast ceiling 231 bytes** (232/233 `TOO_LARGE`), **DM ceiling 219** (PKI, 220 `TOO_LARGE`), above 233 dropped silently. The 180-char text (232 bytes) cannot be sent. Broadcast want_ack = implicit ack from any relay; DM want_ack = ACK from the destination. Sealed envelopes open in ref_python | VERIFIED |
+| 7 | Real traffic captures | 3 captures in `Tests/Fixtures/real/` (config download + live traffic; admin write transaction; position request and answer), coordinates, undecrypted payloads, strangers' names and debug text blanked, secrets zeroed; README | VERIFIED |
+| 8 | Battery (two readings, A only) | Start 03:21:54 on USB: level 101 (external power), 4.19 V (full). A then unplugged, running on battery with no client; end reading after about 8 h | RUNNING, end reading UNVERIFIED |
 
 ## Current layout decision: crew-only
 
@@ -176,7 +176,8 @@ What it applies (all through the meshtastic CLI 2.7.11; equivalent commands):
 
 Results:
 
-- **Node B, layout secondary: configured and verified. VERIFIED.** A second run printed "already configured, nothing written" (idempotent). Redacted `--info`: `docs/node-info-FSTB.txt`.
+- **Node B, layout secondary: configured and verified. VERIFIED.** A second run printed "already configured, nothing written" (idempotent).
+- **Both nodes, layout crew-only (2026-10-07 02:30 to 02:36): configured and verified by the script. VERIFIED.** Redacted `--info`: `docs/node-info-FSTB.txt` (crew-only). `docs/node-info-FSTA.txt` is still from layout secondary until A is next on the cable.
 - **The firmware accepts the 10-character channel name `fm24e06ac2`. VERIFIED** (read back unchanged over the API).
 - **The firmware overwrote `position_broadcast_secs` 600 with 3600. VERIFIED, fixed in the script.** First run wrote the config before the channels. At boot, `NodeDB.cpp` (v2.7.26) checks the first channel with a non-zero position precision; if that channel is the public default (PSK `AQ==` and name = preset name), it raises `position_broadcast_secs` to at least 3600 and `broadcast_smart_minimum_interval_secs` to at least 300, and saves that. With the channels written first (public precision 0, crew precision 32), 600 s sticks. Consequence for the app (`NodeConfig`): write channels before the position config, and a node whose positions go on the public channel can never broadcast faster than hourly.
 - **Factory defaults seen on 2.7.26 / T1000-E. VERIFIED:** `position_broadcast_secs` 3600, `broadcast_smart_minimum_distance` 100, `gps_update_interval` 120, `position_broadcast_smart_enabled` true, public channel `position_precision` 13, `node_info_broadcast_secs` 10800, `rebroadcast_mode` ALL, environment telemetry off.
@@ -256,8 +257,57 @@ Both nodes crew-only. B on USB sent the request; A on battery at the window, no 
 
 - `request_position.py --port /dev/cu.usbmodem101 --dest '!f1b1cefe' --channel 0 --wait 90`: **A answered in 1.66 s** on channel 0 (crew) with a full position (`precision_bits` 32, lat/lon present, 13 satellites), `request_id` = our packet id. **VERIFIED.** Log: `lora_hw_private/step5-crewonly.jsonl`.
 - So in crew-only, the native "where are you?" request works with no phone on the target. The re-routing seen in layout `primary` cannot happen: channel 0 is the only channel.
+- Original direction, 03:07: A on USB asked B (on battery at the window, no client, no BLE ever): **B answered in 2.10 s** on channel 0, `precision_bits` 32, lat/lon present. **VERIFIED.** Log: `lora_hw_private/step5-crewonly-AtoB.jsonl`.
 - The 3-minute reply throttle still applies (from source and the first run; not re-measured in crew-only).
 - Earlier attempt at 02:41 is void: the cable was on B, so B asked itself and its own firmware answered `NO_RESPONSE` in 0.15 s (`from` = `to` = B, no hop data).
+
+## Step 6: payload size and want_ack (2026-10-07 02:56 to 03:06)
+
+Setup: layout crew-only on both. A on USB sends; B on battery at the window, no client (receiver). Packets: `portnum` 256 (PRIVATE_APP), `channel` 0 (crew), `hop_limit` 3, `want_ack` true, one at a time, waiting for the result before the next. Payloads up to 231 bytes are real text envelopes sealed with `tools/ref_python` (from_node = A); 232 is the 180-character text envelope (the spec's worst case); 233 and up are random bytes, since no valid envelope is that long. Script: `Tests/Fixtures/real/scripts/payload_test.py`; log with the exact bytes: `lora_hw_private/step6.jsonl`. Every sealed envelope sent opens with `open_envelope` in the Python reference (VERIFIED).
+
+| Payload bytes | Broadcast (`to` = all) | Direct message to B (PKI) |
+| --- | --- | --- |
+| 100 | delivered: implicit ack after 4.4 s | delivered: ACK from B after 2.7 s |
+| 200 | 1st try: `MAX_RETRANSMIT` after 29.8 s (no rebroadcast heard in 3 sends); 2nd try: implicit ack after 5.9 s | delivered: ACK from B after 3.3 s |
+| 219 | | **delivered: ACK from B after 3.4 s** |
+| 220 | | `TOO_LARGE` from A after 0.1 to 0.3 s (2 tries) |
+| 221 | | `TOO_LARGE` |
+| 231 | **delivered: implicit ack after 21.2 s** | |
+| 232 | `TOO_LARGE` from A after 0.1 to 0.3 s (3 tries) | `TOO_LARGE` |
+| 233 | `TOO_LARGE` | |
+| 236, 239 | **no answer at all** (dropped silently) | |
+
+All results **VERIFIED** (firmware 2.7.26, T1000-E).
+
+**Payload ceiling (contradicts the spec, see "Contradicts or refines the plan"):**
+- **Broadcast: 231 bytes**, not 233. The node adds a 2-byte `bitfield` field to every packet it originates (`Router.cpp` `perhapsEncode`, v2.7.26). The encoded `Data` (portnum 256 = 3 bytes, payload tag + 2-byte length + N, bitfield 2) must be at most 255 - 16 = 239 bytes, so N ≤ 231. The spec's 180-character text seals to 232 bytes and **cannot be sent**: the text cap must drop to 179 bytes (or the envelope must shrink by 1 byte).
+- **Direct message: 219 bytes.** A DM on a non-excluded port is PKI-encrypted whenever the node has the destination's public key, adding 12 bytes (`MESHTASTIC_PKC_OVERHEAD`). Without the destination's key, the firmware refuses the DM (`PKI_SEND_FAIL_PUBLIC_KEY`; source, not tested).
+- **Above 233 bytes the node drops the packet without any answer**: the `payload` field is limited to 233 bytes when the node decodes a `ToRadio` from the client. A client waiting for a result would wait forever, so the client must enforce the limit itself.
+- `TOO_LARGE` comes back as a `ROUTING_APP` packet `from` our own node, with `request_id` = our packet id, within 0.3 s.
+- **Our own PRIVATE_APP sends are not echoed to the client** (0 of 13), unlike the firmware's own position broadcasts.
+
+**What `want_ack` means (observed, plus `ReliableRouter.cpp` / `NextHopRouter.h` v2.7.26):**
+- **Broadcast:** the sending node transmits, then up to 2 retransmissions (`NUM_RELIABLE_RETX` 3 in total). If it hears **any** node rebroadcast the packet over LoRa, it stops and hands the client a `ROUTING_APP` packet with `error_reason` NONE, `request_id` = packet id, **`from` = our own node** (an *implicit ack*). If it hears none, the client gets `MAX_RETRANSMIT` (about 30 s with one neighbour). An implicit ack only means "some node repeated it", possibly a stranger: **not** proof that a crew member received or decrypted it. A `MAX_RETRANSMIT` does not prove non-delivery either: the 200-byte broadcast may well have reached B even though A did not hear B repeat it. Crew delivery must come from our own receipts (spec section 11).
+- **Direct message:** the destination sends a real routing ACK: `ROUTING_APP`, NONE, `request_id` = packet id, **`from` = the destination**. Seen within 2.7 to 3.4 s, direct from B. If a relay is heard repeating the DM first, the sender also produces an implicit ack (`from` = our node) and stops retransmitting; the real ACK still follows from the destination (source; not seen here, since B is a direct neighbour). The client tells them apart by `from`. If neither arrives: `MAX_RETRANSMIT`. Text DMs get an ACK that itself wants an ACK; other ports, including PRIVATE_APP, get a plain ACK.
+- Errors decided locally (`TOO_LARGE`, PKI errors) arrive at once, `from` our own node.
+
+## Step 7: real captures (2026-10-07 03:07 to 03:19)
+
+A on USB, crew-only; B on battery at the window. Three captures in `Tests/Fixtures/real/`, described in its `README.md`:
+
+- `handshake-and-traffic/`: `meshctl record --duration 150` (serial). Full config download plus live traffic. **VERIFIED:** `meshctl record` works against a real node over serial (102 messages); its redaction zeroed the private key, PIN and crew PSK.
+- `admin-write/`: `scripts/record_admin.py` (taps the Python library; `meshctl` has no admin writes). `get_config_request` (session key), `begin_edit_settings`, `set_module_config(telemetry)` with the current values, `commit_edit_settings`; the node rebooted and `configure-node.sh --check-only` afterwards found nothing changed. **VERIFIED.** Observed: the library sent `begin_edit_settings` before the session passkey arrived, without a passkey, and the transaction still committed; the later writes carried the 8-byte `session_passkey` from the `get_config_response`.
+- `position-request/`: one native position request from A to B and B's answer (2.1 s, `request_id` matching). A request at 03:16:27, about 3 minutes after B's previous answer, got no reply (consistent with the 3-minute throttle; exact timing UNVERIFIED, raw capture kept privately).
+- Privacy (user decision, 2026-10-07): committed copies have every coordinate set to 0 (fields kept), undecrypted payloads zeroed (public LongFast uses a known key), strangers' names replaced, debug text removed (the firmware logs coordinates in plain text, e.g. in `[GPS]` lines). Raw captures stay in `lora_hw_private/cap/`. Checked with `check_secrets.scan_capture` on every frame plus a coordinate and name scan: clean.
+- Also seen: when a serial client asks for config, the firmware logs "Disable NRF52 bluetooth" (T1000-E, 2.7.26), so **BLE is off while a USB serial client is connected**. Relevant for the live BLE smoke test: unplug USB first. UNVERIFIED beyond the log line.
+
+## Step 8: battery, two readings on A (started 2026-10-07)
+
+Only one cable, and a node on USB is charging, so drain is measured as two readings with A unplugged in between. B is not involved.
+
+- **Start, 03:21:54 PDT, A on USB:** `batteryLevel` 101 (the firmware's "external power" value, not a percentage), voltage 4.193 to 4.195 V (a full cell). **VERIFIED.**
+- A unplugged by the user; the exact time is in `lora_hw_private/battery-A.log` (the port disappearing). A runs on battery, crew-only, GPS on, no client, positions every 600 s or 25 m, device telemetry every 30 min.
+- **End reading: UNVERIFIED (pending).** When A is plugged back in, read its own NodeDB `deviceMetrics` straight away: they hold the last on-battery measurement, with `uptimeSeconds` giving its time, before the charger raises the value. Expected after about 8 h.
 
 ## Sources checked (2026-10-06)
 
@@ -285,16 +335,18 @@ The repo's protobufs are pinned to `v2.8.1` (`proto/meshtastic`, tag exists). No
 
 ## Contradicts or refines the plan
 
-1. **No stable v2.8.x firmware exists.** Stable is `v2.7.26.54e0d8d`; our protobufs are `v2.8.1`. The protobuf diff `v2.7.26..v2.8.1` is large (30 files, +3114 / -556 lines, `module_config.proto` and `mesh.proto` most changed). Mostly additive, but not verified to be wire compatible for the fields we use. **Decision (user, 2026-10-06): flash stable `v2.7.26.54e0d8d`.** Any protobuf mismatch with the pinned `v2.8.1` that shows up in captures goes in this section.
+1. **No stable v2.8.x firmware exists.** Stable is `v2.7.26.54e0d8d`; our protobufs are `v2.8.1`. The protobuf diff `v2.7.26..v2.8.1` is large (30 files, +3114 / -556 lines, `module_config.proto` and `mesh.proto` most changed). Mostly additive, but not verified to be wire compatible for the fields we use. **Decision (user, 2026-10-06): flash stable `v2.7.26.54e0d8d`.** Any protobuf mismatch with the pinned `v2.8.1` that shows up in captures goes in this section. **Resolved by the code chat: protobufs re-pinned to `v2.7.26` on 2026-10-07**, matching the firmware.
 
 2. **The node's private key can be read by the client (serial verified, BLE not yet).** The plan ("Corrections to the brief") says "The node's private key can't be read by the phone, so app-layer E2E uses app identity keys kept in the Keychain." On 2.7.26, after the region is set, `config.security.private_key` (32 bytes) comes down in the normal config download. Consequences: `CaptureRedaction` and `check_secrets.py` are right to treat it as a secret; anything that logs or stores the downloaded config (diagnostics, NodeDB persistence) must strip it. Whether this changes the E2E design is the user's call. Paused for the user (2026-10-07).
 
 3. **The layout decision (`primary`) conflicts with the "where are you" ping (step 5).** Direct packets on channel 0 go out on the channel the destination was last heard on, so with the crew channel at index 0 the ping goes on the public channel whenever the friend's node last talked to a stranger, and the friend's node answers with no position. Native position replies are also limited to one per 3 minutes per node. Paused for the user (2026-10-07). **User decided: layout `crew-only`, the only layout the app supports** (no public channel; the app adds it only for an SOS). This also refines plan.md's "keep the public channel relaying": relaying comes from the shared frequency (`lora.channel_num` 20, LongFast), not from holding the public channel (VERIFIED: a crew-only node relayed 13 stranger packets in 10 minutes). plan.md edits are listed for the code chat in the final report.
 
+4. **The envelope ceiling is 231 bytes, not 233 (step 6, VERIFIED).** The spec (section 6) and the code assume `Data.payload` up to 233 bytes, with the 180-byte text sealing to 232 (1 byte of headroom). On firmware 2.7.26 the node adds a 2-byte `bitfield` to every packet it originates, so a broadcast PRIVATE_APP payload of 232 or 233 bytes is refused with `TOO_LARGE`; 231 goes out. **The worst-case text envelope (232 bytes) cannot be sent.** The spec's own open question in section 6 predicted this. The fix belongs to the spec owner: text cap 179 bytes (or another 1-byte saving) and a send limit of 231. DMs, if ever used for envelopes, are limited to 219 (PKI adds 12). I have not edited `spec/` or the vectors.
+
 ## Requests for the code chat
 
 1. **Undecryptable packets reach the client.** `FromRadio.packet` can carry a `MeshPacket` with the `encrypted` payload variant (no `decoded`), and then `MeshPacket.channel` is the 8-bit **channel hash**, not a channel index (observed values 157 and 165 on firmware 2.7.26). `Session` / `NodeLocationSource` / `DeliveryEngine` must not treat `channel` as an index for such packets and should ignore them (or count them for diagnostics). Real examples will be in `Tests/Fixtures/real/`.
-2. **Our own outgoing broadcasts come back to the client.** A's own `POSITION_APP` broadcast (from = my node, `hop_start` 3, no `rx_snr`) was delivered to the connected client. `NodeLocationSource` can use this as "my position" and must not count it as a received packet. Whether our own `PRIVATE_APP` sends echo the same way: see step 6.
+2. **Our own outgoing broadcasts come back to the client.** A's own `POSITION_APP` broadcast (from = my node, `hop_start` 3, no `rx_snr`) was delivered to the connected client. `NodeLocationSource` can use this as "my position" and must not count it as a received packet. Our own `PRIVATE_APP` sends do **not** echo (0 of 13, step 6), so don't wait for an echo to confirm a send.
 3. **`NodeConfig` must write channels before the position config** (see step 3: otherwise the firmware raises `position_broadcast_secs` to 3600 at the next boot and saves it).
 4. **`NodeConfig` supports `crew-only` only** (crew channel PRIMARY at index 0, every other channel removed; `lora.channel_num` 20). The full write plan is "Settings applied by configure-node.sh" (crew-only rows).
    - SOS mode adds the public channel at index 1 with `writeChannel` and removes it with `deleteChannel`. That took about 0.2 to 0.3 s over USB with no reboot; over BLE it is UNVERIFIED.
@@ -305,9 +357,25 @@ The repo's protobufs are pinned to `v2.8.1` (`proto/meshtastic`, tag exists). No
 6. **Deleting a channel shifts every later channel down one index** (the Python CLI rewrites them; the firmware has no gaps in practice). Delete from the highest index down, and re-read channel indexes after any delete.
 7. **No direct pings while the SOS channel is present.** Direct packets on channel 0 can be re-routed to the channel the destination was last heard on (step 5), which can be the public channel while it exists. Also: native position replies are throttled to one per 3 minutes per node, so a missing answer is not proof of "out of range".
 8. **`device_telemetry_enabled`** (`ModuleConfig.TelemetryConfig` field 14, in our pinned v2.7.26 protos) turns off the node's periodic battery broadcast to the mesh, if we prefer app-driven battery reports. The firmware still sends device metrics to the connected client every minute. On-air effect UNVERIFIED.
+9. **Payload limits (step 6):** refuse to send a broadcast PRIVATE_APP payload above **231 bytes**, or a DM above **219**, before writing to the node. Above 233 the node drops the `ToRadio` without any answer, so the `DeliveryEngine` would wait forever. `TOO_LARGE` arrives as `ROUTING_APP` `from` our own node with `request_id` = packet id, within 0.3 s; treat it as permanent (no retry).
+10. **Ack semantics:** for a broadcast with `want_ack`, `ROUTING_APP` NONE `from` our own node is an implicit ack (some node repeated it, maybe a stranger), and `MAX_RETRANSMIT` (about 30 s) means no repeat was heard, not that nobody received it. Neither is crew delivery; only our receipts are. For a DM, `from` = destination is the real ACK; `from` = us is an implicit ack from a relay.
+11. **Admin writes need the session passkey** from a `get_config_response` (8 bytes in `session_passkey`; the Python library gets it with a `get_config_request` first). `Tests/Fixtures/real/admin-write/` has the full real sequence: `begin_edit_settings`, `set_module_config`, `commit_edit_settings`, each `ADMIN_APP` to our own node with `want_response`, each answered by `queue_status` and a `ROUTING_APP` NONE from our own node, then a reboot (the port drops). `begin_edit_settings` without a passkey was accepted.
+12. **The T1000-E turns BLE off while a USB serial client is connected** (firmware log "Disable NRF52 bluetooth" on `want_config_id`). For the live BLE test, nothing may be connected over USB. Seen once, in the log only.
+13. **Real captures are in `Tests/Fixtures/real/`** (README there). Coordinates read 0 because they are blanked, and `meshctl decode` shows "position without a fix": tests must not treat lat/lon 0 in these fixtures as real data. The undecrypted packets keep their length and channel hash but have zeroed bytes.
 
 ## UNVERIFIED list
 
 - Everything in "Device facts from the docs" above.
 - Whether the firmware sends `security.private_key` to a client over **BLE** (over serial it does: VERIFIED). The BLE fixed PIN is also in the serial config download (VERIFIED, value is the documented default).
 - Meshtastic Python library 2.7.11 (CLI in `/Users/natanzamanzadeh/.venvs/meshtastic`) against firmware 2.7.26 and, if used later, 2.8.x.
+- Everything over **BLE**: SOS channel add/remove, config writes, the private key and PIN in the config download, pairing. All Phase 0 work was USB serial; B is reserved for the live BLE test.
+- An actual SOS message on the public channel (none was sent to strangers).
+- The battery end reading on A (step 8, pending) and real battery life.
+- `device_telemetry_enabled = false` stopping the mesh battery broadcast.
+- The 3-minute position-reply throttle in crew-only (seen once, consistent; not timed precisely).
+- The position interval being scaled up in a crowded mesh (about 40 nodes heard here); the 600 s interval was set and kept, but the actual spacing on air was not measured.
+- The DM implicit-ack path through a relay (B was always a direct neighbour).
+- That a PKI DM to a node whose public key is unknown is refused with `PKI_SEND_FAIL_PUBLIC_KEY` (source only).
+- Firmware-sent NodeInfo replies to strangers in crew-only (the node cannot decode their requests, so it should never answer; not observed either way).
+- "Disable NRF52 bluetooth" while a serial client is connected (one log line).
+- Outdoor range, and anything with more than one hop between our nodes.
