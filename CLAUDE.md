@@ -27,4 +27,26 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
 - Never hand-edit the Xcode project; run `xcodegen generate`.
 - Keep the contract platform-neutral: no wire behaviour may depend on an Apple API. Anything Android must replicate goes in `spec/`, with vectors.
 - Code must not depend on a specific node model (T1000-E, T-Echo Plus, MeshTracker X1 ...).
-- A phase is done only when `swift test` passes, the app builds, and its checks pass. Anything that needs a real phone, a real node or an outdoor test is logged as **UNVERIFIED**, never claimed.
+
+## Working rules (every agent)
+- A phase is done only when `tools/check.sh` passes and the app builds. Anything that needs a real phone, a real node or an outdoor test is logged as **UNVERIFIED**, never claimed.
+- `spec/PROTOCOL.md` and `spec/vectors/` are the contract. If an implementation disagrees with the vectors, the spec was ambiguous: report it, do not "fix" the vector or the spec on your own.
+- The Swift and Python implementations are written independently from the spec. Do not copy one from the other.
+- Never hand-edit `Sources/MeshProto/` or the Xcode project (`tools/gen-proto.sh`, `xcodegen generate`).
+- `Package.swift`, `proto/`, `spec/`, `plan.md`, shared protocols and git operations belong to the orchestrating agent; delegated agents edit only the files named in their brief.
+- Do not modify `/Users/natanzamanzadeh/festy_app`. Ask the user before: `brew install`, any dependency beyond SwiftProtobuf, a new Python venv, editing CI or hooks, and opening any Bluetooth or serial connection to a real device. Tests never touch real Bluetooth or a real `/dev/cu.*` port.
+
+## Orchestrating a session
+- One phase per chat. When the checks and the exit review pass, update the Progress log and status table in `plan.md`, commit, then STOP and report: what changed, review findings and verdicts, anything UNVERIFIED, decisions needed, and a one-paragraph scope for the next chat. Do not start the next phase.
+- Delegate well-scoped work to subagents with self-contained briefs: goal, files to read, the exact files they may create or edit, done-criteria, commands to run. Never let two subagents touch the same file. Subagents never change decisions; they report questions back.
+- Do not trust "done": run `tools/check.sh` yourself (or `meshkit-verifier`) and read its output before logging or committing.
+- Another chat may own files in the tree; the kickoff prompt names them. Commit only your own files with explicit `git add <paths>`, never `git add -A`.
+- Exit review before committing a phase: run `meshkit-code-reviewer` on the code the phase added or changed, and `meshkit-spec-adversary` if the phase touched `spec/`. Triage every finding (confirm, reject with reason, or needs user decision). Fix confirmed contract-breaking, data-loss and security findings with a regression test; send anything that needs a spec change to the user.
+
+## Subagents
+Defined in `.claude/agents/` (read by Claude Code and Cursor) and `.cursor/agents/` (Cursor only; same names, and Cursor prefers these). The two copies differ only in frontmatter, where Cursor runs the reviewers on a different model family from the code's author. Edit both together.
+- `meshkit-verifier`: runs `tools/check.sh` (or a subset) and reports its output verbatim. Never edits.
+- `meshkit-code-reviewer`: read-only review of the paths in its brief; numbered findings with severity, file and line, fix, and a test that would catch it.
+- `meshkit-spec-adversary`: reads only `spec/`, lists adversarial cases, and writes proposed vectors to a scratch folder outside `spec/`.
+
+In Claude Code all three run on the session's model, so a review there is not independent of the author's model family.
