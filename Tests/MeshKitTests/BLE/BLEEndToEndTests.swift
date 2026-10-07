@@ -28,7 +28,7 @@ final class BLEEndToEndRig: @unchecked Sendable {
         central = FakeBLECentral()
         node = MockNode()
         node.ackPolicy = .manual
-        node.crewPsk = Self.crewKey.channelPSK
+        node.useCrew(Self.crewKey)
         meshNode = FakeMeshtasticNode(node: node, central: central)
         transport = BLETransport(central: central, peripheralID: BLERig.peripheralID, clock: clock)
         let ids = SessionIdSource(start: 5_000)

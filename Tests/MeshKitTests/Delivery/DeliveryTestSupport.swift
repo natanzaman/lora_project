@@ -9,11 +9,16 @@ actor DeliveryFakeSender: PacketSender {
     private(set) var sent: [OutgoingPacket] = []
     private(set) var ids: [UInt32] = []
     private(set) var failedSends = 0
+    /// How many times the engine asked `sendRefusal(for:)`.
+    private(set) var refusalQueries = 0
+    /// Every `requireCrew` the engine made, in order.
+    private(set) var requiredCrews: [CrewKey?] = []
     private var state: PacketSenderState
     private var nextId: UInt32 = 100
     private var subscribers: [Int: AsyncStream<PacketSenderEvent>.Continuation] = [:]
     private var nextSub = 0
     private var failure: PacketSendError?
+    private var gate: PacketSendError?
     private var earlyOutcomes: [PacketOutcome] = []
     private var onSend: (@Sendable (OutgoingPacket) -> Void)?
 
@@ -26,8 +31,20 @@ actor DeliveryFakeSender: PacketSender {
         for c in subscribers.values { c.yield(.state(new)) }
     }
 
-    /// Makes `send` throw `error` until cleared with `nil`.
+    func requireCrew(_ crewKey: CrewKey?) async { requiredCrews.append(crewKey) }
+
+    /// What the gate query answers, like `Session.sendRefusal(for:)`; `send` then throws it too.
+    func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError? {
+        refusalQueries += 1
+        return gate
+    }
+
+    /// Makes `send` throw `error` until cleared with `nil`, but not the gate query: a gate that
+    /// closes between the query and the write.
     func setFailure(_ error: PacketSendError?) { failure = error }
+
+    /// A gate that refuses: the query answers `error` and `send` throws it, until cleared with `nil`.
+    func setGate(_ error: PacketSendError?) { gate = error }
 
     /// Outcomes emitted from inside `send`, before it returns the packet id.
     func setEarlyOutcomes(_ outcomes: [PacketOutcome]) { earlyOutcomes = outcomes }
@@ -52,7 +69,7 @@ actor DeliveryFakeSender: PacketSender {
             failedSends += 1
             throw PacketSendError.notReady
         }
-        if let failure {
+        if let failure = gate ?? failure {
             failedSends += 1
             throw failure
         }

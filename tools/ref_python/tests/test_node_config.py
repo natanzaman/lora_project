@@ -329,6 +329,23 @@ class ConnectAndAbortTests(unittest.TestCase):
         node["channels"][0]["name"] = "other"
         self.assertEqual(nc.connect_guard_writes(KEY, node), (False, []))
 
+    def test_connect_guard_requires_primary_role_on_slot_0(self) -> None:
+        # Draft 5 (N12): this crew's name and PSK on a DISABLED, SECONDARY or role-less slot 0
+        # is not a match, so no removal is written (it never touches index 0).
+        for role in ("DISABLED", "SECONDARY", None, "primary", "", 1):
+            node = configured()
+            node["channels"].append({"index": 3, "role": "SECONDARY"})
+            if role is None:
+                del node["channels"][0]["role"]
+            else:
+                node["channels"][0]["role"] = role
+            self.assertEqual(nc.connect_guard_writes(KEY, node), (False, []), role)
+
+    def test_connect_guard_slot_0_missing_never_matches(self) -> None:
+        node = configured()
+        node["channels"] = [{"index": 1, "role": "SECONDARY"}]
+        self.assertEqual(nc.connect_guard_writes(KEY, node), (False, []))
+
     def test_transaction_abort_appends_reboot_inside_transaction(self) -> None:
         node = configured()
         node["channels"].append({"index": 2, "role": "SECONDARY"})

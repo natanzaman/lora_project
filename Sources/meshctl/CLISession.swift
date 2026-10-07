@@ -78,16 +78,10 @@ enum CLISession {
         return text + "s"
     }
 
-    /// The node channel slot named like the crew channel, or 0 with a warning.
-    static func crewChannelIndex(session: Session, invite: CrewInvite, env: CLIEnvironment) async -> UInt32 {
-        let name = invite.crewKey.channelName
-        let channels = await session.channels()
-        if let match = channels.first(where: { $0.name == name && $0.role != "DISABLED" }) {
-            return UInt32(match.index)
-        }
-        env.out.err("warning: no channel named '\(name)' on the node; using channel 0")
-        return 0
-    }
+    /// The channel crew envelopes use. Always 0: the crew match (spec 13.5) requires the crew
+    /// channel at slot 0, and the send gate refuses everything else, so no other index is ever
+    /// right (one found at the first handshake could be disabled by the next configuration).
+    static let crewChannel: UInt32 = 0
 
     /// `<stateDir>/delivery.json`, default `~/.meshctl/<keyId hex>/<node hex>/`: one per
     /// node, so two meshctl processes on two nodes of one crew never share a queue.

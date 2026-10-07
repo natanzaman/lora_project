@@ -69,6 +69,7 @@ final class PayloadLimitTests: XCTestCase {
     func testEngineOverSessionFailsTooLargeOnASmallerNode() async throws {
         for routingFirst in [false, true] {
             let rig = await SessionRig.make()
+            rig.node.useCrew(cipher.crewKey)
             rig.node.broadcastPayloadLimit = 200
             rig.node.tooLargeRoutingFirst = routingFirst
             await rig.startAndWaitReady()
@@ -96,6 +97,7 @@ final class PayloadLimitTests: XCTestCase {
     /// A written `Receipts` envelope is never retried, also when the node answers res 7.
     func testReceiptsTheNodeFindsTooLargeAreNotRetried() async throws {
         let rig = await SessionRig.make()
+        rig.node.useCrew(cipher.crewKey)
         rig.node.broadcastPayloadLimit = 50
         await rig.startAndWaitReady()
         let store = InMemoryDeliveryStore()

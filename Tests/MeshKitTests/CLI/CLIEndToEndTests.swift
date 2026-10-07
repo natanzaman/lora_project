@@ -234,7 +234,7 @@ final class CLIEndToEndTests: XCTestCase {
     func testCrewSendFailsTooLargeAtOnceOnASmallerNode() async throws {
         let key = crewKey
         let d = try makeDriver {
-            $0.crewChannelName = key.channelName
+            $0.useCrew(key)
             $0.broadcastPayloadLimit = 100
         }
         let began = Date()
@@ -272,7 +272,7 @@ final class CLIEndToEndTests: XCTestCase {
         let key = crewKey
         let d = try makeDriver {
             $0.ackPolicy = .ackAll
-            $0.crewChannelName = key.channelName
+            $0.useCrew(key)
         }
         d.setPeer(receiptPeer(cipher: CrewCipher(crewKey: key)))
         let state = tempDirectory("crew-send")
@@ -307,7 +307,8 @@ final class CLIEndToEndTests: XCTestCase {
         XCTAssertEqual(record.deliveredTo, [Fixtures.friendNodeNum])
     }
 
-    func testCrewSendWithoutReceiptExitsOneAndWarnsAboutChannel() async throws {
+    /// Spec 13.5: a node whose channel 0 is not this crew's gets nothing from a crew send.
+    func testCrewSendToANodeThatIsNotThisCrewsIsRefusedAndWritesNothing() async throws {
         let d = try makeDriver { $0.ackPolicy = .ackAll }  // channel 0 is called "crew", not fm<keyId>
         let state = tempDirectory("crew-noreceipt")
         let r = try await cliRun([
@@ -315,15 +316,91 @@ final class CLIEndToEndTests: XCTestCase {
             "--wait", "2",
         ])
         XCTAssertEqual(r.status, 1)
-        XCTAssertTrue(r.stderr.contains("no channel named '\(crewKey.channelName)'"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("not delivered within 2s (state: heardOnMesh)"), r.stderr)
-        XCTAssertTrue(r.stdout.contains("heardOnMesh"), r.stdout)
-        XCTAssertFalse(r.stdout.contains("delivered"), r.stdout)
+        XCTAssertTrue(r.stderr.contains("error: the node is not configured for this crew"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("nothing was sent"), r.stderr)
+        XCTAssertFalse(r.stdout.contains("queued"), r.stdout)
+        XCTAssertTrue(d.node.packetsReceived.isEmpty, "nothing may reach the node")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: state.appendingPathComponent("delivery.json").path),
+            "nothing was queued")
+    }
+
+    /// A slot 0 with the crew's name and PSK that is not PRIMARY does not match (N12).
+    func testCrewSendToASlot0ThatIsCrewNamedButNotPrimaryIsRefused() async throws {
+        let key = crewKey
+        let d = try makeDriver {
+            $0.useCrew(key)
+            $0.ackPolicy = .ackAll
+            $0.emulatesAdmin = true
+            var fw = MockFirmware.factory()
+            NodeConfigStep.apply(
+                NodeConfigChannelWrite(index: 0, role: .secondary, name: key.channelName, psk: key.channelPSK, positionPrecision: 32),
+                to: &fw.channels[0])
+            $0.firmware = fw
+        }
+        let r = try await cliRun([
+            "send-text", "anyone", "--crew-file", try crewFile(), "--port", d.slavePath,
+            "--state-dir", tempDirectory("crew-secondary").path, "--wait", "2",
+        ])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(r.stderr.contains("not configured for this crew"), r.stderr)
+        XCTAssertTrue(d.node.packetsReceived.isEmpty)
+    }
+
+    /// No crew, no gate: the plain text goes out, and the command says so.
+    func testPlainSendTextWarnsThatItIsNotGated() async throws {
+        let d = try makeDriver()
+        let r = try await cliRun(["send-text", "plain", "--port", d.slavePath, "--wait-ack", "0"])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertTrue(r.stderr.contains("warning: no --crew-file, so the send gate is off"), r.stderr)
+        XCTAssertEqual(d.node.packetsReceived.count, 1)
+    }
+
+    /// A node that never answers a PRIVATE_APP write: the text stays `queued` for the whole wait.
+    private func silentOnEnvelopes(_ d: CLINodeDriver) {
+        let node = d.node
+        d.setResponder { toRadio in
+            if case .packet(let packet)? = toRadio.payloadVariant, case .decoded(let data)? = packet.payloadVariant,
+               data.portnum == .privateApp { return [] }
+            return node.respond(to: toRadio)
+        }
+    }
+
+    /// The node still matches at the end: the wait simply ran out.
+    func testCrewSendThatIsNotAnsweredReportsNotDeliveredWithinTheWait() async throws {
+        let d = try makeDriver { $0.useCrew(self.crewKey) }
+        silentOnEnvelopes(d)
+        let r = try await cliRun([
+            "send-text", "unanswered", "--crew-file", try crewFile(), "--port", d.slavePath,
+            "--state-dir", tempDirectory("crew-unanswered").path, "--wait", "3",
+        ])
+        XCTAssertEqual(r.status, 1, r.stderr)
+        XCTAssertTrue(r.stderr.contains("error: not delivered within 3s (state: queued)"), r.stderr)
+        XCTAssertFalse(r.stderr.contains("not configured for this crew"), r.stderr)
+    }
+
+    /// The node changed under a queued text: the command says the gate holds it, not that time ran out.
+    func testCrewSendQueuedOnANodeReconfiguredUnderItReportsNotConfiguredForCrew() async throws {
+        let d = try makeDriver { $0.useCrew(self.crewKey) }
+        silentOnEnvelopes(d)
+        let p = try start([
+            "send-text", "held", "--crew-file", try crewFile(), "--port", d.slavePath,
+            "--state-dir", tempDirectory("crew-reconfigured").path, "--wait", "6",
+        ])
+        let queued = await p.waitForOutput("queued")
+        XCTAssertTrue(queued, p.stdout + p.stderr)
+        d.node.configure { $0.crewChannelName = "someone-else" }
+        await d.push([Fixtures.rebooted()])
+        let status = await p.waitForExit(timeout: 20)
+        XCTAssertEqual(status, 1, p.stderr)
+        XCTAssertTrue(p.stderr.contains("error: the node is not configured for this crew"), p.stderr)
+        XCTAssertTrue(p.stderr.contains("(state: queued)"), p.stderr)
+        XCTAssertFalse(p.stderr.contains("not delivered within"), p.stderr)
     }
 
     /// Two engines on one state file overwrite each other (and could seal one nonce twice).
     func testCrewSendRefusesAStateDirectoryInUse() async throws {
-        let d = try makeDriver { $0.crewChannelName = self.crewKey.channelName }
+        let d = try makeDriver { $0.useCrew(self.crewKey) }
         let state = tempDirectory("crew-locked")
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
         let fd = open(state.appendingPathComponent("lock").path, O_CREAT | O_RDWR, 0o600)
@@ -431,7 +508,7 @@ final class CLIEndToEndTests: XCTestCase {
     func testWatchCrewPeerReadsTextsAndSendsReceipts() async throws {
         let key = crewKey
         let cipher = CrewCipher(crewKey: key)
-        let d = try makeDriver { $0.crewChannelName = key.channelName }
+        let d = try makeDriver { $0.useCrew(key) }
         let state = tempDirectory("crew-watch")
         let p = try start([
             "watch", "--crew-file", try crewFile(), "--port", d.slavePath, "--state-dir", state.path, "--duration", "30",
@@ -481,6 +558,110 @@ final class CLIEndToEndTests: XCTestCase {
         // Stopping flushed the store: the replay window knows the text.
         let snapshot = try await FileDeliveryStore(url: state.appendingPathComponent("delivery.json")).load()
         XCTAssertNotNil(snapshot)
+    }
+
+    /// Polls `stderr` (`waitForOutput` reads stdout).
+    private func waitForStderr(_ p: CLIProcess, _ text: String, timeout: TimeInterval = 15) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !p.stderr.contains(text), Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return p.stderr.contains(text)
+    }
+
+    /// `index` carries the crew's name and PSK with `role`.
+    private func crewSlot(_ key: CrewKey, index: Int, role: Channel.Role, in fw: inout MockFirmware) {
+        fw.channels[index] = Channel()
+        NodeConfigStep.apply(
+            NodeConfigChannelWrite(index: index, role: role, name: key.channelName, psk: key.channelPSK, positionPrecision: 32),
+            to: &fw.channels[index])
+    }
+
+    /// Spec 13.5: texts are shown but receipts are held on a node that is not this crew's, silently
+    /// before; now the command warns once, and nothing reaches the node.
+    func testWatchCrewOnANodeThatIsNotThisCrewsWarnsAndHoldsReceipts() async throws {
+        let key = crewKey
+        let cipher = CrewCipher(crewKey: key)
+        let d = try makeDriver()  // channel 0 is called "crew", not fm<keyId>
+        let p = try start([
+            "watch", "--crew-file", try crewFile(), "--port", d.slavePath,
+            "--state-dir", tempDirectory("crew-watch-factory").path, "--duration", "30",
+        ])
+        let warned = try await waitForStderr(p, "warning: the node is not configured for this crew")
+        XCTAssertTrue(warned, p.stderr)
+        XCTAssertTrue(p.stderr.contains("receipts are held"), p.stderr)
+        XCTAssertTrue(p.stderr.contains("Run configure-node first"), p.stderr)
+
+        let friend = Fixtures.friendNodeNum
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let text = try cipher.seal(.text(TextMessage(sentAtMs: now, text: "anyone there")), fromNode: friend)
+        await d.push([Fixtures.privateAppPacket(from: friend, id: 0x0900_0001, payload: text)])
+        let shown = await p.waitForOutput("\"anyone there\"")
+        XCTAssertTrue(shown, "the text is still shown:\n\(p.stdout)")
+        // The receipt is due after 3 s of quiet; give it time to (wrongly) go out.
+        let leaked = await d.waitFor(timeout: 5) {
+            d.node.packetsReceived.contains { $0.decoded.portnum == .privateApp }
+        }
+        XCTAssertFalse(leaked, "no PRIVATE_APP may reach a node that is not this crew's")
+        XCTAssertEqual(p.stderr.components(separatedBy: "warning: the node is not configured").count - 1, 1, p.stderr)
+
+        // Every later handshake is checked again (a node restart on the same link).
+        await d.push([Fixtures.rebooted()])
+        let again = await d.waitFor(timeout: 10) {
+            p.stderr.components(separatedBy: "warning: the node is not configured").count - 1 == 2
+        }
+        XCTAssertTrue(again, p.stderr)
+
+        p.interrupt()
+        let status = await p.waitForExit(timeout: 10)
+        XCTAssertEqual(status, 0, p.stderr)
+    }
+
+    /// The crew match needs the crew channel at slot 0, so envelopes always use channel 0: a crew
+    /// channel found at slot 2 on a node that is not yet the crew's must not pin the engine there.
+    func testWatchCrewEnvelopesUseChannel0EvenWhenTheCrewChannelWasFoundAtAnotherSlot() async throws {
+        let key = crewKey
+        let cipher = CrewCipher(crewKey: key)
+        let d = try makeDriver { node in
+            node.emulatesAdmin = true
+            var fw = MockFirmware.factory()
+            self.crewSlot(key, index: 2, role: .secondary, in: &fw)
+            node.firmware = fw
+        }
+        let p = try start([
+            "watch", "--crew-file", try crewFile(), "--port", d.slavePath,
+            "--state-dir", tempDirectory("crew-watch-slot2").path, "--duration", "30",
+        ])
+        let up = try await waitForStderr(p, "crew peer running")
+        XCTAssertTrue(up, p.stderr)
+        XCTAssertTrue(p.stderr.contains("crew peer running on channel 0"), p.stderr)
+        XCTAssertFalse(p.stderr.contains("no channel named"), p.stderr)
+
+        // A receipt is owed, then the node is configured (slot 0 the crew's, slot 2 disabled).
+        let friend = Fixtures.friendNodeNum
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let text = try cipher.seal(.text(TextMessage(sentAtMs: now, text: "configure me")), fromNode: friend)
+        await d.push([Fixtures.privateAppPacket(from: friend, id: 0x0900_0001, payload: text)])
+        let shown = await p.waitForOutput("\"configure me\"")
+        XCTAssertTrue(shown, p.stdout)
+        var fw = d.node.firmware
+        crewSlot(key, index: 0, role: .primary, in: &fw)
+        fw.channels[2] = Channel()
+        fw.channels[2].index = 2
+        d.node.firmware = fw
+        await d.push([Fixtures.rebooted()])
+
+        let sent = await d.waitFor(timeout: 15) {
+            d.node.packetsReceived.contains { $0.decoded.portnum == .privateApp }
+        }
+        XCTAssertTrue(sent, "the receipt never went out once the node became the crew's:\n\(p.stderr)")
+        let packet = try XCTUnwrap(d.node.packetsReceived.first { $0.decoded.portnum == .privateApp })
+        XCTAssertEqual(packet.channel, 0, "never the slot the crew channel had earlier")
+        XCTAssertEqual(p.stderr.components(separatedBy: "warning: the node is not configured").count - 1, 1, p.stderr)
+
+        p.interrupt()
+        let status = await p.waitForExit(timeout: 10)
+        XCTAssertEqual(status, 0, p.stderr)
     }
 
     // MARK: record

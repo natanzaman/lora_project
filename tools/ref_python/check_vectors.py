@@ -421,7 +421,7 @@ def apply_node_writes(node: dict, writes: list[dict]) -> dict:
 def check_node_config(data: dict, rep: Reporter) -> None:
     require_top_level_keys(
         data,
-        {"format", "layout", "plan", "plan_errors", "diff", "connect", "transaction_abort", "sos"},
+        {"format", "layout", "plan", "plan_errors", "diff", "connect", "transaction_abort", "send_gate", "sos"},
         rep.fname,
     )
     def layout() -> None:
@@ -491,6 +491,19 @@ def check_node_config(data: dict, rep: Reporter) -> None:
 
         rep.run(name, connect, "connect")
 
+    for case in get(data, "send_gate"):
+        name = rep.name_of(case)
+
+        def gate(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "node", "packet", "refusal"}, name)
+            key, node, packet = crew_key_of(case), get(case, "node"), get(case, "packet")
+            refusal = get(case, "refusal")
+            if refusal not in (None, "notConfiguredForCrew", "extraChannelEnabled"):
+                raise FormatError(f"refusal must be null, notConfiguredForCrew or extraChannelEnabled, got {refusal!r}")
+            expect_eq(rep, name, "refusal", refusal, nc.send_gate(key, node, packet))
+
+        rep.run(name, gate, "send_gate")
+
     for case in get(data, "transaction_abort"):
         name = rep.name_of(case)
 
@@ -519,7 +532,8 @@ MINIMUMS: dict[str, dict[str, int]] = {
     "envelope.json": {"seal_open": 35, "open_ok": 50, "open_errors": 153, "seal_errors": 28},
     "qr.json": {"encode": 17, "decode_ok": 38, "decode_errors": 97},
     "replay.json": {"scenarios": 19},
-    "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 14, "transaction_abort": 11, "sos": 1},
+    "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 27, "transaction_abort": 11,
+                         "send_gate": 58, "sos": 1},
 }
 
 CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {

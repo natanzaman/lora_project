@@ -270,23 +270,76 @@ def sos_remove_op() -> dict:
     return removal_op(1)
 
 
+_PORTNUM_PRIVATE_APP = 256
+_PACKET_KEYS = frozenset(("portnum", "to", "channel"))
+_PACKET_TO = frozenset(("broadcast", "own", "other"))
+
+
+def _crew_match(crew_key: CrewKey, channels: dict[int, dict]) -> bool:
+    """Section 13.5 crew match: slot 0 present with this crew's name and PSK and role PRIMARY.
+
+    A missing slot 0, or one that is DISABLED, SECONDARY or has no role, never matches.
+    """
+    channel0 = channels.get(0)
+    if not isinstance(channel0, dict):
+        return False
+    if not _same(crew_key.channel_name, channel0.get("name", "")):
+        return False
+    psk = channel0.get("psk", "")
+    if not isinstance(psk, str):
+        raise ValueError("channel psk must be hex")
+    if bytes.fromhex(psk) != crew_key.channel_psk:
+        return False
+    return _same("PRIMARY", _channel_role(channel0))
+
+
 def connect_guard_writes(crew_key: CrewKey, node_state: dict) -> tuple[bool, list[dict]]:
     """Section 13.5 connect guard: (crew_match, removal writes)."""
     if not isinstance(node_state, dict):
         raise TypeError("node state must be a dict")
     channels = _channels(node_state)
-    channel0 = channels.get(0)
-    if not isinstance(channel0, dict):
-        return False, []
-    if not _same(crew_key.channel_name, channel0.get("name", "")):
-        return False, []
-    psk = channel0.get("psk", "")
-    if not isinstance(psk, str):
-        raise ValueError("channel psk must be hex")
-    if bytes.fromhex(psk) != crew_key.channel_psk:
+    if not _crew_match(crew_key, channels):
         return False, []
     extra = [i for i in range(1, CHANNEL_SLOTS) if not _same(_CHANNEL_ROLE_ZERO, _channel_role(channels.get(i, {})))]
     return True, [removal_op(i) for i in reversed(extra)]
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def send_gate(crew_key: CrewKey, node_state: dict, packet: dict) -> str | None:
+    """Section 13.5: None (allowed), "notConfiguredForCrew" or "extraChannelEnabled".
+
+    packet = {"portnum": int, "to": "broadcast"|"own"|"other", "channel": int}.
+    The send gate is checked first, then the direct-packet rule, so a packet refused by both
+    is notConfiguredForCrew.
+    """
+    if not isinstance(node_state, dict):
+        raise TypeError("node state must be a dict")
+    if not isinstance(packet, dict):
+        raise TypeError("packet must be a dict")
+    if set(packet) != _PACKET_KEYS:
+        raise ValueError(f"packet keys must be exactly {sorted(_PACKET_KEYS)}")
+    portnum, to, channel = packet["portnum"], packet["to"], packet["channel"]
+    if not _is_int(portnum) or not 0 <= portnum < 2 ** 32:
+        raise ValueError(f"portnum must be a uint32, got {portnum!r}")
+    if not isinstance(to, str) or to not in _PACKET_TO:
+        raise ValueError(f"to must be one of {sorted(_PACKET_TO)}, got {to!r}")
+    if not _is_int(channel) or not 0 <= channel < CHANNEL_SLOTS:
+        raise ValueError(f"channel must be 0 to {CHANNEL_SLOTS - 1}, got {channel!r}")
+
+    channels = _channels(node_state)
+    direct = to == "other"
+    # Send gate: PRIVATE_APP whatever its to and channel, and any direct packet of any port.
+    if not _crew_match(crew_key, channels) and (portnum == _PORTNUM_PRIVATE_APP or direct):
+        return "notConfiguredForCrew"
+    # Direct-packet rule: a slot the dump did not carry counts as enabled (unlike the diff,
+    # where it counts as DISABLED).
+    if direct and any(i not in channels or not _same(_CHANNEL_ROLE_ZERO, _channel_role(channels[i]))
+                      for i in range(1, CHANNEL_SLOTS)):
+        return "extraChannelEnabled"
+    return None
 
 
 def transaction_abort_sent(crew_key: CrewKey, options: dict, node_state: dict, fail_at: int) -> list[dict]:

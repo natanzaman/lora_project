@@ -272,6 +272,36 @@ enum NodeConfigStep: Sendable, Equatable {
 
 // MARK: - Node state
 
+/// The two things of a crew the node holds (spec 2), all the send gate and the crew
+/// match need. Kept instead of the `CrewKey`, so a long-lived `Session` does not hold the
+/// crew key itself. It does hold the channel PSK, a secret (it reads the crew's traffic
+/// on the Meshtastic layer): never shown, logged or reflected, hence the redaction below.
+struct CrewChannelIdentity: Sendable, Equatable {
+    /// UTF-8 bytes of the channel name `fm<keyId>`.
+    let name: [UInt8]
+    let psk: Data
+
+    init(crewKey: CrewKey) {
+        name = Array(crewKey.channelName.utf8)
+        psk = crewKey.channelPSK
+    }
+}
+
+extension CrewChannelIdentity: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var description: String { "CrewChannelIdentity(<redacted>)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
+/// Where a packet goes, as the send gate sees it (spec 13.5).
+enum SendGateTarget: Sendable, Equatable {
+    case broadcast
+    /// The client's own node (admin messages).
+    case own
+    /// Any other node: a direct packet.
+    case other
+}
+
 /// What the plan reads from the node's config dump. Holds the crew PSK and the
 /// BLE PIN in memory only: it is never logged or persisted, and its descriptions
 /// are redacted. The security section (private key) is deliberately not kept.
@@ -314,11 +344,31 @@ struct NodeConfigState: Sendable, Equatable {
     /// Enough to plan against without guessing.
     var isComplete: Bool { missingChannels.isEmpty && hasOwner }
 
-    /// Spec 13.5: channel 0 carries this crew's name and PSK (bytes; role and the other
-    /// settings do not count). A slot 0 missing from the dump has neither, so never matches.
+    /// Spec 13.5: channel 0 is PRIMARY and carries this crew's name and PSK (bytes; the
+    /// other settings do not count). A slot 0 missing from the dump has neither, so never
+    /// matches; one that is DISABLED or SECONDARY does not either.
     func matchesCrew(_ crewKey: CrewKey) -> Bool {
-        guard let c = channels[0] else { return false }
-        return Array(c.settings.name.utf8) == Array(crewKey.channelName.utf8) && c.settings.psk == crewKey.channelPSK
+        matchesCrew(CrewChannelIdentity(crewKey: crewKey))
+    }
+
+    func matchesCrew(_ crew: CrewChannelIdentity) -> Bool {
+        guard let c = channels[0], c.role == .primary else { return false }
+        return Array(c.settings.name.utf8) == crew.name && c.settings.psk == crew.psk
+    }
+
+    /// The send gate and the direct-packet rule (spec 13.5), in that order: nil when the
+    /// packet may be written to a node in this state. `crew` nil is a client that does
+    /// not act for a crew (no gate, only the direct-packet rule).
+    ///
+    /// Gated while the crew match fails: any PRIVATE_APP packet (whatever `to` and
+    /// channel) and any direct packet. Packets to our own node (admin) and broadcasts of
+    /// other ports (the SOS text) are never gated.
+    func sendRefusal(crew: CrewChannelIdentity?, portNum: Int, target: SendGateTarget) -> PacketSendError? {
+        if let crew, !matchesCrew(crew), portNum == MeshKit.privateAppPort || target == .other {
+            return .notConfiguredForCrew
+        }
+        if target == .other, mayHaveExtraChannels { return .extraChannelEnabled }
+        return nil
     }
 
     /// The connect cleanup (spec 13.5): operation 2 alone, highest index first, and

@@ -78,6 +78,8 @@ public actor Session: PacketSender {
     private var configState: NodeConfigState?
     /// Admin `set_channel` writes waiting for their QueueStatus, by packet id.
     private var channelWrites: [UInt32: Channel] = [:]
+    /// The crew this session acts for (send gate, spec 13.5); nil: no gate.
+    private var crewIdentity: CrewChannelIdentity?
 
     // MARK: Sending state
 
@@ -279,10 +281,35 @@ public actor Session: PacketSender {
         }
     }
 
+    /// Acts for `crewKey`'s crew from now on (nil: for none). Only the channel name and
+    /// PSK are kept. Spec 13.5: while channel 0 of the node is not that crew's PRIMARY
+    /// channel, `send` refuses PRIVATE_APP and direct packets with `notConfiguredForCrew`.
+    /// A session with no crew is not gated (a development tool sending plain text).
+    /// Declared `async` like the requirement it witnesses. `PacketSender` has no default for it:
+    /// with one, a direct call on a `Session` could resolve to the extension's no-op instead.
+    public func requireCrew(_ crewKey: CrewKey?) async {
+        crewIdentity = crewKey.map { CrewChannelIdentity(crewKey: $0) }
+    }
+
+    /// Whether the crew match holds on the current view of channel 0; nil if no crew is set.
+    /// False unless the session is `.ready`: before the first dump, and while a link is down
+    /// or restarting, `configState` still holds the previous connection's channels.
+    public func crewMatchHolds() -> Bool? {
+        guard let crewIdentity else { return nil }
+        guard case .ready = sessionState, let configState else { return false }
+        return configState.matchesCrew(crewIdentity)
+    }
+
+    /// The gate and the direct-packet rule for `packet` on the current node state, without
+    /// writing (the engine's pre-seal check). `send` runs the same rules at the write.
+    public func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError? {
+        sendRefusal(packet)
+    }
+
     public func send(_ packet: OutgoingPacket) async throws -> UInt32 {
         guard case .ready(let myNum) = sessionState else { throw PacketSendError.notReady }
         guard fits(packet, myNodeNum: myNum) else { throw PacketSendError.payloadTooLarge }
-        guard !blocksDirect(packet) else { throw PacketSendError.extraChannelEnabled }
+        if let refusal = sendRefusal(packet) { throw refusal }
         let woken = try await acquireQueueSlot()
         return try await write(packet, afterSlotWake: woken)
     }
@@ -928,11 +955,22 @@ public actor Session: PacketSender {
 
     // MARK: Channel writes and the direct-packet guard (spec 13.5)
 
-    /// A direct packet may be re-routed by the firmware to the channel its
-    /// destination was last heard on, which can be the public SOS channel.
-    private func blocksDirect(_ packet: OutgoingPacket) -> Bool {
-        guard packet.to != MeshKit.broadcastNode, packet.to != currentMyNodeNum else { return false }
-        return configState?.mayHaveExtraChannels ?? false
+    /// The send gate, then the direct-packet rule (spec 13.5), on the node state as it is
+    /// now. The first covers every PRIVATE_APP and direct packet while channel 0 is not the
+    /// crew's; the second covers direct packets, which the firmware may re-route to the
+    /// channel their destination was last heard on, which can be the public SOS channel.
+    private func sendRefusal(_ packet: OutgoingPacket) -> PacketSendError? {
+        let target: SendGateTarget
+        if packet.to == MeshKit.broadcastNode {
+            target = .broadcast
+        } else if packet.to == currentMyNodeNum {
+            target = .own
+        } else {
+            target = .other
+        }
+        // No dump yet: no slot 0, so no match; the direct rule never fired without a state.
+        guard let state = configState ?? (crewIdentity == nil ? nil : NodeConfigState()) else { return nil }
+        return state.sendRefusal(crew: crewIdentity, portNum: packet.portNum, target: target)
     }
 
     /// The channel an admin `set_channel` to our own node writes, if that is what this is.
@@ -1000,8 +1038,12 @@ public actor Session: PacketSender {
         if let free = freeSlots { freeSlots = max(0, free - 1) }
     }
 
+    /// Gives a reserved slot back and offers it to the next waiter: a write that exits early
+    /// (gate refusal, not ready, too large, transport error) must not strand the waiters
+    /// behind it until the next QueueStatus.
     private func releaseSlot() {
         if let free = freeSlots { freeSlots = min(free + 1, queueMaxlen ?? Int.max) }
+        wakeSlotWaiters()
     }
 
     /// Wakes one waiter at a time. Resumed tasks are not guaranteed to run in the
@@ -1077,10 +1119,10 @@ public actor Session: PacketSender {
             releaseSlot()
             throw PacketSendError.payloadTooLarge
         }
-        // An SOS channel may have appeared while this packet waited.
-        guard !blocksDirect(packet) else {
+        // An SOS channel may have appeared, or channel 0 changed, while this packet waited.
+        if let refusal = sendRefusal(packet) {
             releaseSlot()
-            throw PacketSendError.extraChannelEnabled
+            throw refusal
         }
         prunePending()
         let id = makeUniquePacketId()

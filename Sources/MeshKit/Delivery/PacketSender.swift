@@ -70,6 +70,10 @@ public enum PacketSendError: Error, Sendable, Equatable {
     /// A direct packet while a channel above 0 (the SOS channel) is enabled on the
     /// node: the firmware could send it on that public channel (spec 13.5).
     case extraChannelEnabled
+    /// The client acts for a crew and the node's channel 0 is not that crew's PRIMARY
+    /// channel: PRIVATE_APP and direct packets are not written (the send gate, spec
+    /// 13.5). Never left the phone: not final for the caller, and no delivery attempt.
+    case notConfiguredForCrew
 }
 
 /// What the delivery layer needs from the session: hand a packet to the node and
@@ -84,6 +88,20 @@ public protocol PacketSender: Sendable {
     /// (several subscribers are fine), and its first element is always the
     /// current `.state`. Results for packets sent before subscribing are not replayed.
     func events() async -> AsyncStream<PacketSenderEvent>
+
+    /// Makes the sender act for this crew (nil: for none): the send gate of spec 13.5
+    /// then refuses PRIVATE_APP and direct packets with `notConfiguredForCrew` unless
+    /// the node's channel 0 is this crew's. `DeliveryEngine` calls it when it starts,
+    /// since it is the only sender of envelopes. Only `Session` gates; a fake need not.
+    /// No default implementation: a conformer that forgot it would silently never gate.
+    func requireCrew(_ crewKey: CrewKey?) async
+
+    /// What `send` would refuse `packet` with on the gate rules of spec 13.5 right now
+    /// (`notConfiguredForCrew`, `extraChannelEnabled`), nil if they allow it; writes
+    /// nothing. `DeliveryEngine` asks before sealing, so a text held back by the gate costs
+    /// no attempt, no stored change and no update. Not a promise: the answer can change
+    /// before the write, which `send` checks again. No default, for the same reason.
+    func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError?
 }
 
 /// An inbound mesh packet, already stripped of Meshtastic framing. Produced by

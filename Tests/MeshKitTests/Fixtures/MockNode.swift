@@ -57,6 +57,13 @@ final class MockNode: @unchecked Sendable {
         /// Channel slots sent in the handshake (the firmware sends all 8).
         var channelSlots = 8
 
+        /// Channel 0 becomes this crew's PRIMARY channel (name `fm<keyId>` and its PSK), so
+        /// the send gate of spec 13.5 lets a session acting for the crew write envelopes.
+        mutating func useCrew(_ crewKey: CrewKey) {
+            crewChannelName = crewKey.channelName
+            crewPsk = crewKey.channelPSK
+        }
+
         /// Number of generated friends sent after our own entry (ignored if `otherNodes` is set).
         var nodeCount = 3
         var otherNodes: [FromRadio]?
@@ -149,6 +156,11 @@ final class MockNode: @unchecked Sendable {
     subscript<T>(dynamicMember keyPath: WritableKeyPath<Settings, T>) -> T {
         get { locked { settings[keyPath: keyPath] } }
         set { locked { settings[keyPath: keyPath] = newValue } }
+    }
+
+    /// Makes this node the crew's (see `Settings.useCrew`).
+    func useCrew(_ crewKey: CrewKey) {
+        configure { $0.useCrew(crewKey) }
     }
 
     func configure(_ body: (inout Settings) -> Void) {

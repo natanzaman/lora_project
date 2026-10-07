@@ -75,7 +75,7 @@ final class NodeConfigVectorTests: XCTestCase {
 
     func testConnect() throws {
         let cases = try Self.objects(try loadDoc(), "connect")
-        XCTAssertGreaterThanOrEqual(cases.count, 24)
+        XCTAssertGreaterThanOrEqual(cases.count, 27)
         for c in cases {
             let name = try Self.string(c, "name")
             let key = try Self.key(c)
@@ -86,6 +86,78 @@ final class NodeConfigVectorTests: XCTestCase {
             XCTAssertEqual(writes != nil, match, name)
             try Self.compare(writes ?? [], try Self.array(c, "writes"), case: name)
         }
+    }
+
+    /// Spec 13.5: the send gate, then the direct-packet rule, on the pure function.
+    func testSendGate() throws {
+        let cases = try Self.objects(try loadDoc(), "send_gate")
+        XCTAssertGreaterThanOrEqual(cases.count, 58)
+        for c in cases {
+            let name = try Self.string(c, "name")
+            let (state, packet, expected) = try Self.sendGateCase(c)
+            let refusal = state.sendRefusal(
+                crew: CrewChannelIdentity(crewKey: try Self.key(c)), portNum: packet.portNum, target: packet.target)
+            XCTAssertEqual(refusal.map { "\($0)" }, expected, name)
+            // A client with no crew is not gated: only the direct-packet rule can refuse.
+            let ungated = state.sendRefusal(crew: nil, portNum: packet.portNum, target: packet.target)
+            let direct = packet.target == .other && state.mayHaveExtraChannels
+            XCTAssertEqual(ungated.map { "\($0)" }, direct ? "extraChannelEnabled" : nil, name)
+        }
+    }
+
+    /// The same cases through a real `Session` over `MockNode`: a refused packet never
+    /// reaches the transport, an allowed one does. Cases with a missing slot are skipped
+    /// (the firmware model always serves all 8).
+    func testSendGateThroughTheSession() async throws {
+        let cases = try Self.objects(try loadDoc(), "send_gate")
+        var run = 0
+        for c in cases {
+            let name = try Self.string(c, "name")
+            let (state, packet, expected) = try Self.sendGateCase(c)
+            guard state.missingChannels.isEmpty else { continue }
+            run += 1
+            let rig = await SessionRig.make()
+            rig.node.emulatesAdmin = true
+            rig.node.firmware = MockFirmware(state: state)
+            await rig.session.requireCrew(try Self.key(c))
+            await rig.startAndWaitReady()
+            let to: UInt32
+            switch packet.target {
+            case .broadcast: to = MeshKit.broadcastNode
+            case .own: to = Fixtures.ownNodeNum
+            case .other: to = Fixtures.friendNodeNum
+            }
+            let error = await sessionThrownError {
+                try await rig.session.send(OutgoingPacket(
+                    portNum: packet.portNum, payload: Data(), to: to, channel: packet.channel, wantAck: false))
+            }
+            XCTAssertEqual(error.map { "\($0)" }, expected, name)
+            XCTAssertEqual(rig.node.packetsReceived.count, expected == nil ? 1 : 0, "\(name): what reached the node")
+            await rig.stop()
+        }
+        XCTAssertGreaterThanOrEqual(run, 56)
+    }
+
+    private static func sendGateCase(
+        _ c: [String: J]
+    ) throws -> (NodeConfigState, (portNum: Int, target: SendGateTarget, channel: UInt32), String?) {
+        let name = try string(c, "name")
+        let state = try Self.state(try object(c, "node"), case: name)
+        let p = try object(c, "packet")
+        let target: SendGateTarget
+        switch try string(p, "to") {
+        case "broadcast": target = .broadcast
+        case "own": target = .own
+        case "other": target = .other
+        case let other: throw Failure("\(name): to \(other)")
+        }
+        let expected: String?
+        switch c["refusal"] {
+        case .null?: expected = nil
+        case .string(let s)?: expected = s
+        default: throw Failure("\(name): refusal")
+        }
+        return (state, (try int(p, "portnum"), target, UInt32(try int(p, "channel"))), expected)
     }
 
     func testConnectThroughTheExecutor() async throws {

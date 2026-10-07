@@ -14,6 +14,11 @@ enum CLISendTextCommand {
         return await runPlain(options, transport: transport, env: env)
     }
 
+    /// Spec 13.5: what the send gate says when the node is not this crew's.
+    static let notConfiguredForCrewMessage =
+        "the node is not configured for this crew (channel 0 is not the crew channel); nothing was sent. "
+        + "Run configure-node first"
+
     /// A message for a text that can never be sent (usage error), nil when it is fine.
     /// Checked before any port is looked at. A text of 220 to 233 bytes to one node is
     /// left to `Session.send`: it fits only when that node is our own (spec 6.3).
@@ -66,6 +71,8 @@ enum CLISendTextCommand {
             return 2
         }
         let payload = Data(o.text.utf8)
+        // No crew key, so not a client acting for a crew: the send gate of spec 13.5 does not apply.
+        env.out.err("warning: no --crew-file, so the send gate is off: this plain text goes out on channel \(o.channel) of whatever node is connected, readable by anyone on that channel")
 
         let session: Session
         switch await CLISession.connect(transport: transport, env: env, timeoutSeconds: o.timeoutSeconds) {
@@ -177,7 +184,15 @@ enum CLISendTextCommand {
             session = connected
         }
 
-        let channel = await CLISession.crewChannelIndex(session: session, invite: invite, env: env)
+        // Gate every envelope on this crew (the engine does too), and refuse up front on a node that
+        // is not this crew's: the text would otherwise wait queued until --wait runs out.
+        await session.requireCrew(invite.crewKey)
+        guard await session.crewMatchHolds() == true else {
+            env.out.err("error: \(notConfiguredForCrewMessage)")
+            await session.stop()
+            return 1
+        }
+        let channel = CLISession.crewChannel
         let nodeNum = await session.myNode()?.nodeNum ?? 0
         let storeURL = CLISession.deliveryStoreURL(invite: invite, nodeNum: nodeNum, stateDir: o.stateDir)
         let stateLock: CLIStateLock
@@ -238,6 +253,8 @@ enum CLISendTextCommand {
                 if r.state == .delivered || r.state == .failed { return }
             }
         }
+        // Read before `shutDown()`: a stopped session no longer vouches for the node.
+        let matchStillHolds = await session.crewMatchHolds()
         await shutDown()
 
         let final = progress.value.last ?? record
@@ -249,7 +266,10 @@ enum CLISendTextCommand {
         case .failed:
             env.out.err("error: delivery failed (\(final.failure?.rawValue ?? "unknown"))")
         default:
-            if case .interrupted = race {
+            if final.state == .queued, matchStillHolds == false {
+                // The node changed under us: the gate holds the text back (spec 11), nothing was sent.
+                env.out.err("error: \(notConfiguredForCrewMessage) (state: queued)")
+            } else if case .interrupted = race {
                 env.out.err("error: interrupted (state: \(final.state.rawValue))")
             } else {
                 env.out.err("error: not delivered within \(CLISession.formatSeconds(o.waitSeconds)) (state: \(final.state.rawValue))")

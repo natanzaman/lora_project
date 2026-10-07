@@ -80,6 +80,8 @@ public actor DeliveryEngine {
     public func start() async {
         guard !started else { return }
         started = true
+        // Before any send: this engine's envelopes must never reach a node that is not this crew's (spec 13.5).
+        await sender.requireCrew(cipher.crewKey)
         // A failed load is retried by the attempt loop; nothing is written until it succeeds.
         _ = await ensureLoaded()
         let stream = await sender.events()
@@ -498,17 +500,28 @@ public actor DeliveryEngine {
     /// One attempt for `msgId`. Returns false when the pass should stop (link trouble).
     private func attempt(msgId: UInt64, myNode: UInt32) async -> Bool {
         guard myNode != 0 else { return false }
-        guard let index = records.firstIndex(where: { $0.msgId == msgId }) else { return true }
-        var record = records[index]
-        let now = clock.nowMs()
+        guard let firstIndex = records.firstIndex(where: { $0.msgId == msgId }) else { return true }
 
         // The AAD binds fromNode, so a nonce is never reused under another node.
-        if let sealed = record.sealedFromNode, sealed != myNode {
+        if let sealed = records[firstIndex].sealedFromNode, sealed != myNode {
+            var record = records[firstIndex]
             fail(&record, .nodeChanged)
-            commit(record, at: index, now: now)
+            commit(record, at: firstIndex, now: clock.nowMs())
             await persist()
             return true
         }
+        // Ask before sealing: a text the send gate holds back (spec 11, 13.5) must not be sealed,
+        // counted, bound to this node, published or saved, every `sendErrorRetryDelayMs`.
+        if await sendIsGated() {
+            sendBlockedUntilMs = max(sendBlockedUntilMs, clock.nowMs() + config.sendErrorRetryDelayMs)
+            return false
+        }
+        // The query suspended: the link and the record are read again.
+        guard case .ready(let nodeAfterQuery) = senderState, nodeAfterQuery == myNode else { return false }
+        let now = clock.nowMs()
+        guard let index = records.firstIndex(where: { $0.msgId == msgId }),
+              isDue(records[index], now: now) else { return true }
+        var record = records[index]
         let payload: Data
         do {
             payload = try cipher.seal(
@@ -575,6 +588,15 @@ public actor DeliveryEngine {
             await persist()
             return false
         }
+    }
+
+    /// Whether the sender's send gate refuses an envelope broadcast now (spec 13.5). Nothing is
+    /// written. Any other answer is left to `send` itself, which checks again at the write.
+    private func sendIsGated() async -> Bool {
+        let probe = OutgoingPacket(
+            payload: Data(), to: MeshKit.broadcastNode, channel: channelIndex,
+            wantAck: false, hopLimit: MeshKit.defaultHopLimit)
+        return await sender.sendRefusal(for: probe) == .notConfiguredForCrew
     }
 
     private func refund(msgId: UInt64) {
@@ -672,6 +694,12 @@ public actor DeliveryEngine {
 
     /// Sends the oldest `maxReceipts` pending receipts. False means stop and wait.
     private func flushChunk(myNode: UInt32) async -> Bool {
+        // Ask before sealing: while the gate refuses, the entries stay and nothing is sealed.
+        if await sendIsGated() {
+            receiptBlockedUntilMs = clock.nowMs() + config.sendErrorRetryDelayMs
+            return false
+        }
+        guard case .ready(let nodeAfterQuery) = senderState, nodeAfterQuery == myNode else { return false }
         let chunk = Array(pending.prefix(CrewCipher.maxReceipts))
         guard !chunk.isEmpty, myNode != 0 else { return false }
         let batch = ReceiptBatch(

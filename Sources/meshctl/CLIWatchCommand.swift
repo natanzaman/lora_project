@@ -39,9 +39,12 @@ enum CLIWatchCommand {
         let printer = CLIEventPrinter(env: env, json: o.json, debug: o.debug)
         let events = await session.sessionEvents()
         // Subscribed before `start()` so nothing between start and handshake is missed.
-        let crewInputs: (setup: AsyncStream<SessionEvent>, packets: AsyncStream<ReceivedPacket>)?
+        let crewInputs: (
+            setup: AsyncStream<SessionEvent>, handshakes: AsyncStream<SessionEvent>,
+            packets: AsyncStream<ReceivedPacket>
+        )?
         if o.crew != nil {
-            crewInputs = (await session.sessionEvents(), await session.receivedPackets())
+            crewInputs = (await session.sessionEvents(), await session.sessionEvents(), await session.receivedPackets())
         } else {
             crewInputs = nil
         }
@@ -62,8 +65,8 @@ enum CLIWatchCommand {
                     group.addTask {
                         await runCrewPeer(
                             session: session, invite: crew, stateDir: stateDir, setup: crewInputs.setup,
-                            packets: crewInputs.packets, printer: printer, engineBox: engineBox, lockBox: lockBox,
-                            env: env)
+                            handshakes: crewInputs.handshakes, packets: crewInputs.packets, printer: printer,
+                            engineBox: engineBox, lockBox: lockBox, env: env)
                     }
                 }
                 await group.waitForAll()
@@ -78,15 +81,15 @@ enum CLIWatchCommand {
 
     private static func runCrewPeer(
         session: Session, invite: CrewInvite, stateDir: String?, setup: AsyncStream<SessionEvent>,
-        packets: AsyncStream<ReceivedPacket>, printer: CLIEventPrinter, engineBox: CLIBox<DeliveryEngine?>,
-        lockBox: CLIBox<CLIStateLock?>, env: CLIEnvironment
+        handshakes: AsyncStream<SessionEvent>, packets: AsyncStream<ReceivedPacket>, printer: CLIEventPrinter,
+        engineBox: CLIBox<DeliveryEngine?>, lockBox: CLIBox<CLIStateLock?>, env: CLIEnvironment
     ) async {
-        // The crew channel index is only known after the handshake.
+        // The state directory is per node, so the node number is only known after the handshake.
         for await event in setup {
             if case .handshakeComplete = event { break }
         }
         if Task.isCancelled { return }
-        let channel = await CLISession.crewChannelIndex(session: session, invite: invite, env: env)
+        let channel = CLISession.crewChannel
         let nodeNum = await session.myNode()?.nodeNum ?? 0
         let storeURL = CLISession.deliveryStoreURL(invite: invite, nodeNum: nodeNum, stateDir: stateDir)
         let stateLock: CLIStateLock
@@ -106,7 +109,21 @@ enum CLIWatchCommand {
         let updates = await engine.updates()
         await engine.start()
         env.out.err("crew peer running on channel \(channel) (state in \(storeURL.path))")
+        await warnIfNotCrewNode(session: session, env: env)
         await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                // The first handshake was warned about above; every later one (a reconnect, a
+                // node restart) may find a node somebody reconfigured.
+                var first = true
+                for await event in handshakes {
+                    guard case .handshakeComplete = event else { continue }
+                    if first {
+                        first = false
+                        continue
+                    }
+                    await warnIfNotCrewNode(session: session, env: env)
+                }
+            }
             group.addTask {
                 for await update in updates { printer.delivery(update) }
             }
@@ -116,5 +133,16 @@ enum CLIWatchCommand {
             }
             await group.waitForAll()
         }
+    }
+
+    static let heldReceiptsWarning =
+        "warning: the node is not configured for this crew (channel 0 is not the crew channel); "
+        + "texts are shown but receipts are held. Run configure-node first"
+
+    /// A crew peer on a node that is not this crew's would show texts but never receipt them
+    /// (the send gate, spec 13.5), silently: say so.
+    private static func warnIfNotCrewNode(session: Session, env: CLIEnvironment) async {
+        guard case .ready = await session.state(), await session.crewMatchHolds() == false else { return }
+        env.out.err(heldReceiptsWarning)
     }
 }

@@ -142,7 +142,21 @@ enum CLIFormat {
         return parts.joined(separator: ", ")
     }
 
+    /// The write limits a Bluetooth link negotiated (what a live session must record).
+    static func bluetoothLine(_ link: BLELinkInfo) -> String {
+        "bluetooth: max write with response \(link.maxWriteWithResponse) bytes, "
+            + "without response \(link.maxWriteWithoutResponse) bytes (ATT MTU \(link.attMTU))"
+    }
+
     // MARK: JSON
+
+    static func bluetoothJSON(_ link: BLELinkInfo) -> [String: Any] {
+        [
+            "maxWriteWithResponse": link.maxWriteWithResponse,
+            "maxWriteWithoutResponse": link.maxWriteWithoutResponse,
+            "attMTU": link.attMTU,
+        ]
+    }
 
     /// Rounded so a Float does not print as 6.300000190734863.
     static func round2(_ value: Float) -> Double {
