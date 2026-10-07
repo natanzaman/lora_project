@@ -1,5 +1,14 @@
 // swift-tools-version: 5.10
+import Foundation
 import PackageDescription
+
+/// CoreBluetooth kills a macOS process whose Info.plist lacks
+/// NSBluetoothAlwaysUsageDescription; a bare executable has no bundle, so the
+/// plist is linked into its `__TEXT,__info_plist` section. Absolute path: the
+/// linker's working directory is not guaranteed.
+let meshctlInfoPlist = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .appendingPathComponent("Sources/meshctl/Info.plist").path
 
 let package = Package(
     name: "MeshKit",
@@ -32,6 +41,13 @@ let package = Package(
                 "MeshKit",
                 "MeshProto",
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+            ],
+            exclude: ["Info.plist"],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                    "-Xlinker", "__info_plist", "-Xlinker", meshctlInfoPlist,
+                ])
             ]
         ),
         .testTarget(
