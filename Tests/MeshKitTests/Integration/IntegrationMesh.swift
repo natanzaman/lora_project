@@ -408,13 +408,7 @@ final class IntegrationMesh: @unchecked Sendable {
     static let sharedKey = try! CrewKey(bytes: Data(repeating: 0x5A, count: 32))
     static let otherKey = try! CrewKey(bytes: Data(repeating: 0xA5, count: 32))
 
-    /// Defaults, except the replay window's trailing save is parked far away so it does
-    /// not add a clock sleeper to every test (same trick as the delivery tests).
-    static var quietDelivery: DeliveryConfig {
-        var c = DeliveryConfig()
-        c.replaySaveIntervalMs = 100 * 3_600_000
-        return c
-    }
+    static var quietDelivery: DeliveryConfig { DeliveryConfig() }
 
     /// Heartbeats off: they would add a periodic sleeper and a write to every node.
     static var quietSession: SessionConfig { SessionConfig(heartbeatIntervalMs: 0) }

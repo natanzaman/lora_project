@@ -695,8 +695,7 @@ private final class LocationFakeSender: PacketSender, @unchecked Sendable {
     func send(_ packet: OutgoingPacket) async throws -> UInt32 { 1 }
 
     func events() async -> AsyncStream<PacketSenderEvent> {
-        lock.lock(); defer { lock.unlock() }
-        return fanOut.subscribe(initial: .state(state))
+        lock.withLock { fanOut.subscribe(initial: .state(state)) }
     }
 
     func emit(_ event: PacketSenderEvent) {

@@ -20,17 +20,14 @@ public actor DeliveryEngine {
     private let nonceSource: @Sendable () -> Data
 
     // Persistent state
+    /// False until a load succeeded. Nothing is written before that: a snapshot
+    /// that could not be read must never be overwritten by an empty one.
     private var loaded = false
-    private var loadTask: Task<Void, Never>?
+    private var loadTask: Task<Bool, Never>?
     private var records: [OutboundMessage] = []
     private var pending: [PendingReceipt] = []
     private var replayWindow = ReplayWindow()
-    /// What the last snapshot holds: the live window is only committed every
-    /// `replaySaveIntervalMs` so every small save does not rewrite 4096 entries.
-    private var persistedReplayWindow = ReplayWindow()
-    private var replayDirty = false
-    private var lastReplaySaveMs: Int64 = 0
-    private var saveTail: Task<Void, Never>?
+    private var saveTail: Task<Bool, Never>?
 
     // Link and packet bookkeeping (memory only)
     private var senderState: PacketSenderState = .unavailable
@@ -78,7 +75,8 @@ public actor DeliveryEngine {
     public func start() async {
         guard !started else { return }
         started = true
-        await ensureLoaded()
+        // A failed load is retried by the attempt loop; nothing is written until it succeeds.
+        _ = await ensureLoaded()
         let stream = await sender.events()
         guard started else { return }
         let events = DeliveryEventIterator(stream)
@@ -105,7 +103,7 @@ public actor DeliveryEngine {
         eventsTask = nil
         for t in tasks { t.cancel() }
         for t in tasks { await t.value }
-        await persist(forceReplay: true)
+        await persist()
     }
 
     // MARK: Public API
@@ -113,7 +111,7 @@ public actor DeliveryEngine {
     /// Queues a text. It is persisted before anything else happens, so it
     /// survives an app kill and works while the node is down.
     public func send(text: String) async throws -> OutboundMessage {
-        await ensureLoaded()
+        guard await ensureLoaded() else { throw DeliveryError.storageFailed }
         let now = clock.nowMs()
         do {
             try EnvelopeBody.text(TextMessage(sentAtMs: now, text: text)).validate()
@@ -144,7 +142,16 @@ public actor DeliveryEngine {
         // chained after this one and runs before it hands anything to the sender.
         records.append(record)
         emit(.outbound(record))
-        await persist()
+        guard await persist() else {
+            // Unsaved, so never sent: a restart could not resume it safely.
+            if let index = records.firstIndex(where: { $0.msgId == msgId }),
+               records[index].state == .queued, records[index].attempts == 0 {
+                var failed = records[index]
+                fail(&failed, .storageFailed)
+                commit(failed, at: index, now: clock.nowMs())
+            }
+            throw DeliveryError.storageFailed
+        }
         attemptSignal.signal()
         return record
     }
@@ -171,7 +178,11 @@ public actor DeliveryEngine {
     /// Feed every `ReceivedPacket` here; anything off the crew port is ignored.
     public func handleInbound(_ packet: ReceivedPacket) async {
         guard packet.portNum == MeshKit.privateAppPort else { return }
-        await ensureLoaded()
+        // Without the persisted replay window we cannot dedupe; the sender's retry comes back.
+        guard await ensureLoaded() else {
+            emit(.dropped(fromNode: packet.from, reason: "storageFailed"))
+            return
+        }
 
         let opened: OpenedEnvelope
         do {
@@ -201,7 +212,8 @@ public actor DeliveryEngine {
                 changed = true
             }
         case .accept:
-            replayDirty = true
+            // The window entry must be durable, or a restart accepts this packet again.
+            changed = true
             switch opened.body {
             case .text(let body):
                 emit(.incomingText(IncomingText(
@@ -210,15 +222,14 @@ public actor DeliveryEngine {
                     receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
                     hopsAway: packet.hopsAway)))
                 queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
-                changed = true
             case .receipts(let batch):
-                changed = applyReceipts(batch, from: packet.from, now: now)
+                _ = applyReceipts(batch, from: packet.from, now: now)
             case .rosterAnnounce(let announce):
                 emit(.roster(fromNode: packet.from, announce))
             }
         }
         if changed { await persist() }
-        // Wakes the flush loop for a new pending receipt, or to schedule the replay save.
+        // Wakes the flush loop for a new pending receipt.
         flushSignal.signal()
     }
 
@@ -229,52 +240,56 @@ public actor DeliveryEngine {
         return knownNodeNum
     }
 
-    private func ensureLoaded() async {
-        if loaded { return }
-        if let task = loadTask {
-            await task.value
-            return
-        }
+    /// True once the store was read. A failed load is retried on the next call.
+    private func ensureLoaded() async -> Bool {
+        if loaded { return true }
+        if let task = loadTask { return await task.value }
         let task = Task { [self] in await performLoad() }
         loadTask = task
-        await task.value
+        let ok = await task.value
+        if !ok { loadTask = nil }
+        return ok
     }
 
-    private func performLoad() async {
-        let snapshot = (try? await store.load()) ?? nil
+    private func performLoad() async -> Bool {
+        let snapshot: DeliverySnapshot?
+        do {
+            snapshot = try await store.load()
+        } catch {
+            return false
+        }
         if let snapshot {
             records = snapshot.outbound
             pending = snapshot.pendingReceipts
             replayWindow = snapshot.replayWindow
         }
-        persistedReplayWindow = replayWindow
-        lastReplaySaveMs = clock.nowMs()
         loaded = true
+        return true
     }
 
-    /// Saves the queue and pending receipts now. Calls are chained so snapshots
-    /// reach the store in order, each built from the state at the time it runs.
-    private func persist(forceReplay: Bool = false) async {
+    /// Saves everything now and returns whether it reached the store. Calls are
+    /// chained so snapshots reach the store in order, each built from the state
+    /// at the time it runs.
+    @discardableResult
+    private func persist() async -> Bool {
         let previous = saveTail
         let task = Task { [self] in
-            await previous?.value
-            await writeSnapshot(forceReplay: forceReplay)
+            _ = await previous?.value
+            return await writeSnapshot()
         }
         saveTail = task
-        await task.value
+        return await task.value
     }
 
-    private func writeSnapshot(forceReplay: Bool) async {
-        let now = clock.nowMs()
-        if forceReplay || (replayDirty && now - lastReplaySaveMs >= config.replaySaveIntervalMs) {
-            persistedReplayWindow = replayWindow
-            lastReplaySaveMs = now
-            replayDirty = false
+    private func writeSnapshot() async -> Bool {
+        guard loaded else { return false }
+        let snapshot = DeliverySnapshot(outbound: records, pendingReceipts: pending, replayWindow: replayWindow)
+        do {
+            try await store.save(snapshot)
+            return true
+        } catch {
+            return false
         }
-        let snapshot = DeliverySnapshot(
-            outbound: records, pendingReceipts: pending, replayWindow: persistedReplayWindow)
-        // A failing disk must not stop delivery; the next transition saves again.
-        try? await store.save(snapshot)
     }
 
     // MARK: Updates
@@ -408,6 +423,7 @@ public actor DeliveryEngine {
 
     /// One sweep: housekeeping, then every due attempt in order. Returns the next deadline.
     private func attemptPass() async -> Int64? {
+        guard await ensureLoaded() else { return clock.nowMs() + config.sendErrorRetryDelayMs }
         while !Task.isCancelled {
             if housekeep() { await persist() }
             guard case .ready(let me) = senderState else { break }
@@ -489,7 +505,13 @@ public actor DeliveryEngine {
         record.attempts += 1
         record.nextAttemptAtMs = now + config.retryDelayMs(afterAttempts: record.attempts, random: random())
         commit(record, at: index, now: now)
-        await persist()
+        // `sealedFromNode` must be on disk before the nonce goes out: otherwise a restart
+        // under another node number would reuse the nonce with a different AAD.
+        guard await persist() else {
+            refund(msgId: msgId)
+            sendBlockedUntilMs = max(sendBlockedUntilMs, clock.nowMs() + config.sendErrorRetryDelayMs)
+            return false
+        }
 
         // State may have moved while persisting.
         guard let current = records.first(where: { $0.msgId == msgId }), !current.state.isTerminal,
@@ -577,12 +599,9 @@ public actor DeliveryEngine {
     private func flushPass() async -> Int64? {
         while !Task.isCancelled {
             let now = clock.nowMs()
-            var dirty = false
             let before = pending.count
             pending.removeAll { now - $0.firstArrivedAtMs > config.receiptMaxAgeMs }
-            if pending.count != before { dirty = true }
-            if replayDirty, now - lastReplaySaveMs >= config.replaySaveIntervalMs { dirty = true }
-            if dirty { await persist() }
+            if pending.count != before { await persist() }
 
             guard let flushAt = flushDueAt(), clock.nowMs() >= flushAt,
                   case .ready(let me) = senderState,
@@ -640,7 +659,6 @@ public actor DeliveryEngine {
             if case .ready = senderState { consider(max(due, receiptBlockedUntilMs)) }
             if let first = pending.map(\.firstArrivedAtMs).min() { consider(first + config.receiptMaxAgeMs + 1) }
         }
-        if replayDirty { consider(lastReplaySaveMs + config.replaySaveIntervalMs) }
         return best
     }
 

@@ -8,7 +8,8 @@ public enum CrewKeyError: String, Error, Sendable, Equatable {
 
 /// The 32-byte crew secret (spec section 2). It is the Meshtastic channel PSK;
 /// the AES-GCM key and the key id are derived from it, never the key itself.
-public struct CrewKey: Sendable, Equatable, Codable, CustomStringConvertible, CustomDebugStringConvertible {
+public struct CrewKey: Sendable, Equatable, Codable, CustomStringConvertible, CustomDebugStringConvertible,
+    CustomReflectable {
     public static let byteCount = 32
 
     /// `info` strings are part of the wire contract (spec section 2).
@@ -73,6 +74,8 @@ public struct CrewKey: Sendable, Equatable, Codable, CustomStringConvertible, Cu
     // Never leak key bytes into logs.
     public var description: String { "CrewKey(<redacted>)" }
     public var debugDescription: String { "CrewKey(<redacted>)" }
+    /// `dump` and mirror-walking loggers read children, not `description`.
+    public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 
     // MARK: Codable (single base64 value, validated on decode)
 

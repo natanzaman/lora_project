@@ -98,14 +98,15 @@ enum CLIArguments {
             return try parseSendText(rest)
         case "watch":
             let parsed = try scan(
-                rest, values: connectionValues + ["--crew", "--state-dir", "--duration"], bools: ["--json", "--debug"])
+                rest, values: connectionValues + ["--crew", "--crew-file", "--state-dir", "--duration"],
+                bools: ["--json", "--debug"])
             if parsed.help { return .help }
             try noPositionals(parsed, command: first)
             var o = WatchOptions()
             o.connection = try connection(parsed)
             o.json = parsed.bools.contains("--json")
             o.debug = parsed.bools.contains("--debug")
-            if let q = parsed.values["--crew"] { o.crew = try invite(q) }
+            o.crew = try crew(parsed)
             o.stateDir = parsed.values["--state-dir"]
             if o.stateDir != nil, o.crew == nil { throw CLIUsageError("--state-dir needs --crew") }
             if let d = parsed.values["--duration"] { o.durationSeconds = try seconds("--duration", d, allowZero: false) }
@@ -136,7 +137,9 @@ enum CLIArguments {
     private static func parseSendText(_ rest: [String]) throws -> CLICommand {
         let parsed = try scan(
             rest,
-            values: connectionValues + ["--to", "--channel", "--wait-ack", "--crew", "--state-dir", "--wait", "--timeout"],
+            values: connectionValues + [
+                "--to", "--channel", "--wait-ack", "--crew", "--crew-file", "--state-dir", "--wait", "--timeout",
+            ],
             bools: [])
         if parsed.help { return .help }
         guard parsed.positionals.count == 1 else {
@@ -147,7 +150,7 @@ enum CLIArguments {
         var o = SendTextOptions()
         o.text = parsed.positionals[0]
         o.connection = try connection(parsed)
-        if let q = parsed.values["--crew"] { o.crew = try invite(q) }
+        o.crew = try crew(parsed)
         if let t = parsed.values["--timeout"] { o.timeoutSeconds = try seconds("--timeout", t, allowZero: false) }
         if o.crew != nil {
             for plain in ["--to", "--channel", "--wait-ack"] where parsed.values[plain] != nil {
@@ -225,8 +228,26 @@ enum CLIArguments {
 
     private static func noPositionals(_ parsed: Scanned, command: String) throws {
         if let extra = parsed.positionals.first {
+            // Never echo a crew link: the error text ends up in terminals and logs.
+            if extra.range(of: "festymesh://", options: .caseInsensitive) != nil {
+                throw CLIUsageError("unexpected crew link for \(command) (pass it with --crew or --crew-file)")
+            }
             throw CLIUsageError("unexpected argument '\(extra)' for \(command)")
         }
+    }
+
+    /// `--crew LINK` or `--crew-file PATH` (keeps the key out of `ps` and shell history).
+    private static func crew(_ parsed: Scanned) throws -> CrewInvite? {
+        let link = parsed.values["--crew"]
+        let file = parsed.values["--crew-file"]
+        if link != nil, file != nil { throw CLIUsageError("pass --crew or --crew-file, not both") }
+        if let link { return try invite(link) }
+        guard let file else { return nil }
+        let path = (file as NSString).expandingTildeInPath
+        guard let data = FileManager.default.contents(atPath: path) else {
+            throw CLIUsageError("--crew-file: cannot read \(path)")
+        }
+        return try invite(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: Values
@@ -299,13 +320,16 @@ enum CLIUsage {
             --timeout SECONDS          Handshake deadline (default 30).
             --crew "<festymesh://join?...>"
                                        Send a tracked crew text (encrypted envelope, delivery receipts).
-            --state-dir DIR            Crew mode: delivery state directory (default ~/.meshctl/<keyId>).
+            --crew-file PATH           Same, with the crew link read from a file (keeps the key out of ps).
+            --state-dir DIR            Crew mode: delivery state directory
+                                       (default ~/.meshctl/<keyId>/<node>; one meshctl per directory).
             --wait SECONDS             Crew mode: wait this long for 'delivered' (default 120).
           watch                      Print every event, one line each, until Ctrl-C.
             --json                     One JSON object per line.
             --debug                    Also print the node's debug log text.
             --crew "<festymesh://join?...>"
                                        Act as a crew peer: decrypt texts, send receipts.
+            --crew-file PATH           Same, with the crew link read from a file.
             --state-dir DIR            Crew mode: delivery state directory.
             --duration SECONDS         Stop after this long.
           record --out DIR           Write a full capture (handshake and traffic) to DIR.

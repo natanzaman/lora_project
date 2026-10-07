@@ -42,7 +42,8 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
 
 /// Durable home for the outbound queue, pending receipts and replay window.
 public protocol DeliveryStore: Sendable {
-    /// `nil` when nothing is stored yet.
+    /// `nil` when nothing is stored yet. Throw only when the store cannot be read
+    /// right now: the engine then retries and writes nothing until a load succeeds.
     func load() async throws -> DeliverySnapshot?
     func save(_ snapshot: DeliverySnapshot) async throws
 }
@@ -66,8 +67,11 @@ public actor InMemoryDeliveryStore: DeliveryStore {
 
 /// One JSON file, written atomically (temp file then replace).
 ///
-/// An unreadable or undecodable file is moved to `<name>.corrupt-<ms>` and
-/// treated as empty: the app starts, and the bad file stays for diagnosis.
+/// A file that reads but does not decode (or has another version) is moved to
+/// `<name>.corrupt-<ms>` and treated as empty: the app starts, and the bad file
+/// stays for diagnosis. A file that cannot be read at all (permissions, data
+/// protection while locked, I/O error) throws instead: it may be fine later,
+/// and quarantining it would throw the queue and replay window away.
 public actor FileDeliveryStore: DeliveryStore {
     public let url: URL
     private let clock: MeshClock
@@ -80,8 +84,8 @@ public actor FileDeliveryStore: DeliveryStore {
     public func load() async throws -> DeliverySnapshot? {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else { return nil }
+        let data = try Data(contentsOf: url)
         do {
-            let data = try Data(contentsOf: url)
             let snapshot = try JSONDecoder().decode(DeliverySnapshot.self, from: data)
             guard snapshot.version == DeliverySnapshot.currentVersion else {
                 throw CocoaError(.fileReadCorruptFile)

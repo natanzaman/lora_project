@@ -93,44 +93,127 @@ final class DeliveryPersistenceTests: XCTestCase {
         await engine2.stop()
     }
 
-    func testStopPersistsReplayWindowImmediately() async throws {
+    func testEveryAcceptedEnvelopeIsInTheWindowOnDiskAtOnce() async throws {
         let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me))
         await h.startEngine()
         await h.engine.handleInbound(try h.rosterPacket(from: peerB))
-        let before = await h.store.snapshot()
-        XCTAssertEqual(before?.replayWindow.count ?? 0, 0)   // not due yet
+        let afterRoster = await h.store.snapshot()
+        XCTAssertEqual(afterRoster?.replayWindow.count, 1)
+        await h.engine.handleInbound(try h.receiptsPacket(from: peerB, [Receipt(fromNode: 1, msgId: 2)]))
+        let afterReceipts = await h.store.snapshot()
+        XCTAssertEqual(afterReceipts?.replayWindow.count, 2)
+        await h.engine.handleInbound(try h.textPacket(from: peerB, text: "hi", id: textId(1)))
+        let afterText = await h.store.snapshot()
+        XCTAssertEqual(afterText?.replayWindow.count, 3)
         await h.engine.stop()
-        let after = await h.store.snapshot()
-        XCTAssertEqual(after?.replayWindow.count, 1)
     }
 
-    func testReplayWindowIsSavedAtMostEveryFiveSeconds() async throws {
-        var cfg = DeliveryConfig()
-        XCTAssertEqual(cfg.replaySaveIntervalMs, 5_000)
-        cfg.replaySaveIntervalMs = 5_000
-        let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me), config: cfg)
+    /// Killed without `stop()`: a replay after relaunch must still be a duplicate.
+    func testReplayWindowSurvivesAKillWithoutStop() async throws {
+        let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me))
         await h.startEngine()
-        await h.engine.handleInbound(try h.rosterPacket(from: peerB))
-        await h.parked()
-        await h.advance(4_999)
+        let packet = try h.textPacket(from: peerB, text: "once only", id: textId(1))
+        await h.engine.handleInbound(packet)
+        let sender2 = DeliveryFakeSender(state: .ready(myNodeNum: DeliveryHarness.me))
+        let engine2 = h.makeEngine(sender: sender2)
+        await engine2.start()
+        let collector = DeliveryCollector()
+        await collector.attach(await engine2.updates())
+        await engine2.handleInbound(packet)
         await h.settle()
-        let early = await h.store.snapshot()
-        XCTAssertEqual(early?.replayWindow.count ?? 0, 0)
-        await h.advance(1)
-        let saved = await eventually { await h.store.snapshot()?.replayWindow.count == 1 }
-        XCTAssertTrue(saved)
+        let texts = await collector.texts
+        XCTAssertTrue(texts.isEmpty, "replayed packet must not surface again")
+        await engine2.stop()
         await h.engine.stop()
     }
 
-    func testSmallSavesDoNotRewriteTheReplayWindow() async throws {
-        let h = DeliveryHarness()
+    // MARK: Store failures
+
+    func testFailedSaveWhenQueuingThrowsAndNeverSends() async throws {
+        let flaky = DeliveryFlakyStore()
+        await flaky.setSavesFail(true)
+        let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me), store: DeliveryStoreBox(custom: flaky))
         await h.startEngine()
-        await h.engine.handleInbound(try h.rosterPacket(from: peerB))
-        _ = try await h.engine.send(text: "one")
-        _ = try await h.engine.send(text: "two")
-        let snap = await h.store.snapshot()
-        XCTAssertEqual(snap?.outbound.count, 2)
-        XCTAssertEqual(snap?.replayWindow.count ?? 0, 0)
+        let collector = await h.collect()
+        do {
+            _ = try await h.engine.send(text: "not saved")
+            XCTFail("send must throw when the text cannot be saved")
+        } catch let error as DeliveryError {
+            XCTAssertEqual(error, .storageFailed)
+        }
+        await h.settle()
+        let sent = await h.sender.sent.count
+        XCTAssertEqual(sent, 0)
+        let records = await h.engine.outbound()
+        XCTAssertEqual(records.map(\.state), [.failed])
+        XCTAssertEqual(records.first?.failure, .storageFailed)
+        let states = await collector.outboundStates
+        XCTAssertEqual(states, [.queued, .failed])
+        await h.engine.stop()
+    }
+
+    /// `sealedFromNode` must be on disk before the nonce leaves the phone.
+    func testNothingIsSentUntilTheSealedNodeIsOnDisk() async throws {
+        let flaky = DeliveryFlakyStore()
+        let h = DeliveryHarness(state: .unavailable, store: DeliveryStoreBox(custom: flaky))
+        await h.startEngine()
+        let m = try await h.engine.send(text: "seal me")
+        await flaky.setSavesFail(true)
+        await h.sender.setState(.ready(myNodeNum: DeliveryHarness.me))
+        await h.settle()
+        let early = await h.sender.sent.count
+        XCTAssertEqual(early, 0, "a packet went out although its seal was not saved")
+        let refunded = await h.record(m.msgId)
+        XCTAssertEqual(refunded?.attempts, 0)
+
+        let checked = DeliveryBox<Bool?>(nil)
+        await h.sender.setOnSend { _ in
+            Task { checked.value = await flaky.snapshot?.outbound.first?.sealedFromNode == DeliveryHarness.me }
+        }
+        await flaky.setSavesFail(false)
+        await h.parked()
+        await h.advance(5_000)
+        let sent = await h.waitSent(1)
+        XCTAssertTrue(sent)
+        let onDisk = await eventually { checked.value != nil }
+        XCTAssertTrue(onDisk)
+        XCTAssertEqual(checked.value, true)
+        await h.engine.stop()
+    }
+
+    func testUnreadableStoreIsNeverOverwrittenAndTheLoadIsRetried() async throws {
+        let clock = ManualClock()
+        let queued = OutboundMessage(
+            msgId: 77, text: "from before", sentAtMs: clock.nowMs(), nextAttemptAtMs: clock.nowMs(),
+            nonce: DeliveryNonces.nonce(forMsgId: 77))
+        let flaky = DeliveryFlakyStore(snapshot: DeliverySnapshot(outbound: [queued]), loadsFail: true)
+        let h = DeliveryHarness(state: .unavailable, clock: clock, store: DeliveryStoreBox(custom: flaky))
+        await h.startEngine()
+        let collector = await h.collect()
+        do {
+            _ = try await h.engine.send(text: "while unreadable")
+            XCTFail("send must throw while the store cannot be read")
+        } catch let error as DeliveryError {
+            XCTAssertEqual(error, .storageFailed)
+        }
+        await h.engine.handleInbound(try h.textPacket(from: peerB, text: "hi", id: textId(1)))
+        let dropped = await eventually { await collector.dropReasons == ["storageFailed"] }
+        XCTAssertTrue(dropped)
+        let saves = await flaky.saveCount
+        XCTAssertEqual(saves, 0, "an unread snapshot was overwritten")
+
+        let failedLoads = await flaky.failedLoads
+        XCTAssertGreaterThanOrEqual(failedLoads, 3)
+
+        // The attempt loop retries the load and the old queue comes back intact.
+        await flaky.setLoadsFail(false)
+        await h.parked()
+        await h.advance(5_000)
+        let loaded = await eventually { await h.engine.message(msgId: 77) != nil }
+        XCTAssertTrue(loaded)
+        _ = try await h.engine.send(text: "after recovery")
+        let snap = await flaky.snapshot
+        XCTAssertEqual(snap?.outbound.map(\.text), ["from before", "after recovery"])
         await h.engine.stop()
     }
 
@@ -249,6 +332,25 @@ final class DeliveryPersistenceTests: XCTestCase {
         XCTAssertNil(loaded2)
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
         XCTAssertEqual(files, ["delivery.json.corrupt-1", "delivery.json.corrupt-2"])
+    }
+
+    /// Unreadable is not corrupt (e.g. iOS data protection before first unlock).
+    func testUnreadableFileThrowsAndStaysInPlace() async throws {
+        let dir = try tempDir()
+        let url = dir.appendingPathComponent("delivery.json")
+        let store = FileDeliveryStore(url: url, clock: ManualClock(startMs: 1))
+        try await store.save(sampleSnapshot())
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+        do {
+            _ = try await store.load()
+            XCTFail("an unreadable file must throw, not read as empty")
+        } catch {}
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertEqual(files, ["delivery.json"])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        let loaded = try await store.load()
+        XCTAssertEqual(loaded, sampleSnapshot())
     }
 
     func testEngineStartsEmptyOnCorruptFileAndKeepsTheBadFile() async throws {

@@ -82,6 +82,48 @@ final class CLIBasicTests: XCTestCase {
         }
     }
 
+    private func secretInvite() throws -> (link: String, keyParam: String) {
+        let key = try CrewKey(bytes: Data((0..<32).map { UInt8(0xA0 ^ $0) }))
+        let link = try CrewInvite(crewKey: key, crewName: "Leak Test").encoded()
+        let k = try XCTUnwrap(link.split(separator: "&").first { $0.hasPrefix("k=") })
+        return (link, String(k.dropFirst(2)))
+    }
+
+    /// A crew link typed in the wrong place must never be echoed or broadcast.
+    func testMisplacedCrewLinkIsRefusedWithoutEchoingTheKey() async throws {
+        let (link, k) = try secretInvite()
+        for args in [["watch", link], ["send-text", link], ["send-text", "join us: \(link)"],
+                     ["send-text", link, "--crew", link]] {
+            let r = try await cliRun(args, env: ["MESHCTL_AUTO_PORTS": "/dev/cu.never-opened"])
+            XCTAssertEqual(r.status, 2, "args \(args.count): \(r.stderr)")
+            XCTAssertFalse(r.stderr.contains(k) || r.stdout.contains(k), "the key was echoed")
+            XCTAssertTrue(r.stderr.contains("crew link"), r.stderr)
+        }
+    }
+
+    func testCrewFileIsReadAndValidated() async throws {
+        let (link, k) = try secretInvite()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("meshctl-crewfile-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let good = dir.appendingPathComponent("crew.txt")
+        try (link + "\n").write(to: good, atomically: true, encoding: .utf8)
+        let bad = dir.appendingPathComponent("bad.txt")
+        try "festymesh://join?v=2".write(to: bad, atomically: true, encoding: .utf8)
+
+        // Crew mode is on: an empty text is rejected as a crew text, before any port is used.
+        let crewMode = try await cliRun(["send-text", "", "--crew-file", good.path])
+        XCTAssertEqual(crewMode.status, 2)
+        XCTAssertTrue(crewMode.stderr.contains("not a valid crew text"), crewMode.stderr)
+        for args in [["send-text", "hi", "--crew-file", bad.path],
+                     ["send-text", "hi", "--crew-file", dir.appendingPathComponent("missing").path],
+                     ["watch", "--crew-file", good.path, "--crew", link]] {
+            let r = try await cliRun(args)
+            XCTAssertEqual(r.status, 2, "\(args): \(r.stderr)")
+            XCTAssertFalse(r.stderr.contains(k), "the key was echoed")
+        }
+    }
+
     func testPortsListsAndExitsZero() async throws {
         // Without the override this only scans /dev; it opens nothing.
         let process = try CLIProcess(["ports"], env: ["MESHCTL_AUTO_PORTS": "/dev/cu.usbmodemA:/dev/cu.usbmodemB"])

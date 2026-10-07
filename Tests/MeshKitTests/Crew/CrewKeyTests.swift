@@ -143,6 +143,29 @@ final class CrewKeyTests: XCTestCase {
         }
     }
 
+    /// `dump` and `Mirror` bypass `description`: they must not reach the bytes either.
+    func testReflectionIsRedacted() {
+        let key = testCrewKey()
+        let decimals = testKeyBytes.prefix(6).map { "\($0)" }.joined(separator: "\n")
+        var texts: [String] = []
+        for subject in [key, CrewInvite(crewKey: key, crewName: "crew"), CrewCipher(crewKey: key)] as [Any] {
+            var s = ""
+            dump(subject, to: &s)
+            texts.append(s)
+            texts.append(String(describing: Mirror(reflecting: subject).children.map { "\($0.label ?? ""): \($0.value)" }))
+        }
+        XCTAssertTrue(Mirror(reflecting: key).children.isEmpty)
+        let envelopeKey = key.envelopeKey
+        for text in texts {
+            XCTAssertFalse(text.contains(TestHex.string(envelopeKey)), text)
+            XCTAssertFalse(text.contains("\(envelopeKey[0])\n") && text.contains("\(envelopeKey[1])\n"), text)
+            XCTAssertFalse(text.contains(TestHex.string(testKeyBytes)), text)
+            XCTAssertFalse(text.contains(testKeyBytes.base64EncodedString()), text)
+            XCTAssertFalse(text.contains("- 1\n") && text.contains("- 2\n") && text.contains("- 3\n"), text)
+            XCTAssertFalse(text.replacingOccurrences(of: "  ", with: "").contains(decimals), text)
+        }
+    }
+
     func testCodableRoundTripAndValidation() throws {
         let key = testCrewKey()
         let data = try JSONEncoder().encode([key])

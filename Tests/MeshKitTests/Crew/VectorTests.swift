@@ -2,6 +2,36 @@ import CryptoKit
 import XCTest
 @testable import MeshKit
 
+/// Any JSON value, decoded with `JSONDecoder` and handed to the accessors as the
+/// Foundation types `JSONSerialization` would give (`NSNumber`, `[String: Any]`...).
+enum VectorJSON: Decodable {
+    case bool(Bool), int(Int64), double(Double), string(String), array([VectorJSON])
+    case object([String: VectorJSON]), null
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let v = try? c.decode(Bool.self) { self = .bool(v) }
+        else if let v = try? c.decode(Int64.self) { self = .int(v) }
+        else if let v = try? c.decode(Double.self) { self = .double(v) }
+        else if let v = try? c.decode(String.self) { self = .string(v) }
+        else if let v = try? c.decode([VectorJSON].self) { self = .array(v) }
+        else { self = .object(try c.decode([String: VectorJSON].self)) }
+    }
+
+    var foundation: Any {
+        switch self {
+        case .bool(let v): return NSNumber(value: v)
+        case .int(let v): return NSNumber(value: v)
+        case .double(let v): return NSNumber(value: v)
+        case .string(let v): return v
+        case .array(let v): return v.map(\.foundation)
+        case .object(let v): return v.mapValues(\.foundation)
+        case .null: return NSNull()
+        }
+    }
+}
+
 /// Checks the shared JSON vectors exactly as spec section 10 describes. A
 /// missing file skips; anything else that is off (unparsable, wrong shape,
 /// mismatch) fails hard.
@@ -30,7 +60,8 @@ final class VectorTests: XCTestCase {
             throw XCTSkip("vectors not generated yet")
         }
         let data = try Data(contentsOf: url)
-        let json = try JSONSerialization.jsonObject(with: data)
+        // Not JSONSerialization: it drops a U+FEFF at the start of a string value.
+        let json = try JSONDecoder().decode(VectorJSON.self, from: data).foundation
         guard let obj = json as? [String: Any] else { throw VectorError("\(name): top level is not an object") }
         guard (obj["format"] as? NSNumber)?.intValue == 1 else { throw VectorError("\(name): format != 1") }
         return obj

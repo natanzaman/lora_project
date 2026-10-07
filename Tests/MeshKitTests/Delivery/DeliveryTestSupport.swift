@@ -171,14 +171,7 @@ final class DeliveryHarness: @unchecked Sendable {
         self.engine = makeEngine(sender: sender)
     }
 
-    /// Defaults, except the replay window's trailing save is parked far away: it would
-    /// add an intermediate clock wake-up to every test, and ManualClock's relative
-    /// `sleep` can lose a wake that registers mid-`advance`. Persistence tests opt back in.
-    static var quietConfig: DeliveryConfig {
-        var c = DeliveryConfig()
-        c.replaySaveIntervalMs = 100 * 3_600_000
-        return c
-    }
+    static var quietConfig: DeliveryConfig { DeliveryConfig() }
 
     static let testKey = try! CrewKey(bytes: Data(repeating: 0x42, count: 32))
 
@@ -283,6 +276,39 @@ final class DeliveryHarness: @unchecked Sendable {
         let collector = DeliveryCollector()
         await collector.attach(await engine.updates())
         return collector
+    }
+}
+
+/// An in-memory store whose loads and saves can be made to fail.
+actor DeliveryFlakyStore: DeliveryStore {
+    struct Unavailable: Error {}
+
+    private(set) var snapshot: DeliverySnapshot?
+    private(set) var saveCount = 0
+    private(set) var failedLoads = 0
+    private var loadsFail: Bool
+    private var savesFail = false
+
+    init(snapshot: DeliverySnapshot? = nil, loadsFail: Bool = false) {
+        self.snapshot = snapshot
+        self.loadsFail = loadsFail
+    }
+
+    func setLoadsFail(_ fail: Bool) { loadsFail = fail }
+    func setSavesFail(_ fail: Bool) { savesFail = fail }
+
+    func load() async throws -> DeliverySnapshot? {
+        if loadsFail {
+            failedLoads += 1
+            throw Unavailable()
+        }
+        return snapshot
+    }
+
+    func save(_ snapshot: DeliverySnapshot) async throws {
+        if savesFail { throw Unavailable() }
+        self.snapshot = snapshot
+        saveCount += 1
     }
 }
 

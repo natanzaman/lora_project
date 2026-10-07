@@ -88,8 +88,9 @@ enum CLISession {
         return 0
     }
 
-    /// `<stateDir>/delivery.json`, default `~/.meshctl/<keyId hex>/`.
-    static func deliveryStoreURL(invite: CrewInvite, stateDir: String?) -> URL {
+    /// `<stateDir>/delivery.json`, default `~/.meshctl/<keyId hex>/<node hex>/`: one per
+    /// node, so two meshctl processes on two nodes of one crew never share a queue.
+    static func deliveryStoreURL(invite: CrewInvite, nodeNum: UInt32, stateDir: String?) -> URL {
         let directory: URL
         if let stateDir {
             directory = URL(fileURLWithPath: (stateDir as NSString).expandingTildeInPath, isDirectory: true)
@@ -98,7 +99,49 @@ enum CLISession {
             directory = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".meshctl", isDirectory: true)
                 .appendingPathComponent(keyIdHex, isDirectory: true)
+                .appendingPathComponent(String(format: "%08x", nodeNum), isDirectory: true)
         }
         return directory.appendingPathComponent("delivery.json")
     }
+
+    /// Takes the state directory for this process. Two engines on one store overwrite
+    /// each other's snapshots, and could seal one queued nonce under two node numbers.
+    static func lockState(for storeURL: URL) -> Result<CLIStateLock, CLIFailure> {
+        let directory = storeURL.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            return .failure(CLIFailure("cannot create the state directory \(directory.path): \(error)"))
+        }
+        let path = directory.appendingPathComponent("lock").path
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            return .failure(CLIFailure("cannot open \(path): \(String(cString: strerror(errno)))"))
+        }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return .failure(CLIFailure(
+                "another meshctl is using \(directory.path); stop it or pass a different --state-dir"))
+        }
+        return .success(CLIStateLock(fd: fd))
+    }
+}
+
+/// Held for as long as an engine uses the state directory; the OS drops it on exit.
+final class CLIStateLock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fd: Int32
+
+    init(fd: Int32) { self.fd = fd }
+
+    func release() {
+        lock.withLock {
+            guard fd >= 0 else { return }
+            close(fd)
+            fd = -1
+        }
+    }
+
+    deinit { release() }
 }

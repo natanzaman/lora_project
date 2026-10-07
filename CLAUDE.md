@@ -12,6 +12,7 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
 - `App/` + `project.yml`: demo app (XcodeGen), added in Phase 3.
 
 ## Commands
+- Full gate (run before every commit): `tools/check.sh` (zero-warning build incl. tests, `swift test` x3, iOS Simulator build, Python vectors + unit tests, secret scan, festy_app untouched; `CHECK_TEST_RUNS=N` for more runs)
 - Build and test: `swift build`, `swift test`
 - Regenerate MeshProto: `tools/gen-proto.sh` (needs `brew install protobuf swift-protobuf`)
 - Python checker: `tools/ref_python/.venv/bin/python tools/ref_python/check_vectors.py` (run from the repo root); Python unit tests: `cd tools/ref_python && .venv/bin/python -m unittest discover -s tests -t .`

@@ -61,6 +61,10 @@ public struct CaptureEntry: Sendable, Equatable {
 /// the `to` entry stays and a `state` entry follows with the note
 /// `send failed (seq N): <error>`.
 ///
+/// Secrets (channel PSKs, BLE fixed PIN, node private key) are zeroed in the
+/// recorded copy by `CaptureRedaction` unless `redactSecrets` is false; such
+/// entries get the note `redacted`. The live traffic is never changed.
+///
 /// Recording problems (disk full, bad directory) never break the transport; the
 /// last one is in `lastRecordingError`. Resuming into a directory that already
 /// holds a capture continues its sequence numbers.
@@ -72,6 +76,7 @@ public final class RecordingTransport: MeshTransport, @unchecked Sendable {
 
     private let inner: MeshTransport
     private let clock: MeshClock
+    private let redactSecrets: Bool
     private let continuation: AsyncStream<TransportEvent>.Continuation
     private var pump: Task<Void, Never>?
 
@@ -81,10 +86,13 @@ public final class RecordingTransport: MeshTransport, @unchecked Sendable {
     private var _lastError: String?
 
     /// Never pass a path under `Tests/Fixtures/real/` by default: callers choose the directory.
-    public init(wrapping inner: MeshTransport, directory: URL, clock: MeshClock = SystemClock()) {
+    public init(
+        wrapping inner: MeshTransport, directory: URL, clock: MeshClock = SystemClock(), redactSecrets: Bool = true
+    ) {
         self.inner = inner
         self.directory = directory
         self.clock = clock
+        self.redactSecrets = redactSecrets
         var c: AsyncStream<TransportEvent>.Continuation!
         events = AsyncStream(bufferingPolicy: .unbounded) { c = $0 }
         continuation = c
@@ -222,7 +230,11 @@ public final class RecordingTransport: MeshTransport, @unchecked Sendable {
     private func record(_ event: TransportEvent) {
         switch event {
         case .fromRadio(let data):
-            append(dir: .from, payload: data, note: nil)
+            if redactSecrets, let redacted = CaptureRedaction.fromRadio(data) {
+                append(dir: .from, payload: redacted, note: "redacted")
+            } else {
+                append(dir: .from, payload: data, note: nil)
+            }
         case .debugText(let text):
             append(dir: .debug, payload: nil, bytes: text.utf8.count, note: text)
         case .state(let state):
@@ -231,7 +243,10 @@ public final class RecordingTransport: MeshTransport, @unchecked Sendable {
     }
 
     private func recordSend(_ data: Data) -> Int {
-        append(dir: .to, payload: data, note: nil)
+        if redactSecrets, let redacted = CaptureRedaction.toRadio(data) {
+            return append(dir: .to, payload: redacted, note: "redacted")
+        }
+        return append(dir: .to, payload: data, note: nil)
     }
 
     private func recordSendFailure(seq: Int, error: Error) {

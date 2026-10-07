@@ -29,6 +29,8 @@ public enum DeliveryFailure: String, Sendable, Codable, Equatable {
     case rejectedByNode
     /// The node's number changed since we sealed (the AAD binds `fromNode`).
     case nodeChanged
+    /// The text could not be saved when it was queued, so it was never sent.
+    case storageFailed
 }
 
 /// One text we sent, with its tracked delivery state. Persisted verbatim.
@@ -104,7 +106,7 @@ public enum DeliveryUpdate: Sendable, Equatable {
     /// New valid roster announce; the app owns the roster, we only surface it.
     case roster(fromNode: UInt32, RosterAnnounce)
     /// An inbound envelope was rejected. `reason` is an `EnvelopeError` or
-    /// `ReplayVerdict` raw value (diagnostics only).
+    /// `ReplayVerdict` raw value, or `storageFailed` (diagnostics only).
     case dropped(fromNode: UInt32, reason: String)
 }
 
@@ -114,6 +116,8 @@ public enum DeliveryError: Error, Sendable, Equatable {
     case queueFull
     /// The nonce source kept returning msgIds already stored (or the wrong length).
     case nonceCollision
+    /// The store could not be read or written; nothing was queued.
+    case storageFailed
 }
 
 /// Every delivery policy knob (spec section 11 leaves these to the implementation).
@@ -150,10 +154,6 @@ public struct DeliveryConfig: Sendable, Equatable {
     public var receiptMaxAgeMs: Int64 = 30 * 60_000
     /// Bound on pending receipts held (oldest dropped first).
     public var maxPendingReceipts = 500
-
-    // Persistence
-    /// The replay window is written at most this often (and on `stop()`).
-    public var replaySaveIntervalMs: Int64 = 5_000
 
     public init() {}
 

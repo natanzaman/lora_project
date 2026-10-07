@@ -77,13 +77,13 @@ final class LocationFakeSource: LocationSource, @unchecked Sendable {
         record("start", expectRunning: false)
         tracker.began()
         for _ in 0..<yieldsInCalls { await Task.yield() }
-        lock.lock(); isRunning = true; lock.unlock()
+        lock.withLock { isRunning = true }
     }
 
     func stop() async {
         record("stop", expectRunning: true)
         for _ in 0..<yieldsInCalls { await Task.yield() }
-        lock.lock(); isRunning = false; lock.unlock()
+        lock.withLock { isRunning = false }
         tracker.ended()
     }
 
@@ -121,12 +121,12 @@ final class LocationFakeProvider: PhoneLocationProvider, @unchecked Sendable {
     init(yieldsInCalls: Int = 0) { self.yieldsInCalls = yieldsInCalls }
 
     func start() async {
-        lock.lock(); log.append("start"); lock.unlock()
+        lock.withLock { log.append("start") }
         for _ in 0..<yieldsInCalls { await Task.yield() }
     }
 
     func stop() async {
-        lock.lock(); log.append("stop"); lock.unlock()
+        lock.withLock { log.append("stop") }
         for _ in 0..<yieldsInCalls { await Task.yield() }
     }
 

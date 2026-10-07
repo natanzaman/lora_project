@@ -18,6 +18,9 @@ enum CLISendTextCommand {
     /// Checked before any port is looked at.
     static func validationError(_ o: SendTextOptions, nowMs: Int64) -> String? {
         let size = o.text.utf8.count
+        if o.text.range(of: "festymesh://", options: .caseInsensitive) != nil {
+            return "the text contains a crew link, which would broadcast the crew key (pass it with --crew or --crew-file)"
+        }
         if o.crew != nil {
             do {
                 try EnvelopeBody.text(TextMessage(sentAtMs: nowMs, text: o.text)).validate()
@@ -164,7 +167,18 @@ enum CLISendTextCommand {
         }
 
         let channel = await CLISession.crewChannelIndex(session: session, invite: invite, env: env)
-        let storeURL = CLISession.deliveryStoreURL(invite: invite, stateDir: o.stateDir)
+        let nodeNum = await session.myNode()?.nodeNum ?? 0
+        let storeURL = CLISession.deliveryStoreURL(invite: invite, nodeNum: nodeNum, stateDir: o.stateDir)
+        let stateLock: CLIStateLock
+        switch CLISession.lockState(for: storeURL) {
+        case .failure(let failure):
+            env.out.err("error: \(failure.message)")
+            await session.stop()
+            return 1
+        case .success(let lock):
+            stateLock = lock
+        }
+        defer { stateLock.release() }
         let engine = DeliveryEngine(
             cipher: CrewCipher(crewKey: invite.crewKey), sender: session,
             store: FileDeliveryStore(url: storeURL, clock: env.clock), clock: env.clock, channelIndex: channel)

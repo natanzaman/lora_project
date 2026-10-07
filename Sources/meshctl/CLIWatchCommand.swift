@@ -46,6 +46,7 @@ enum CLIWatchCommand {
         await session.start()
 
         let engineBox = CLIBox<DeliveryEngine?>(nil)
+        let lockBox = CLIBox<CLIStateLock?>(nil)
         let crew = o.crew
         let stateDir = o.stateDir
         _ = await CLIRace.run(
@@ -59,7 +60,8 @@ enum CLIWatchCommand {
                     group.addTask {
                         await runCrewPeer(
                             session: session, invite: crew, stateDir: stateDir, setup: crewInputs.setup,
-                            packets: crewInputs.packets, printer: printer, engineBox: engineBox, env: env)
+                            packets: crewInputs.packets, printer: printer, engineBox: engineBox, lockBox: lockBox,
+                            env: env)
                     }
                 }
                 await group.waitForAll()
@@ -67,6 +69,7 @@ enum CLIWatchCommand {
         }
 
         if let engine = engineBox.value { await engine.stop() }
+        lockBox.value?.release()
         await session.stop()
         return 0
     }
@@ -74,7 +77,7 @@ enum CLIWatchCommand {
     private static func runCrewPeer(
         session: Session, invite: CrewInvite, stateDir: String?, setup: AsyncStream<SessionEvent>,
         packets: AsyncStream<ReceivedPacket>, printer: CLIEventPrinter, engineBox: CLIBox<DeliveryEngine?>,
-        env: CLIEnvironment
+        lockBox: CLIBox<CLIStateLock?>, env: CLIEnvironment
     ) async {
         // The crew channel index is only known after the handshake.
         for await event in setup {
@@ -82,7 +85,18 @@ enum CLIWatchCommand {
         }
         if Task.isCancelled { return }
         let channel = await CLISession.crewChannelIndex(session: session, invite: invite, env: env)
-        let storeURL = CLISession.deliveryStoreURL(invite: invite, stateDir: stateDir)
+        let nodeNum = await session.myNode()?.nodeNum ?? 0
+        let storeURL = CLISession.deliveryStoreURL(invite: invite, nodeNum: nodeNum, stateDir: stateDir)
+        let stateLock: CLIStateLock
+        switch CLISession.lockState(for: storeURL) {
+        case .failure(let failure):
+            env.out.err("error: \(failure.message); crew peer not started")
+            return
+        case .success(let lock):
+            stateLock = lock
+        }
+        // Released by the caller after `engine.stop()` wrote the last snapshot.
+        lockBox.value = stateLock
         let engine = DeliveryEngine(
             cipher: CrewCipher(crewKey: invite.crewKey), sender: session,
             store: FileDeliveryStore(url: storeURL, clock: env.clock), clock: env.clock, channelIndex: channel)

@@ -270,6 +270,25 @@ final class CLIEndToEndTests: XCTestCase {
         XCTAssertFalse(r.stdout.contains("delivered"), r.stdout)
     }
 
+    /// Two engines on one state file overwrite each other (and could seal one nonce twice).
+    func testCrewSendRefusesAStateDirectoryInUse() async throws {
+        let d = try makeDriver { $0.crewChannelName = self.crewKey.channelName }
+        let state = tempDirectory("crew-locked")
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        let fd = open(state.appendingPathComponent("lock").path, O_CREAT | O_RDWR, 0o600)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        defer { close(fd) }
+        let r = try await cliRun([
+            "send-text", "hi", "--crew", try crewQR(), "--port", d.slavePath, "--state-dir", state.path,
+            "--wait", "2",
+        ])
+        XCTAssertEqual(r.status, 1, r.stderr)
+        XCTAssertTrue(r.stderr.contains("another meshctl is using"), r.stderr)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: state.appendingPathComponent("delivery.json").path))
+        XCTAssertTrue(d.node.packetsReceived.filter { $0.decoded.portnum == .privateApp }.isEmpty)
+    }
+
     // MARK: watch
 
     private static let stampedLine = try! NSRegularExpression(pattern: #"^\[\d\d:\d\d:\d\d\.\d{3}\] "#)
