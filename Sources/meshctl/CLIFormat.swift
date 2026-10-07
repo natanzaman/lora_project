@@ -85,7 +85,7 @@ enum CLIFormat {
 
     /// One printable line: control characters (names come from strangers) become spaces.
     static func clean(_ text: String) -> String {
-        String(text.unicodeScalars.map { $0.value < 0x20 || $0.value == 0x7F ? " " : Character($0) })
+        String(text.unicodeScalars.map { (0x20..<0x7F).contains($0.value) || $0.value > 0x9F ? Character($0) : " " })
     }
 
     static func quoted(_ text: String) -> String {

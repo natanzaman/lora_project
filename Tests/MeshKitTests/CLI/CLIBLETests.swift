@@ -302,6 +302,66 @@ final class CLIBLETests: XCTestCase {
         XCTAssertEqual(serialWatch.connection.sessionHandshakeTimeoutMs, SessionConfig.defaultHandshakeTimeoutMs)
     }
 
+    // MARK: Untrusted names, shared links
+
+    /// Any nearby device can advertise the Meshtastic service with any name.
+    func testHostileAdvertisedNamesNeverReachTheTerminalRaw() async throws {
+        let hostile = "x\u{1B}]0;pwn\u{07}\nerror: fake\u{9B}2J"
+        func assertClean(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+            for bad in ["\u{1B}", "\u{07}", "\u{9B}", "\nerror: fake"] {
+                XCTAssertFalse(text.contains(bad), "raw \(bad.debugDescription) in \(text.debugDescription)", file: file, line: line)
+            }
+        }
+        let scan = Harness(advertisements: [ad(1, hostile, -50)])
+        let r1 = await scan.run(["ble-scan", "--duration", "0.2"])
+        XCTAssertEqual(r1.status, 0, r1.stderr)
+        XCTAssertEqual(r1.out.count, 1, r1.stdout.debugDescription)
+        assertClean(r1.stdout)
+
+        let byName = Harness(advertisements: [ad(1, hostile, -50)])
+        let r2 = await byName.run(["nodes", "--ble", hostile, "--ble-timeout", "5"])
+        XCTAssertEqual(r2.status, 0, r2.stderr)
+        XCTAssertEqual(byName.bleTargets, [pid(1)], "matching still uses the raw name")
+        XCTAssertTrue(r2.stderr.contains("connecting over Bluetooth to"), r2.stderr)
+        assertClean(r2.stderr)
+
+        let heardInstead = Harness(advertisements: [ad(1, hostile, -50)])
+        let r3 = await heardInstead.run(["nodes", "--ble", "Meshtastic_zzzz", "--ble-timeout", "0.2"])
+        XCTAssertEqual(r3.status, 1)
+        XCTAssertTrue(r3.stderr.contains("heard instead"), r3.stderr)
+        assertClean(r3.stderr)
+
+        let several = Harness(advertisements: [ad(1, hostile, -50), ad(2, "Meshtastic_bbbb", -60)])
+        let r4 = await several.run(["nodes", "--ble", "auto", "--ble-timeout", "0.2"])
+        XCTAssertEqual(r4.status, 1)
+        assertClean(r4.stderr)
+    }
+
+    func testAnAlreadyConnectedNodeWarnsAboutTheSharedQueue() async throws {
+        let shared = Harness(connected: [looked(3, "Meshtastic_cccc")])
+        let r = await shared.run(["nodes", "--ble", "auto", "--ble-timeout", "0.2"])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertTrue(r.stderr.contains("already connected to this Mac"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("Meshtastic_cccc"), r.stderr)
+
+        let advertising = Harness(advertisements: [ad(1, "Meshtastic_aaaa", -50)])
+        let r2 = await advertising.run(["nodes", "--ble", "auto", "--ble-timeout", "0.2"])
+        XCTAssertEqual(r2.status, 0, r2.stderr)
+        XCTAssertFalse(r2.stderr.contains("already connected"), r2.stderr)
+    }
+
+    func testDisabledBluetoothFailsBeforeACentralExists() async throws {
+        let h = Harness(advertisements: [ad(1, "Meshtastic_aaaa", -50)])
+        for args in [["ble-scan", "--duration", "0.2"], ["nodes", "--ble", "auto"], ["send-text", "hi", "--ble", "x"]] {
+            let r = await h.run(args, environment: [CLIBLE.disabledVariable: "1"])
+            XCTAssertEqual(r.status, 1, "\(args)")
+            XCTAssertTrue(r.stderr.contains(CLIBLE.disabledVariable), r.stderr)
+        }
+        XCTAssertEqual(h.centralsMade, 0)
+        let serial = await h.run(["nodes", "--port", "/dev/cu.fake-meshctl"], environment: [CLIBLE.disabledVariable: "1"])
+        XCTAssertEqual(serial.status, 0, serial.stderr)
+    }
+
     // MARK: Serial never touches Bluetooth
 
     func testSerialAndOfflineCommandsNeverCreateACentral() async throws {
@@ -456,9 +516,11 @@ private final class Harness: @unchecked Sendable {
     var serialPaths: [String] { lock.withLock { _serialPaths } }
     var stderr: String { output.stderr.joined(separator: "\n") }
 
-    func main(clock: MeshClock = SystemClock(), stop: CLIStopSignal = CLIStopSignal()) -> CLIMain {
+    func main(
+        clock: MeshClock = SystemClock(), stop: CLIStopSignal = CLIStopSignal(), environment: [String: String] = [:]
+    ) -> CLIMain {
         CLIMain(
-            out: output, clock: clock, stop: stop, environment: [:],
+            out: output, clock: clock, stop: stop, environment: environment,
             scanPorts: { [] },
             makeTransport: { path, _ in
                 self.lock.withLock { self._serialPaths.append(path) }
@@ -475,9 +537,9 @@ private final class Harness: @unchecked Sendable {
             })
     }
 
-    func run(_ args: [String]) async -> InProcessRun {
+    func run(_ args: [String], environment: [String: String] = [:]) async -> InProcessRun {
         output.reset()
-        let status = await main().run(args)
+        let status = await main(environment: environment).run(args)
         return InProcessRun(status: status, out: output.stdout, err: output.stderr)
     }
 

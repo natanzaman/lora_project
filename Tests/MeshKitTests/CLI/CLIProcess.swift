@@ -28,12 +28,14 @@ final class CLIProcess: @unchecked Sendable {
     }
 
     /// `MESHCTL_AUTO_PORTS` is always set (empty by default) so a test can never scan, let
-    /// alone open, a real `/dev/cu.*` device. `stdin` is written and closed (default: /dev/null).
+    /// alone open, a real `/dev/cu.*` device, and `MESHCTL_NO_BLUETOOTH` so it can never
+    /// create a real Bluetooth central. `stdin` is written and closed (default: /dev/null).
     init(_ arguments: [String], env: [String: String] = [:], stdin: Data? = nil) throws {
         process.executableURL = try Self.requireBinary()
         process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("MESHCTL_") }
         environment["MESHCTL_AUTO_PORTS"] = ""
+        environment["MESHCTL_NO_BLUETOOTH"] = "1"
         for (key, value) in env { environment[key] = value }
         process.environment = environment
         process.standardOutput = outPipe

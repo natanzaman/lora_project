@@ -34,6 +34,23 @@ final class CLIBLEUsageTests: XCTestCase {
         }
     }
 
+    /// The backstop if a case above ever parses: the subprocess still cannot reach the radio.
+    func testSubprocessesCannotCreateARealCentral() async throws {
+        for args in [["ble-scan", "--duration", "0.1"], ["nodes", "--ble", "auto", "--ble-timeout", "0.1"]] {
+            let r = try await cliRun(args)
+            XCTAssertEqual(r.status, 1, "\(args): \(r.stderr)")
+            XCTAssertTrue(r.stderr.contains("MESHCTL_NO_BLUETOOTH"), "\(args): \(r.stderr)")
+            XCTAssertFalse(r.stderr.contains("scanning"), r.stderr)
+        }
+    }
+
+    /// Without the embedded usage string macOS kills the process at its first Bluetooth call.
+    func testBinaryEmbedsTheBluetoothUsageString() throws {
+        let binary = try Data(contentsOf: CLIProcess.requireBinary())
+        XCTAssertNotNil(binary.range(of: Data("<key>NSBluetoothAlwaysUsageDescription</key>".utf8)))
+        XCTAssertNotNil(binary.range(of: Data("<string>local.meshkit.meshctl</string>".utf8)))
+    }
+
     func testHelpDescribesBluetooth() async throws {
         let r = try await cliRun(["--help"])
         XCTAssertEqual(r.status, 0)

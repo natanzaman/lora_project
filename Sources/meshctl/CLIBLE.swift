@@ -18,7 +18,11 @@ struct CLIBLENode: Sendable, Equatable {
     }
 
     /// `Meshtastic_1a2b (<id>)`, or the id alone for a nameless peripheral.
-    var label: String { name.map { "\($0) (\(id))" } ?? id.description }
+    var label: String { displayName.map { "\($0) (\(id))" } ?? id.description }
+
+    /// Any nearby device can advertise any name: never print control characters.
+    /// Matching uses the raw `name`.
+    var displayName: String? { name.map(CLIFormat.clean) }
 }
 
 /// Peripherals heard so far, one entry per id. A scan reports every advertisement,
@@ -52,11 +56,23 @@ struct CLIBLEHeard: Sendable {
 }
 
 enum CLIBLE {
+    /// Test hook: when set, a command that needs Bluetooth fails before a central
+    /// exists, so a subprocess test can never reach the real radio or the permission prompt.
+    static let disabledVariable = "MESHCTL_NO_BLUETOOTH"
+    static let disabledMessage = "Bluetooth is disabled for this process (\(disabledVariable) is set)"
+
     /// Long enough for a first-time user to answer the macOS "allow Bluetooth" prompt.
     static let readyTimeoutSeconds = 30.0
 
     static let pairingHint =
         "if macOS asks for a pairing code, enter the node's Bluetooth PIN (see docs/hardware.md); the first connect can take up to a minute while the pairing dialog is open"
+
+    /// CoreBluetooth shares one link per Mac: another app on it (the Meshtastic app)
+    /// reads from the same FromRadio queue, so each side loses what the other read.
+    static func sharedLinkWarning(_ node: CLIBLENode) -> String? {
+        guard node.connected else { return nil }
+        return "warning: \(node.label) is already connected to this Mac, probably by another app; both read the same message queue, so quit that app if messages go missing or the handshake stalls"
+    }
 
     static func unavailableMessage(_ state: BLECentralState) -> String {
         switch state {
@@ -213,7 +229,7 @@ enum CLIBLE {
     /// `<id>  <name>  <rssi> dBm  connected`, columns aligned.
     static func rows(_ nodes: [CLIBLENode]) -> [String] {
         let cells = nodes.map { n in
-            [n.id.description, n.name ?? "-", n.rssi.map { "\($0) dBm" } ?? "-", n.connected ? "connected" : ""]
+            [n.id.description, n.displayName ?? "-", n.rssi.map { "\($0) dBm" } ?? "-", n.connected ? "connected" : ""]
         }
         var widths = [0, 0, 0, 0]
         for row in cells {

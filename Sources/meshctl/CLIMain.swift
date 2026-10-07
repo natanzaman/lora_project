@@ -69,7 +69,8 @@ struct CLIMain {
             for port in ports { out.out(port) }
             return 0
         case .bleScan(let options):
-            return await CLIBLEScanCommand.run(options, central: makeCentral(), env: env)
+            guard let central = bluetoothCentral() else { return 1 }
+            return await CLIBLEScanCommand.run(options, central: central, env: env)
         case .decode(let options):
             return CLIDecodeCommand.run(options, env: env)
         case .channelPSK(let options):
@@ -97,17 +98,26 @@ struct CLIMain {
         }
     }
 
+    private func bluetoothCentral() -> (any BLECentral)? {
+        if environment[CLIBLE.disabledVariable] != nil {
+            out.err("error: \(CLIBLE.disabledMessage)")
+            return nil
+        }
+        return makeCentral()
+    }
+
     private func withTransport(
         _ connection: CLIConnection, _ env: CLIEnvironment, _ body: (MeshTransport) async -> Int32
     ) async -> Int32 {
         if let target = connection.ble {
-            let central = makeCentral()
+            guard let central = bluetoothCentral() else { return 1 }
             switch await CLIBLE.resolve(target, scanSeconds: connection.bleScanSeconds, central: central, env: env) {
             case .failure(let failure):
                 out.err("error: \(failure.message)")
                 return 1
             case .success(let node):
                 out.err("connecting over Bluetooth to \(node.label)")
+                if let warning = CLIBLE.sharedLinkWarning(node) { out.err(warning) }
                 out.err(CLIBLE.pairingHint)
                 return await body(makeBLETransport(central, node.id))
             }

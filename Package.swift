@@ -43,11 +43,13 @@ let package = Package(
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             ],
             exclude: ["Info.plist"],
+            // SwiftPM does not track the plist as an input: after editing it, delete the
+            // meshctl binary (or `.build`) so it is relinked.
             linkerSettings: [
                 .unsafeFlags([
                     "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                     "-Xlinker", "__info_plist", "-Xlinker", meshctlInfoPlist,
-                ])
+                ], .when(platforms: [.macOS]))
             ]
         ),
         .testTarget(
