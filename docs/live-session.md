@@ -106,16 +106,12 @@ Things that differ from earlier assumptions
 
 Tools used (all outside the repo, `lora_hw_private/live/`): `live_tool.py` (Python library: `info`, `sos-add-remove`, `add-private N`, `tx-open`, `reboot-now`, `n13`, `pos-request`), `pty_proxy.py` (simulated cable pull), `ble_pair_probe.py`, `term_run.sh` (runs a command in Terminal.app and returns its log; closes its own window).
 
-## State of the nodes (paused 2026-10-07, after the BLE block)
+## State of the nodes (final, 2026-10-07)
 
-- **A** (`!f1b1cefe`): configured by `meshctl configure-node` (the app's NodeConfig), exactly the plan of spec 13.3: crew channel `fm24e06ac2` at index 0 (derived PSK, precision 32), nothing else enabled; role CLIENT, rebroadcast ALL, region US, LONG_FAST, hop limit 3, `channel_num` 20; GPS enabled, broadcast 600 s, smart on, minimum distance 25 m, GPS update 120 s; BLE FIXED_PIN with the PIN from `ble-pin.txt`; environment telemetry off, device telemetry on every 1800 s; owner `FSTA`/`FSTA`. Not set by us: `tx_power` (30), `node_info_broadcast_secs` (10800). After the Grok hardware re-run (USB, serial client attached across a reboot) A refuses BLE pairing until it has booted once with the cable out: the user was told to unplug, power off, power on and leave it unplugged through boot (to be confirmed with one BLE check-only). Configuration after the re-run: owner `FSTA`/`FSTA`, check-only clean over USB.
-- **B** (`!0a655e95`): configured, paired with this Mac, powered on, unplugged, BLE-clean.
-- Nothing is connected to either node. Do not plug in USB serial on A or B before the BLE work is done: a serial client makes the node refuse BLE pairing until it is rebooted (field notes).
+- **A** (`!f1b1cefe`): configured by `meshctl configure-node` (the app's NodeConfig), exactly the plan of spec 13.3: crew channel `fm24e06ac2` at index 0 (derived PSK, precision 32), nothing else enabled; role CLIENT, rebroadcast ALL, region US, LONG_FAST, hop limit 3, `channel_num` 20; GPS enabled, broadcast 600 s, smart on, minimum distance 25 m, GPS update 120 s; BLE FIXED_PIN with the PIN from `ble-pin.txt`; environment telemetry off, device telemetry on every 1800 s; owner `FSTA`/`FSTA`. Not set by us: `tx_power` (30), `node_info_broadcast_secs` (10800). Powered on, unplugged. After the F1 re-run over USB it was power cycled with the cable out; a BLE check-only afterwards (read-only) gave `configured: true`, no differences, so BLE pairing works again. Ready for the Phase 0 battery redo in this configuration.
+- **B** (`!0a655e95`): configured, paired with this Mac, powered on, unplugged. Last checked over BLE before the F1 re-run (it was not part of it).
+- Nothing is connected to either node. Plugging in USB serial on A or B makes the node refuse BLE pairing until it has been rebooted with the cable out (field notes).
 
-## Pause point: what is left (resume here)
+## What is not done (UNVERIFIED)
 
-1. F1 fix (a)+(c): DONE in the working tree, uncommitted (`Sources/MeshKit/NodeConfig/*`, `Session.swift`, `CLIConfigureNodeCommand.swift`, new tests `NodeConfigDiscardTests`, `CLIConfigureNodeDiscardTests`, `SessionNodePinnedSendTests`). Implementer: 904 tests, 0 failures, 0 warnings. Orchestrator ran `tools/check.sh`: ALL CHECKS PASSED (build 0 warnings, tests x3, iOS build, 704 Python vector cases, 214 Python tests, secret scan 0 findings, festy_app clean). Gap: the node-pinned reboot send has Session-level tests only; no executor-level fail-before test (not reproducible deterministically).
-2. Reviewer re-check of the fix (reviewer finding 1 was contract-breaking): NOT done. Either `meshkit-code-reviewer` or Grok in Cursor (read-only prompt given to the user).
-3. Optional hardware re-run of the discard test through `pty_proxy.py` on A over USB; afterwards reboot A with no serial client and unplug it.
-4. `plan.md`: status row and Progress log entry; then `tools/check_secrets.py`, explicit `git add`, commit, HANDOFF REPORT.
-Uncommitted and not yet committed: spec 13.4 rewrite, `decisions.md` (N24–N29, F3, F4), this file, the staged fixture `Tests/Fixtures/real/ble-handshake-and-traffic/`.
+`meshctl sos` and the SOS text over the air (never run, by rule); direct (PKI) texts over BLE (F4); the FromNum reboot rule; BLE timing of the commit drop; the exact times of the SOS channel add/remove over BLE; the node-pinned reboot send, the cancel-before-queue branch with `settlesWake`, and the cancel paths added after the hardware re-run (fakes only; N31 to N34).
