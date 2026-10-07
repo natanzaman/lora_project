@@ -172,14 +172,26 @@ final class SessionRig: @unchecked Sendable {
 
     private init(
         config: SessionConfig, ids: SessionIdSource, random: SessionRandomSource,
-        installNode: Bool
+        installNode: Bool, sendGate: SendGate?
     ) async {
         let transport = MockTransport()
         let node = MockNode()
         let clock = ManualClock()
         if installNode { node.install(on: transport) }
+        node.deferReplies = { [weak transport] delayMs, replies in
+            // The due time is fixed now, not when the task first runs.
+            let due = clock.nowMs() + delayMs
+            Task {
+                let wait = due - clock.nowMs()
+                if wait > 0 {
+                    do { try await clock.sleep(forMs: wait) } catch { return }
+                }
+                transport?.emit(replies)
+            }
+        }
         let session = Session(
-            transport: transport, clock: clock, config: config,
+            transport: sendGate.map { GatedTransport(inner: transport, gate: $0) } ?? transport,
+            clock: clock, config: config,
             random: { random.value }, idSource: { ids.take() })
         self.transport = transport
         self.node = node
@@ -195,9 +207,10 @@ final class SessionRig: @unchecked Sendable {
 
     static func make(
         config: SessionConfig = SessionRig.quietConfig, ids: SessionIdSource = SessionIdSource(),
-        random: SessionRandomSource = SessionRandomSource(0.5), installNode: Bool = true
+        random: SessionRandomSource = SessionRandomSource(0.5), installNode: Bool = true,
+        sendGate: SendGate? = nil
     ) async -> SessionRig {
-        await SessionRig(config: config, ids: ids, random: random, installNode: installNode)
+        await SessionRig(config: config, ids: ids, random: random, installNode: installNode, sendGate: sendGate)
     }
 
     // MARK: Driving
@@ -290,4 +303,70 @@ func sessionWaitFor(
 ) async {
     let ok = await eventually(condition)
     XCTAssertTrue(ok, "timed out waiting for a condition", file: file, line: line)
+}
+
+
+/// Holds chosen writes on their way to the `MockTransport` (the caller keeps the session's
+/// write lock meanwhile) until `releaseAll`. Used through `SessionRig.make(sendGate:)`.
+final class SendGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var predicate: (@Sendable (ToRadio) -> Bool)?
+    private var parked: [CheckedContinuation<Void, Never>] = []
+
+    /// Holds every write for which `matching` is true, from now until `releaseAll`.
+    func hold(matching: @escaping @Sendable (ToRadio) -> Bool) {
+        lock.lock(); defer { lock.unlock() }
+        predicate = matching
+    }
+
+    /// Holds broadcast text writes (`TEXT_MESSAGE_APP`): packets no gate or admin logic touches.
+    func holdTextPackets() {
+        hold { toRadio in
+            guard case .packet(let p)? = toRadio.payloadVariant, case .decoded(let d)? = p.payloadVariant else { return false }
+            return d.portnum == .textMessageApp
+        }
+    }
+
+    var heldCount: Int { lock.lock(); defer { lock.unlock() }; return parked.count }
+
+    /// Lets the held writes go, in order, and stops holding.
+    func releaseAll() {
+        let all: [CheckedContinuation<Void, Never>] = {
+            lock.lock(); defer { lock.unlock() }
+            predicate = nil
+            defer { parked = [] }
+            return parked
+        }()
+        for continuation in all { continuation.resume() }
+    }
+
+    fileprivate func passThrough(_ data: Data) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            let hold = predicate.map { p in (try? ToRadio(serializedBytes: data)).map(p) ?? false } ?? false
+            if hold { parked.append(continuation) }
+            lock.unlock()
+            if !hold { continuation.resume() }
+        }
+    }
+}
+
+/// A `MockTransport` seen through a `SendGate`.
+final class GatedTransport: MeshTransport, @unchecked Sendable {
+    private let inner: MockTransport
+    private let gate: SendGate
+
+    init(inner: MockTransport, gate: SendGate) {
+        self.inner = inner
+        self.gate = gate
+    }
+
+    var events: AsyncStream<TransportEvent> { inner.events }
+    func connect() async throws { try await inner.connect() }
+    func disconnect() async { await inner.disconnect() }
+
+    func send(_ toRadio: Data) async throws {
+        await gate.passThrough(toRadio)
+        try await inner.send(toRadio)
+    }
 }

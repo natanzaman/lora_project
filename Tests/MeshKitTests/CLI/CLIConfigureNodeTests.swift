@@ -149,24 +149,8 @@ final class CLIConfigureNodeTests: XCTestCase {
         XCTAssertFalse(r.stdout.contains("123456") || r.stderr.contains("123456"), r.stderr)
     }
 
-    func testFailedWriteInsideTheTransactionIsDiscardedAndReported() async throws {
-        let d = try makeDriver()
-        // set_channel 0, begin, lora, position, bluetooth (carries the PIN): refused.
-        let faults = MockAdminFaults(node: d.node, failAt: 4, fault: .reject(3))
-        d.setResponder { faults.respond(to: $0) }
-        let r = try await cliRun([
-            "configure-node", "--port", d.slavePath, "--crew-file", try crewFile(),
-            "--ble-pin-file", try file("pin", "\(pin)"),
-        ])
-        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
-        XCTAssertTrue(r.stderr.contains("set_config bluetooth failed inside the configuration transaction"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("nothing was committed"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("The node rebooted"), r.stderr)
-        XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "reboot 2")
-        XCTAssertFalse(d.node.adminReceived.contains { $0.commitEditSettings })
-        XCTAssertEqual(d.node.firmware, faults.firmwareBeforeBegin)
-        assertNoSecrets(r)
-    }
+    // A failed write inside the transaction (the discard reboot, 90 s of deadlines) is in
+    // `CLIConfigureNodeDiscardTests`: a pty node cannot drop and restore the link.
 
     func testUsageErrorsNeverEchoThePin() async throws {
         let crew = try crewFile()

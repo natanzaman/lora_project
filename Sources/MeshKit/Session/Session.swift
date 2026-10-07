@@ -125,7 +125,15 @@ public actor Session: PacketSender {
     /// FIFO mutex around `transport.send`: the transport call hops off the actor, so
     /// without it two writes could reach the wire in the wrong order.
     private var writeBusy = false
-    private var writeWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// A sender queued for the write lock. Only packet sends can be cancelled while they
+    /// wait (`writeControl` keeps its place in line whatever happens).
+    private struct WriteWaiter {
+        var id: Int
+        var continuation: CheckedContinuation<Void, Error>
+    }
+
+    private var writeWaiters: [WriteWaiter] = []
 
     // MARK: Subscribers
 
@@ -310,8 +318,23 @@ public actor Session: PacketSender {
         guard case .ready(let myNum) = sessionState else { throw PacketSendError.notReady }
         guard fits(packet, myNodeNum: myNum) else { throw PacketSendError.payloadTooLarge }
         if let refusal = sendRefusal(packet) { throw refusal }
+        return try await sendQueued(packet, pinnedNode: nil)
+    }
+
+    private func sendQueued(_ packet: OutgoingPacket, pinnedNode: UInt32?) async throws -> UInt32 {
         let woken = try await acquireQueueSlot()
-        return try await write(packet, afterSlotWake: woken)
+        return try await write(packet, afterSlotWake: woken, pinnedNode: pinnedNode)
+    }
+
+    /// `send`, but only while the session is ready on `node` (its `my_node_num`): a packet
+    /// meant for our own node must never go out through another node as a remote admin
+    /// packet. Checked here and again at the write, after the waits for a queue slot and
+    /// the write lock, which is where a link that came back to another node would show.
+    func send(_ packet: OutgoingPacket, expectingNode node: UInt32) async throws -> UInt32 {
+        guard case .ready(let myNum) = sessionState, myNum == node else { throw PacketSendError.notReady }
+        guard fits(packet, myNodeNum: myNum) else { throw PacketSendError.payloadTooLarge }
+        if let refusal = sendRefusal(packet) { throw refusal }
+        return try await sendQueued(packet, pinnedNode: node)
     }
 
     /// Spec 6.3, for every port: the node answers `TOO_LARGE` above its broadcast
@@ -1078,40 +1101,72 @@ public actor Session: PacketSender {
     }
 
     /// `settlesWake`: the caller was just woken from the slot queue, and its place in
-    /// line is fixed as soon as this call has queued, so the next waiter may go.
-    private func acquireWriteLock(settlesWake: Bool = false) async {
+    /// line is fixed as soon as this call has queued, so the next waiter may go (also when
+    /// it is cancelled instead of queued, or the chain would stall).
+    /// `cancellable`: a packet send that is cancelled while it waits leaves the line and
+    /// throws; the caller then gives its slot back. Control writes are never cancelled.
+    private func acquireWriteLock(settlesWake: Bool = false, cancellable: Bool = false) async throws {
         if !writeBusy {
             writeBusy = true
             if settlesWake { slotWakeSettled() }
             return
         }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            writeWaiters.append(continuation)
-            if settlesWake { slotWakeSettled() }
+        let waiterId = nextWaiterId
+        nextWaiterId += 1
+        guard cancellable else {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                writeWaiters.append(WriteWaiter(id: waiterId, continuation: continuation))
+                if settlesWake { slotWakeSettled() }
+            }
+            return
         }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if settlesWake { slotWakeSettled() }
+                // Cancelled before the handler's hop could find us in the line.
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                writeWaiters.append(WriteWaiter(id: waiterId, continuation: continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelWriteWaiter(waiterId) }
+        }
+    }
+
+    private func cancelWriteWaiter(_ id: Int) {
+        guard let index = writeWaiters.firstIndex(where: { $0.id == id }) else { return }
+        writeWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
     private func releaseWriteLock() {
         if writeWaiters.isEmpty {
             writeBusy = false
         } else {
-            writeWaiters.removeFirst().resume()  // ownership passes straight on
+            writeWaiters.removeFirst().continuation.resume()  // ownership passes straight on
         }
     }
 
     /// Writes a handshake or heartbeat message, in order with packet writes.
     private func writeControl(_ toRadio: ToRadio) async throws {
         let bytes = try toRadio.serializedData()
-        await acquireWriteLock()
+        try await acquireWriteLock()
         defer { releaseWriteLock() }
         try await transport.send(bytes)
     }
 
-    private func write(_ packet: OutgoingPacket, afterSlotWake: Bool) async throws -> UInt32 {
-        await acquireWriteLock(settlesWake: afterSlotWake)
+    /// `pinnedNode`: the write is for our own node and must not go out through another one.
+    private func write(_ packet: OutgoingPacket, afterSlotWake: Bool, pinnedNode: UInt32?) async throws -> UInt32 {
+        do {
+            try await acquireWriteLock(settlesWake: afterSlotWake, cancellable: true)
+        } catch {
+            releaseSlot()
+            throw error
+        }
         defer { releaseWriteLock() }
         // Time passed while we queued: the link may be gone, or now lead to another node.
-        guard case .ready(let myNum) = sessionState else {
+        guard case .ready(let myNum) = sessionState, pinnedNode == nil || pinnedNode == myNum else {
             releaseSlot()
             throw PacketSendError.notReady
         }
@@ -1150,6 +1205,13 @@ public actor Session: PacketSender {
         } catch {
             releaseSlot()
             throw PacketSendError.transportFailed("could not encode packet: \(error)")
+        }
+
+        // The last look before the bytes go out, with no suspension up to `transport.send`:
+        // a caller that gave up while we queued (a deadline) must not see its packet written.
+        if Task.isCancelled {
+            releaseSlot()
+            throw CancellationError()
         }
 
         // Registered before the write: the node's QueueStatus can be handled while

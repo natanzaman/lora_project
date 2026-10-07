@@ -25,6 +25,9 @@ enum CLIConfigureNodeCommand {
         let crewKey = o.crew.crewKey
         let options = o.node
         let checkOnly = o.checkOnly
+        // What the body ended with after the race cancelled it: a discard that ended unconfirmed
+        // is what the user must hear about, not "run --check-only" (it would show unsaved values).
+        let ended = CLIBox<NodeConfigError?>(nil)
         let race = await CLIRace.run(timeoutMs: CLITime.ms(runTimeoutSeconds), clock: env.clock, stop: env.stop) {
             @Sendable () async -> Result<NodeConfigReport, NodeConfigError> in
             do {
@@ -32,6 +35,7 @@ enum CLIConfigureNodeCommand {
                     ? try await executor.check(crewKey: crewKey, options: options)
                     : try await executor.apply(crewKey: crewKey, options: options))
             } catch let error as NodeConfigError {
+                ended.value = error
                 return .failure(error)
             } catch {
                 return .failure(.writeFailed(step: "configure", reason: "\(type(of: error))"))
@@ -47,9 +51,17 @@ enum CLIConfigureNodeCommand {
             env.out.err("error: \(describe(error))")
             return 1
         case .timedOut:
+            if case .transactionDiscarded? = ended.value, let error = ended.value {
+                env.out.err("error: configuration did not finish within \(CLISession.formatSeconds(runTimeoutSeconds)); \(describe(error))")
+                return 1
+            }
             env.out.err("error: configuration did not finish within \(CLISession.formatSeconds(runTimeoutSeconds)); run --check-only to see the node's state")
             return 1
         case .interrupted:
+            if case .transactionDiscarded? = ended.value, let error = ended.value {
+                env.out.err("error: interrupted; \(describe(error))")
+                return 1
+            }
             env.out.err("error: interrupted; run --check-only to see the node's state")
             return 1
         }
@@ -118,11 +130,18 @@ enum CLIConfigureNodeCommand {
         case .badPin: return "the BLE PIN must be 100000...999999 and not the firmware default"
         case .notConfiguredForCrew:
             return "the node is not configured for this crew (channel 0 is not the crew channel); nothing was written"
-        case .transactionDiscarded(let step, let reason, let confirmed):
-            return "\(step) failed inside the configuration transaction (\(reason)); nothing was committed. "
-                + (confirmed
-                    ? "The node rebooted and dropped the half-written settings (channel writes before them stay); run --check-only to see its state"
-                    : "The discard reboot was NOT confirmed: restart the node (power cycle) to drop the open transaction, then run --check-only")
+        case .transactionDiscarded(let step, let reason, let reboot):
+            let head = "\(step) failed inside the configuration transaction (\(reason)); nothing was committed. "
+            switch reboot {
+            case .confirmed:
+                return head + "The node rebooted and dropped the half-written settings (channel writes before them stay); run --check-only to see its state"
+            case .deliveredNoRestartSeen:
+                return head + "The discard reboot reached the node but it was not seen to restart: the node may still hold the open transaction until it restarts. "
+                    + "Restart the node (power cycle) to drop it, then run --check-only"
+            case .neverDelivered:
+                return head + "The discard reboot never reached the node: the node may still hold the open transaction until it restarts. "
+                    + "Restart the node (power cycle) to drop it, then run --check-only"
+            }
         case .commitUnconfirmed(let reason):
             return "commit_edit_settings was sent but not confirmed (\(reason)) and the node did not reboot and reconnect in time; "
                 + "it may or may not have saved the settings. Restart the node (power cycle), then run --check-only"

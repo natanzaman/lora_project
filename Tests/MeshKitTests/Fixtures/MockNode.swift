@@ -101,6 +101,10 @@ final class MockNode: @unchecked Sendable {
         var emulatesAdmin = false
         /// How a reboot caused by an admin message shows up on the link.
         var adminReboot: AdminReboot = .inPlace
+        /// How long after its QueueStatus the node restarts (the firmware waits 2 s for a
+        /// discard reboot and 7 s after a commit). 0: at once, in the same write; above 0 it
+        /// needs `deferReplies` (`SessionRig` sets it to sleep on its manual clock).
+        var adminRebootDelayMs: Int64 = 0
         /// When set, admin packets get `QueueStatus.res` = this and are not applied.
         var adminRejectWith: Int32?
         /// Admin packets get no QueueStatus at all.
@@ -133,6 +137,7 @@ final class MockNode: @unchecked Sendable {
     private var nextRoutingId: UInt32 = 0x0200_0001
     private var _firmware = MockFirmware.factory()
     private var _admin: [AdminMessage] = []
+    private var _deferReplies: (@Sendable (Int64, [MockTransport.Reply]) -> Void)?
 
     init() {}
 
@@ -140,6 +145,12 @@ final class MockNode: @unchecked Sendable {
     var firmware: MockFirmware {
         get { locked { _firmware } }
         set { locked { _firmware = newValue } }
+    }
+
+    /// Emits replies after a delay on the test's clock (see `Settings.adminRebootDelayMs`).
+    var deferReplies: (@Sendable (Int64, [MockTransport.Reply]) -> Void)? {
+        get { locked { _deferReplies } }
+        set { locked { _deferReplies = newValue } }
     }
 
     /// Every admin message received (applied or not), in order.
@@ -312,7 +323,12 @@ final class MockNode: @unchecked Sendable {
         guard effect != .none, s.adminReboot != .never else { return out }
         if effect == .commit, s.adminReboot == .dropLinkBeforeStatus { out = [] }
         locked { _firmware.boot() }
-        return out + restart(s.adminReboot == .inPlace ? .inPlace : .dropLink)
+        let restarted = restart(s.adminReboot == .inPlace ? .inPlace : .dropLink)
+        if s.adminRebootDelayMs > 0, let later = deferReplies {
+            later(s.adminRebootDelayMs, restarted)
+            return out
+        }
+        return out + restarted
     }
 
     // MARK: Routing results (manual policy, or extra results after the fact)

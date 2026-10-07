@@ -68,13 +68,24 @@ public enum NodeConfigError: Error, Sendable, Equatable {
     case notConfiguredForCrew
     /// A write inside the configuration transaction failed at `step`; nothing was
     /// committed and the node was told to reboot to drop the open transaction (spec
-    /// 13.4). `rebootConfirmed == false`: the node may still hold it until it restarts.
-    case transactionDiscarded(step: String, reason: String, rebootConfirmed: Bool)
+    /// 13.4). Unless `reboot` is `.confirmed`, the node may still hold it until it restarts.
+    case transactionDiscarded(step: String, reason: String, reboot: NodeConfigRebootState)
     /// `commit_edit_settings` was handed to the node but its outcome is unknown (no
     /// QueueStatus, or the link dropped), and no reboot and new handshake followed in
     /// time (spec 13.4). No discard reboot was sent: the node may have committed, or
     /// may still hold the open transaction.
     case commitUnconfirmed(reason: String)
+}
+
+/// What became of the discard reboot after a failed write inside the transaction
+/// (spec 13.4). Only `.confirmed` means the node dropped the open transaction.
+public enum NodeConfigRebootState: String, Sendable, Equatable, Codable {
+    /// Delivered (its own `QueueStatus` res 0), then the link went down and a new handshake followed.
+    case confirmed
+    /// Delivered, but the node was not seen to restart before the deadline.
+    case deliveredNoRestartSeen
+    /// The node never answered a reboot write with res 0 before the deadline.
+    case neverDelivered
 }
 
 /// The layout this build supports (spec 13.1). Others were dropped by Phase 0.

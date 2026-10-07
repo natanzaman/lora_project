@@ -216,6 +216,10 @@ final class NodeConfigVectorTests: XCTestCase {
 
             let rig = await SessionRig.make()
             rig.node.emulatesAdmin = true
+            // Restarts 2 s after the reboot, with the link dropping: that confirms it, so `sent`
+            // ends with the first reboot (spec 10: repeats are behaviour, not vector content).
+            rig.node.adminReboot = .dropLink
+            rig.node.adminRebootDelayMs = 2000
             rig.node.firmware = MockFirmware(state: state)
             let faults = MockAdminFaults(node: rig.node, failAt: failAt, fault: .reject(3))
             faults.install(on: rig.transport)
@@ -230,7 +234,7 @@ final class NodeConfigVectorTests: XCTestCase {
             } else {
                 XCTAssertEqual(
                     error as? NodeConfigError,
-                    .transactionDiscarded(step: failed.label, reason: "refused by the node (3)", rebootConfirmed: true), name)
+                    .transactionDiscarded(step: failed.label, reason: "refused by the node (3)", reboot: .confirmed), name)
                 XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin, "\(name): the transaction was not discarded")
             }
             XCTAssertFalse(rig.node.adminReceived.contains { $0.commitEditSettings }, "\(name): committed")

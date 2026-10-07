@@ -42,6 +42,13 @@ final class NodeConfigExecutorTests: XCTestCase {
         node.firmware = fw
     }
 
+    /// The firmware restarts 2 s after it takes a discard reboot and the link drops (spec 13.4);
+    /// the restart is what confirms the reboot.
+    private static func restartsAfterTwoSeconds(_ node: MockNode) {
+        node.adminReboot = .dropLink
+        node.adminRebootDelayMs = 2000
+    }
+
     // MARK: apply
 
     func testFactoryNodeIsConfiguredChannelsFirstAndReadsBackClean() async throws {
@@ -372,7 +379,7 @@ final class NodeConfigExecutorTests: XCTestCase {
     /// The bluetooth write (which carries the PIN) failing: neither the error nor any
     /// log line shows the PIN.
     func testFailedPinWriteNeverShowsThePin() async throws {
-        let (rig, executor) = await makeRig()
+        let (rig, executor) = await makeRig(Self.restartsAfterTwoSeconds)
         // set_channel 0, begin, lora, position, bluetooth.
         let faults = MockAdminFaults(node: rig.node, failAt: 4, fault: .reject(3))
         faults.install(on: rig.transport)
@@ -443,7 +450,10 @@ final class NodeConfigExecutorTests: XCTestCase {
     /// Spec 13.4: a pending discard reboot is the first write after the reconnect; the
     /// guard's check runs only after the reboot's handshake, on the saved state.
     func testConnectGuardWaitsForThePendingDiscardReboot() async throws {
-        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.crewKey) }
+        let (rig, executor) = await makeRig {
+            Self.crewNode($0, key: self.crewKey)
+            Self.restartsAfterTwoSeconds($0)
+        }
         // begin, lora, position (the link drops), bluetooth, telemetry, commit.
         let faults = MockAdminFaults(node: rig.node, failAt: 2, fault: .dropLink)
         faults.onFail { [node = rig.node] in
@@ -463,12 +473,12 @@ final class NodeConfigExecutorTests: XCTestCase {
         }
         XCTAssertEqual(
             error as? NodeConfigError,
-            .transactionDiscarded(step: "set_config position", reason: "link lost", rebootConfirmed: true))
+            .transactionDiscarded(step: "set_config position", reason: "link lost", reboot: .confirmed))
         await sessionWaitFor { events.items.contains { if case .removed = $0 { true } else { false } } }
         guard case .removed(let report)? = events.items.first(where: { if case .removed = $0 { true } else { false } })
         else { return XCTFail("\(events.items)") }
         XCTAssertEqual(report.differs, ["channel[3].role"])
-        XCTAssertEqual(rig.transport.connectCount, 2)
+        XCTAssertEqual(rig.transport.connectCount, 3, "the reconnect, then the restart")
         XCTAssertEqual(nodeConfigAdminNames(faults.sent), [
             "begin", "config lora", "config position", "reboot 2", "set_channel 3 DISABLED",
         ])
@@ -552,7 +562,7 @@ final class NodeConfigExecutorTests: XCTestCase {
         for (index, step) in Self.factorySteps.enumerated() where index >= 1 {
             for fault in [MockAdminFaults.Fault.reject(3), .silent]
             where !(step == "commit_edit_settings" && fault == .silent) {
-                let (rig, executor) = await makeRig()
+                let (rig, executor) = await makeRig(Self.restartsAfterTwoSeconds)
                 let faults = MockAdminFaults(node: rig.node, failAt: index, fault: fault)
                 faults.install(on: rig.transport)
                 await rig.startAndWaitReady()
@@ -561,7 +571,7 @@ final class NodeConfigExecutorTests: XCTestCase {
                 }
                 let reason = fault == .silent ? "no QueueStatus for \(step)" : "refused by the node (3)"
                 XCTAssertEqual(
-                    error as? NodeConfigError, .transactionDiscarded(step: step, reason: reason, rebootConfirmed: true),
+                    error as? NodeConfigError, .transactionDiscarded(step: step, reason: reason, reboot: .confirmed),
                     "\(step) \(fault)")
                 let names = nodeConfigAdminNames(faults.sent)
                 XCTAssertEqual(names.count, index + 2, "\(step): \(names)")
@@ -582,7 +592,7 @@ final class NodeConfigExecutorTests: XCTestCase {
     private static let commitIndex = 6
 
     func testRefusedCommitSendsTheDiscardReboot() async throws {
-        let (rig, executor) = await makeRig()
+        let (rig, executor) = await makeRig(Self.restartsAfterTwoSeconds)
         let faults = MockAdminFaults(node: rig.node, failAt: Self.commitIndex, fault: .reject(3))
         faults.install(on: rig.transport)
         await rig.startAndWaitReady()
@@ -591,7 +601,7 @@ final class NodeConfigExecutorTests: XCTestCase {
         }
         XCTAssertEqual(
             error as? NodeConfigError,
-            .transactionDiscarded(step: "commit_edit_settings", reason: "refused by the node (3)", rebootConfirmed: true))
+            .transactionDiscarded(step: "commit_edit_settings", reason: "refused by the node (3)", reboot: .confirmed))
         XCTAssertEqual(Array(nodeConfigAdminNames(faults.sent).suffix(2)), ["commit", "reboot 2"])
         XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin)
     }
@@ -671,7 +681,7 @@ final class NodeConfigExecutorTests: XCTestCase {
     }
 
     func testLinkDownAtTheFailureSendsTheRebootAfterReconnecting() async throws {
-        let (rig, executor) = await makeRig()
+        let (rig, executor) = await makeRig(Self.restartsAfterTwoSeconds)
         let faults = MockAdminFaults(node: rig.node, failAt: 4, fault: .dropLink)  // set_config bluetooth
         faults.install(on: rig.transport)
         await rig.startAndWaitReady()
@@ -680,10 +690,10 @@ final class NodeConfigExecutorTests: XCTestCase {
         }
         XCTAssertEqual(
             error as? NodeConfigError,
-            .transactionDiscarded(step: "set_config bluetooth", reason: "link lost", rebootConfirmed: true))
+            .transactionDiscarded(step: "set_config bluetooth", reason: "link lost", reboot: .confirmed))
         XCTAssertEqual(Array(nodeConfigAdminNames(faults.sent).suffix(2)), ["config bluetooth", "reboot 2"])
-        XCTAssertEqual(rig.transport.connectCount, 2)
-        XCTAssertEqual(rig.node.wantConfigNonces.count, 3, "the reconnect, then the reboot")
+        XCTAssertEqual(rig.transport.connectCount, 3, "the reconnect, then the restart")
+        XCTAssertEqual(rig.node.wantConfigNonces.count, 3, "the reconnect, then the restart")
         XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin)
     }
 
@@ -700,8 +710,8 @@ final class NodeConfigExecutorTests: XCTestCase {
             error as? NodeConfigError,
             .transactionDiscarded(
                 step: "set_config position",
-                reason: "link lost; reboot not sent: the link did not come back; the node may still hold the open transaction until it restarts",
-                rebootConfirmed: false))
+                reason: "link lost; reboot not sent: the link did not come back",
+                reboot: .neverDelivered))
         XCTAssertFalse(nodeConfigAdminNames(faults.sent).contains("reboot 2"))
         XCTAssertTrue(rig.node.firmware.inTransaction, "nothing told the node")
     }
@@ -719,8 +729,8 @@ final class NodeConfigExecutorTests: XCTestCase {
             error as? NodeConfigError,
             .transactionDiscarded(
                 step: "set_config lora",
-                reason: "refused by the node (3); reboot refused by the node (code 5); the node may still hold the open transaction until it restarts",
-                rebootConfirmed: false))
+                reason: "refused by the node (3); reboot refused by the node (code 5)",
+                reboot: .neverDelivered))
         XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "reboot 2")
     }
 
@@ -736,8 +746,8 @@ final class NodeConfigExecutorTests: XCTestCase {
             error as? NodeConfigError,
             .transactionDiscarded(
                 step: "set_config lora",
-                reason: "refused by the node (3); the node did not restart; the node may still hold the open transaction until it restarts",
-                rebootConfirmed: false))
+                reason: "refused by the node (3)",
+                reboot: .deliveredNoRestartSeen))
     }
 
     // MARK: SOS (spec 13.6)
@@ -777,6 +787,42 @@ final class NodeConfigExecutorTests: XCTestCase {
         XCTAssertTrue(report.channelRemoved)
         XCTAssertEqual(report.failures.count, 1)
         XCTAssertEqual(rig.node.firmware.channels[1].role, .disabled)
+    }
+
+    /// Spec 13.6 step 4: once the channel was added, its removal and the readback are attempted
+    /// whatever happens, the caller cancelling included (the public channel must not stay on).
+    func testCancelledSOSStillRemovesThePublicChannelAndReportsTheSend() async throws {
+        let gate = SendGate()
+        let rig = await SessionRig.make(sendGate: gate)
+        rig.node.emulatesAdmin = true
+        let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
+        await rig.startAndWaitReady()
+        rig.node.resetObservations()
+        gate.holdTextPackets()
+        let task = Task { try await executor.sendSOS("help") }
+        let held = await eventually { gate.heldCount == 1 }
+        XCTAssertTrue(held, "the SOS text never reached the transport")
+        task.cancel()
+        gate.releaseAll()
+        let result = try await driving(rig) { await task.result }
+        let report = try result.get()
+        XCTAssertEqual(rig.node.firmware.channels[1].role, .disabled, "the public channel was left on")
+        let removals = rig.node.packetsReceived.filter { packet in
+            guard packet.decoded.portnum == .adminApp,
+                  let admin = try? AdminMessage(serializedBytes: packet.decoded.payload),
+                  case .setChannel(let channel)? = admin.payloadVariant else { return false }
+            return channel.index == 1 && channel.role == .disabled
+        }
+        XCTAssertEqual(removals.count, 1)
+        let adds = rig.node.packetsReceived.filter { packet in
+            guard packet.decoded.portnum == .adminApp,
+                  let admin = try? AdminMessage(serializedBytes: packet.decoded.payload),
+                  case .setChannel(let channel)? = admin.payloadVariant else { return false }
+            return channel.index == 1 && channel.role == .secondary
+        }
+        XCTAssertEqual(adds.count, 1)
+        XCTAssertTrue(report.sent, "\(report)")
+        XCTAssertTrue(report.channelRemoved, "\(report)")
     }
 
     func testSOSNeedsNoExtraChannelAndAValidText() async throws {

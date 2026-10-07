@@ -256,9 +256,33 @@ final class MockAdminFaults: @unchecked Sendable {
         case answerLost
     }
 
+    /// What happens to a discard reboot write (`reboot_seconds`), in order, one per write;
+    /// once they are used up, `rebootAfter` applies to the rest and then the node answers
+    /// as it is set up to (`MockNode.adminReboot`).
+    enum RebootAction: Sendable, Equatable {
+        /// Written into a link that is already dead: the node never sees it, nothing comes back.
+        case swallow
+        /// `QueueStatus.res` = this; not applied.
+        case refuse(Int32)
+        /// `QueueStatus` res 0, and the node restarts that long afterwards (0: in the same
+        /// write; the discard is applied then). nil: it answers and does not restart,
+        /// so the transaction stays open.
+        case answer(restartAfterMs: Int64?)
+        /// The link dies before the node takes it.
+        case dropLink
+        /// Only a `QueueStatus` res 0 for the write that failed (a late answer), none for the reboot.
+        case staleAnswerForFailedWrite
+    }
+
     let node: MockNode
     private let lock = NSLock()
     private var _failAt: Int?
+    private var _rebootActions: [RebootAction] = []
+    private var _rebootAfter: RebootAction?
+    private var _reboots: [(id: UInt32, atMs: Int64)] = []
+    private var _failedId: UInt32?
+    private var _failedAtMs: Int64?
+    private var _now: (@Sendable () -> Int64)?
     private var _fault: Fault
     private var _sent: [AdminMessage] = []
     private var _beforeBegin: MockFirmware?
@@ -280,10 +304,25 @@ final class MockAdminFaults: @unchecked Sendable {
         set { locked { _failAt = newValue } }
     }
 
+    /// Actions for the discard reboot writes, in order (see `RebootAction`).
+    func scriptReboots(_ actions: [RebootAction], then rest: RebootAction? = nil) {
+        locked {
+            _rebootActions = actions
+            _rebootAfter = rest
+        }
+    }
+
+    /// Every discard reboot written: its packet id and the clock time.
+    var reboots: [(id: UInt32, atMs: Int64)] { locked { _reboots } }
+    /// The clock time the failing write reached the node's side, and its packet id.
+    var failedAtMs: Int64? { locked { _failedAtMs } }
+    var failedPacketId: UInt32? { locked { _failedId } }
+
     /// Runs right after the failing write (for example to keep the link down).
     func onFail(_ body: (@Sendable () -> Void)?) { locked { _onFail = body } }
 
-    func install(on transport: MockTransport) {
+    func install(on transport: MockTransport, clock: MeshClock? = nil) {
+        locked { _now = clock.map { c in { @Sendable in c.nowMs() } } }
         transport.responder = { [self] in respond(to: $0) }
     }
 
@@ -293,11 +332,21 @@ final class MockAdminFaults: @unchecked Sendable {
               let admin = try? AdminMessage(serializedBytes: data.payload)
         else { return node.respond(to: toRadio) }
         let firmware = node.firmware
-        let (fault, hook): (Fault?, (@Sendable () -> Void)?) = locked {
+        let (fault, hook, reboot): (Fault?, (@Sendable () -> Void)?, RebootAction?) = locked {
             if case .beginEditSettings? = admin.payloadVariant, _beforeBegin == nil { _beforeBegin = firmware }
             _sent.append(admin)
-            return _sent.count - 1 == _failAt ? (_fault, _onFail) : (nil, nil)
+            let now = _now?() ?? 0
+            if case .rebootSeconds? = admin.payloadVariant {
+                _reboots.append((p.id, now))
+                let action = _rebootActions.isEmpty ? _rebootAfter : _rebootActions.removeFirst()
+                if let action { return (nil, nil, action) }
+            }
+            guard _sent.count - 1 == _failAt else { return (nil, nil, nil) }
+            _failedId = p.id
+            _failedAtMs = now
+            return (_fault, _onFail, nil)
         }
+        if let reboot { return respond(toReboot: toRadio, id: p.id, action: reboot) }
         guard let fault else { return node.respond(to: toRadio) }
         defer { hook?() }
         switch fault {
@@ -309,6 +358,29 @@ final class MockAdminFaults: @unchecked Sendable {
                 guard case .fromRadio(let f) = reply, case .queueStatus? = f.payloadVariant else { return true }
                 return false
             }
+        }
+    }
+
+    private func respond(toReboot toRadio: ToRadio, id: UInt32, action: RebootAction) -> [MockTransport.Reply] {
+        switch action {
+        case .swallow:
+            return []
+        case .refuse(let code):
+            return [.fromRadio(Fixtures.queueStatus(res: code, meshPacketId: id))]
+        case .dropLink:
+            return [.disconnect(reason: "link lost")]
+        case .staleAnswerForFailedWrite:
+            return [.fromRadio(Fixtures.queueStatus(res: 0, meshPacketId: failedPacketId ?? 1))]
+        case .answer(let restartAfterMs):
+            guard let restartAfterMs else { return [.fromRadio(Fixtures.queueStatus(res: 0, meshPacketId: id))] }
+            let (mode, delay) = (node.adminReboot, node.adminRebootDelayMs)
+            node.adminReboot = .dropLink
+            node.adminRebootDelayMs = restartAfterMs
+            defer {
+                node.adminReboot = mode
+                node.adminRebootDelayMs = delay
+            }
+            return node.respond(to: toRadio)
         }
     }
 

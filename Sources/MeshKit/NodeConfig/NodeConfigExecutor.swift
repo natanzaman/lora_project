@@ -63,17 +63,19 @@ public enum NodeConfigGuardEvent: Sendable, Equatable {
 ///
 /// Operations run one at a time; a second call waits for the first.
 public actor NodeConfigExecutor {
+    /// The timeouts of the writes, the commit and the readback. The discard reboot after
+    /// a failed write inside the transaction does not use these: it keeps the spec's own
+    /// fixed 10 s and 90 s (`DiscardTiming`, spec 13.4), so a caller cannot make reboots
+    /// more frequent by lowering them.
     public struct Timeouts: Sendable, Equatable {
-        /// For the node's QueueStatus after each admin write.
+        /// For the node's QueueStatus after each admin write (not the discard reboot's).
         public var writeMs: Int64
         /// For the link to go down after `commit_edit_settings` (the firmware reboots
-        /// 7 s after it) or the discard reboot (2 s); past this the executor re-reads
-        /// on the live link after an accepted commit, and otherwise reports the commit
-        /// or the discard unconfirmed.
+        /// 7 s after it); past this the executor re-reads on the live link after an
+        /// accepted commit, and otherwise reports the commit unconfirmed.
         public var rebootStartMs: Int64
-        /// For the session to be ready again after a reboot (a first BLE pairing can
-        /// take a while), and for a link that was down when a transaction write failed
-        /// to come back so the discard reboot can be sent.
+        /// For the session to be ready again after the commit's reboot (a first BLE
+        /// pairing can take a while).
         public var reconnectMs: Int64
         /// For a fresh config dump on a live link.
         public var refreshMs: Int64
@@ -87,9 +89,31 @@ public actor NodeConfigExecutor {
         }
     }
 
+    /// The discard reboot's fixed times (spec 13.4). `spec` is the only value a client
+    /// uses; tests pass shorter ones through the internal `init(session:clock:timeouts:discardTiming:)`.
+    struct DiscardTiming: Sendable, Equatable {
+        /// How long a reboot write waits for its own QueueStatus.
+        var answerWaitMs: Int64
+        /// The least time between two reboot writes on a live link.
+        var repeatSpacingMs: Int64
+        /// How long after the failure was detected the discard is abandoned.
+        var deadlineMs: Int64
+
+        static let spec = DiscardTiming(answerWaitMs: 10_000, repeatSpacingMs: 10_000, deadlineMs: 90_000)
+    }
+
+    /// A link loss counts as the node restarting only this long after the discard
+    /// reboot's `QueueStatus` or later (spec 13.4: the firmware waits 2 s).
+    static let restartMinGapMs: Int64 = 1_000
+
+    static func linkLossConfirms(answeredAtMs: Int64, lostAtMs: Int64) -> Bool {
+        lostAtMs - answeredAtMs >= restartMinGapMs
+    }
+
     private let session: Session
     private let clock: MeshClock
     private let timeouts: Timeouts
+    private let discardTiming: DiscardTiming
 
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -97,15 +121,30 @@ public actor NodeConfigExecutor {
     private var guardContinuation: AsyncStream<NodeConfigGuardEvent>.Continuation?
     /// Re-reads asked for while the guard runs whose handshake it has not seen yet.
     private var guardRereads = 0
+    /// Handshakes the guard has seen, and how many of them came before the last discard
+    /// that ended unconfirmed: those do not get the check (spec 13.4), since the node may
+    /// still hold the open transaction.
+    private var guardHandshakes = 0
+    private var guardBarrier = 0
+    /// The checks run one after another, off the event loop: a check waits for the run in
+    /// progress, and the loop must keep counting the handshakes that arrive meanwhile.
+    private var guardChecks: Task<Void, Never>?
 
     public init(session: Session, clock: MeshClock = SystemClock(), timeouts: Timeouts = .init()) {
+        self.init(session: session, clock: clock, timeouts: timeouts, discardTiming: .spec)
+    }
+
+    /// Test-only: shorter discard times than the spec's.
+    init(session: Session, clock: MeshClock, timeouts: Timeouts, discardTiming: DiscardTiming) {
         self.session = session
         self.clock = clock
         self.timeouts = timeouts
+        self.discardTiming = discardTiming
     }
 
     deinit {
         guardTask?.cancel()
+        guardChecks?.cancel()
         guardContinuation?.finish()
     }
 
@@ -167,15 +206,21 @@ public actor NodeConfigExecutor {
     /// until the next connect (the direct-packet rule still holds meanwhile).
     public func startConnectGuard(crewKey: CrewKey) async -> AsyncStream<NodeConfigGuardEvent> {
         guardTask?.cancel()
+        guardChecks?.cancel()
+        guardChecks = nil
         guardContinuation?.finish()
         let (stream, continuation) = AsyncStream<NodeConfigGuardEvent>.makeStream(bufferingPolicy: .unbounded)
         guardContinuation = continuation
         guardRereads = 0
+        guardHandshakes = 0
+        guardBarrier = 0
         let events = await session.sessionEvents()
         let readyNow: Bool
         if case .ready = await session.state() { readyNow = true } else { readyNow = false }
         guardTask = Task { [weak self] in
-            if readyNow { await self?.connectGuardFired(crewKey: crewKey) }
+            if readyNow, let serial = await self?.noteGuardHandshake() {
+                await self?.enqueueGuardCheck(crewKey: crewKey, serial: serial)
+            }
             var connected = false
             var rebootCount: UInt32?
             for await event in events {
@@ -188,9 +233,10 @@ public actor NodeConfigExecutor {
                     let afterConnect = connected
                     connected = false
                     guard let self else { return }
+                    let serial = await self.noteGuardHandshake()
                     let reread = await self.takeGuardReread(afterConnect: afterConnect)
                     if reread, !restarted { continue }
-                    await self.connectGuardFired(crewKey: crewKey)
+                    await self.enqueueGuardCheck(crewKey: crewKey, serial: serial)
                 default:
                     continue
                 }
@@ -202,9 +248,37 @@ public actor NodeConfigExecutor {
     public func stopConnectGuard() {
         guardTask?.cancel()
         guardTask = nil
+        guardChecks?.cancel()
+        guardChecks = nil
         guardContinuation?.finish()
         guardContinuation = nil
         guardRereads = 0
+    }
+
+    private func enqueueGuardCheck(crewKey: CrewKey, serial: Int) {
+        let previous = guardChecks
+        guardChecks = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await self?.connectGuardFired(crewKey: crewKey, serial: serial)
+        }
+    }
+
+    private func noteGuardHandshake() -> Int {
+        guardHandshakes += 1
+        return guardHandshakes
+    }
+
+    /// Sets the barrier after every handshake the run's watcher saw: first lets the guard's
+    /// loop count them (bounded: a yield is all it needs; no guard, nothing to wait for).
+    private func skipGuardHandshakes(throughWatcherCount seen: Int, since start: Int) async {
+        guard guardTask != nil else { return }
+        var tries = 0
+        while guardHandshakes < start + seen, tries < 1_000 {
+            await Task.yield()
+            tries += 1
+        }
+        guardBarrier = guardHandshakes
     }
 
     /// Whether this handshake answers one of our re-reads. A connect supersedes any.
@@ -223,6 +297,7 @@ public actor NodeConfigExecutor {
     private func run(_ plan: NodeConfigPlan) async throws -> NodeConfigReport {
         let watcher = await NodeConfigWatcher(session: session, clock: clock)
         defer { watcher.stop() }
+        let guardCountAtStart = guardHandshakes
         let (me, state) = try await completeState(watcher: watcher)
         let diff = plan.diff(against: state)
         guard !diff.writes.isEmpty else { return NodeConfigReport(developmentKeepNodePin: !plan.pinGiven) }
@@ -254,9 +329,17 @@ public actor NodeConfigExecutor {
                     written.append(step.label)
                     current = step.applied(to: current)
                 }
-            } catch let failure as NodeConfigError where inTransaction && !committed {
-                // A partial plan is never committed; channels written before stay.
-                throw await discardTransaction(failedAt: step, failure, watcher: watcher)
+            } catch let caught where inTransaction && !committed && (caught is NodeConfigError || caught is CancellationError) {
+                // A partial plan is never committed; channels written before stay. A cancel
+                // before the write was handed over fails the step like any other.
+                let failure = (caught as? NodeConfigError) ?? NodeConfigError.writeFailed(step: step.label, reason: Self.describe(caught))
+                let error = await discardTransaction(failedAt: step, failure, node: me, watcher: watcher)
+                if case .transactionDiscarded(_, _, let state) = error, state != .confirmed {
+                    // Spec 13.4: the node may still hold the open transaction, so the check
+                    // runs on no handshake that completed before now, only on a later one.
+                    await skipGuardHandshakes(throughWatcherCount: watcher.snapshot().handshakes, since: guardCountAtStart)
+                }
+                throw error
             }
         }
         if !committed { try await refresh(watcher: watcher) }
@@ -286,60 +369,158 @@ public actor NodeConfigExecutor {
     }
 
     /// Spec 13.4: after a failed write inside the transaction, reboot the node so it
-    /// drops the open transaction unsaved, and wait for the new handshake. A link that
-    /// is down gets `reconnectMs` to come back first. Returns the error to report.
-    /// The reboot is the first write after a reconnect: the run holds the executor, so
-    /// the connect guard's check waits until after the reboot's handshake.
+    /// drops the open transaction unsaved. The reboot is delivered by its own
+    /// `QueueStatus` (res 0, its packet id) and confirmed by a node-caused link loss at
+    /// least 1 s after that answer plus a new handshake with `node`. Until then it is
+    /// pending: written first on every connection to `node`, and again on a live link
+    /// every `DiscardTiming.repeatSpacingMs` (refused, unanswered, or no restart), until
+    /// `deadlineMs` after the failure. The run holds the executor, so the connect guard's
+    /// check waits (and skips the handshakes of an unconfirmed discard). The reason holds
+    /// what went wrong; what to do about an open transaction is the client's to say.
+    /// Cancelling the task stops it at once (the spec does not cover this): nothing more is
+    /// written and the report is where the run had got to. Returns the error to report.
     private func discardTransaction(
-        failedAt step: NodeConfigStep, _ failure: NodeConfigError, watcher: NodeConfigWatcher
+        failedAt step: NodeConfigStep, _ failure: NodeConfigError, node: UInt32, watcher: NodeConfigWatcher
     ) async -> NodeConfigError {
         let reason = Self.describe(failure)
-        func discarded(_ confirmed: Bool, _ note: String? = nil) -> NodeConfigError {
-            .transactionDiscarded(
-                step: step.label, reason: note.map { "\(reason); \($0)" } ?? reason, rebootConfirmed: confirmed)
+        func discarded(_ state: NodeConfigRebootState, _ note: String? = nil) -> NodeConfigError {
+            .transactionDiscarded(step: step.label, reason: note.map { "\(reason); \($0)" } ?? reason, reboot: state)
         }
-        let mayStayOpen = "the node may still hold the open transaction until it restarts"
-        let deadline = clock.nowMs() + timeouts.reconnectMs
-        while true {
-            // Taken before reading the state, so a handshake in between is not missed.
-            let before = watcher.snapshot()
-            if case .ready(let me) = await session.state() {
-                switch await sendDiscardReboot(to: me, watcher: watcher) {
-                case .sent:
-                    let restarted = await waitForRestart(since: before, watcher: watcher)
-                    return restarted ? discarded(true) : discarded(false, "the node did not restart; \(mayStayOpen)")
-                case .refused(let why):
-                    return discarded(false, "reboot \(why); \(mayStayOpen)")
-                case .notReady:
-                    break
+        // Counted from the moment the failure was detected (this call).
+        let deadline = clock.nowMs() + discardTiming.deadlineMs
+        let answerWaitMs = discardTiming.answerWaitMs
+        let gapMs = discardTiming.repeatSpacingMs
+        guard let admin = NodeConfigStep.discardReboot.adminMessage(current: NodeConfigState()),
+              let payload = try? admin.serializedData()
+        else { return discarded(.neverDelivered, "reboot not sent: could not encode") }
+
+        var delivered = false
+        var problem: String?
+        var sawOtherNode = false
+        /// Delivered on this connection and waiting for the node to restart.
+        var awaiting: (connection: Int, answeredAtMs: Int64)?
+        /// The connection the next two belong to.
+        var current = -1
+        var lastWriteAtMs: Int64?
+        var answeredAtMs: Int64?
+        /// The run was cancelled: the state it had reached, nothing more written.
+        /// `writtenId`: a reboot that was already written, whose answer is not awaited.
+        func cancelled(writtenId: UInt32? = nil) -> NodeConfigError {
+            if let id = writtenId, watcher.snapshot().outcomes[id]?.contains(.handedToNode) == true { delivered = true }
+            if delivered { return discarded(.deliveredNoRestartSeen, "run cancelled") }
+            guard writtenId != nil else {
+                return discarded(.neverDelivered, problem.map { "\($0); run cancelled" } ?? "reboot not sent: run cancelled")
+            }
+            let note = "reboot written, answer not awaited: run cancelled"
+            return discarded(.neverDelivered, problem.map { "\($0); \(note)" } ?? note)
+        }
+
+        while clock.nowMs() < deadline {
+            if Task.isCancelled { return cancelled() }
+            let snap = watcher.snapshot()
+            if let waiting = awaiting {
+                if let loss = snap.linkLosses.first(where: { $0.connection == waiting.connection }) {
+                    if Self.linkLossConfirms(answeredAtMs: waiting.answeredAtMs, lostAtMs: loss.atMs) {
+                        if snap.connections > waiting.connection {
+                            if snap.connectionNodes[waiting.connection] == node { return discarded(.confirmed) }
+                            awaiting = nil
+                        }
+                    } else {
+                        awaiting = nil
+                    }
+                } else if snap.connections != waiting.connection {
+                    awaiting = nil
                 }
             }
-            let remaining = deadline - clock.nowMs()
-            let back = remaining > 0
-                ? await watcher.wait(timeoutMs: remaining) { s in s.handshakes > before.handshakes && s.isReady ? true : nil }
-                : nil
-            guard back != nil else { return discarded(false, "reboot not sent: the link did not come back; \(mayStayOpen)") }
-        }
-    }
 
-    private enum RebootSend {
-        case sent
-        case refused(String)
-        case notReady
-    }
+            // Only a connection to the node whose transaction failed is written to.
+            guard snap.isReady, snap.connections > 0, snap.connectionNodes[snap.connections - 1] == node else {
+                if snap.isReady { sawOtherNode = true }
+                _ = await watcher.wait(timeoutMs: deadline - clock.nowMs()) { s in
+                    s.isReady && (s.connections != snap.connections || (snap.linkUp && !snap.isReady)) ? true : nil
+                }
+                continue
+            }
+            let connection = snap.connections
+            if connection != current {
+                current = connection
+                lastWriteAtMs = nil
+                answeredAtMs = nil
+            }
+            let now = clock.nowMs()
+            if let last = lastWriteAtMs, now < max(last, answeredAtMs ?? last) + gapMs {
+                let due = min(max(last, answeredAtMs ?? last) + gapMs, deadline)
+                _ = await watcher.wait(timeoutMs: due - now) { s in
+                    s.linkLosses.count > snap.linkLosses.count || s.connections != connection || !s.linkUp ? true : nil
+                }
+                continue
+            }
 
-    private func sendDiscardReboot(to me: UInt32, watcher: NodeConfigWatcher) async -> RebootSend {
-        do {
-            // Its QueueStatus may be lost with the link: whether the node restarts decides.
-            try await write(.discardReboot, state: NodeConfigState(), to: me, watcher: watcher, answerMayBeLost: true)
-            return .sent
-        } catch NodeConfigError.notReady {
-            return .notReady
-        } catch NodeConfigError.writeRejected(_, let code) {
-            return .refused("refused by the node (code \(code))")
-        } catch {
-            return .refused("not sent: \(Self.describe(error))")
+            lastWriteAtMs = now
+            answeredAtMs = nil
+            // The send may wait for a free slot in the node's queue (up to 30 s): it is
+            // cancelled at the deadline, so no reboot is written after it. Pinned to `node`:
+            // never a remote admin packet through another node the snapshot is behind on.
+            let packet = OutgoingPacket(
+                portNum: Int(PortNum.adminApp.rawValue), payload: payload, to: node, channel: 0, wantAck: false)
+            let session = self.session
+            let sender = Task { try await session.send(packet, expectingNode: node) }
+            let cutoff = Task { [clock] in
+                do { try await clock.sleep(forMs: max(1, deadline - clock.nowMs())) } catch { return }
+                sender.cancel()
+            }
+            // Cancelling the run cancels the send too (it is unstructured).
+            let sent = await withTaskCancellationHandler { await sender.result } onCancel: { sender.cancel() }
+            cutoff.cancel()
+            if Task.isCancelled {
+                if case .success(let written) = sent { return cancelled(writtenId: written) }
+                return cancelled()
+            }
+            let id: UInt32
+            do {
+                id = try sent.get()
+            } catch is CancellationError {
+                continue
+            } catch PacketSendError.notReady {
+                // The link went down since the snapshot: wait for the watcher to see it.
+                lastWriteAtMs = nil
+                _ = await watcher.wait(timeoutMs: min(1_000, max(1, deadline - clock.nowMs()))) { s in
+                    s.version != snap.version ? true : nil
+                }
+                continue
+            } catch {
+                problem = "reboot not sent: \(Self.describe(error))"
+                continue
+            }
+            let outcome = await watcher.wait(timeoutMs: min(answerWaitMs, deadline - clock.nowMs())) { s in
+                s.outcomes[id]?.first { $0 != .heardOnMesh }
+            }
+            // A wait cut short by the cancel is no missing answer.
+            if Task.isCancelled, outcome == nil { return cancelled(writtenId: id) }
+            switch outcome {
+            case .handedToNode?:
+                delivered = true
+                let at = watcher.snapshot().outcomeAtMs[id] ?? clock.nowMs()
+                answeredAtMs = at
+                // The restart is measured from the earliest answer on this connection.
+                if awaiting?.connection != connection { awaiting = (connection, at) }
+            case .rejectedByNode(let code)?:
+                problem = "reboot refused by the node (code \(code))"
+            case .linkLost?:
+                problem = "reboot not delivered: link lost"
+            case .failed(_, let name)?:
+                problem = "reboot failed: \(name)"
+            case .tooLarge?:
+                problem = "reboot failed: TOO_LARGE"
+            case .heardOnMesh?, nil:
+                problem = "reboot not answered"
+            }
         }
+        if delivered { return discarded(.deliveredNoRestartSeen) }
+        let why = problem ?? (sawOtherNode
+            ? "reboot not sent: the link came back to another node"
+            : "reboot not sent: the link did not come back")
+        return discarded(.neverDelivered, why)
     }
 
     private func runSOS(_ payload: Data) async throws -> NodeConfigSOSReport {
@@ -347,7 +528,15 @@ public actor NodeConfigExecutor {
         defer { watcher.stop() }
         let (me, state) = try await completeState(watcher: watcher)
         guard state.enabledExtraChannels.isEmpty else { throw NodeConfigError.extraChannelsPresent }
+        // From the add on, the removal and the readback must be attempted whatever happens
+        // (spec 13.6 step 4), the caller giving up included: an unstructured task does not
+        // inherit its cancellation, and the caller still gets the report.
+        return await Task { await self.runSOSAfterCheck(payload, me: me, state: state, watcher: watcher) }.value
+    }
 
+    private func runSOSAfterCheck(
+        _ payload: Data, me: UInt32, state: NodeConfigState, watcher: NodeConfigWatcher
+    ) async -> NodeConfigSOSReport {
         var report = NodeConfigSOSReport()
         var added = false
         do {
@@ -383,10 +572,15 @@ public actor NodeConfigExecutor {
         return report
     }
 
-    private func connectGuardFired(crewKey: CrewKey) async {
+    /// The check for the handshake numbered `serial`; skipped when a discard that ended
+    /// unconfirmed came after that handshake (it ran while the discard was pending).
+    private func connectGuardFired(crewKey: CrewKey, serial: Int) async {
         do {
-            let report = try await removeExtraChannels(crewKey: crewKey)
-            if !report.differs.isEmpty { guardContinuation?.yield(.removed(report)) }
+            let report = try await exclusive { () -> NodeConfigReport? in
+                if serial <= self.guardBarrier { return nil }
+                return try await self.runRemoval(crewKey: crewKey)
+            }
+            if let report, !report.differs.isEmpty { guardContinuation?.yield(.removed(report)) }
         } catch NodeConfigError.notConfiguredForCrew {
             guardContinuation?.yield(.notConfiguredForCrew)
         } catch let error as NodeConfigError {
@@ -454,6 +648,8 @@ public actor NodeConfigExecutor {
             id = try await session.send(packet)
         } catch PacketSendError.notReady {
             throw NodeConfigError.notReady
+        } catch is CancellationError {
+            throw CancellationError()  // not handed to the node
         } catch {
             throw NodeConfigError.writeFailed(step: label, reason: Self.describe(error))
         }
@@ -473,6 +669,11 @@ public actor NodeConfigExecutor {
         case .tooLarge?:
             throw NodeConfigError.writeFailed(step: label, reason: "TOO_LARGE")
         case .heardOnMesh?, nil:
+            // A wait cut short by the cancel is no missing answer; the write itself was handed over.
+            if Task.isCancelled {
+                if answerMayBeLost { return .unknown("cancelled") }
+                throw CancellationError()
+            }
             if answerMayBeLost { return .unknown("no QueueStatus for \(label)") }
             throw NodeConfigError.timedOut("no QueueStatus for \(label)")
         }
@@ -485,13 +686,18 @@ public actor NodeConfigExecutor {
             s.leftReady > before.leftReady ? true : nil
         }
         guard wentDown != nil else {
+            // Cancelled: no re-read request to a node that is about to reboot.
+            try Task.checkCancellation()
             try await refresh(watcher: watcher)
             return
         }
         let back = await watcher.wait(timeoutMs: timeouts.reconnectMs) { s in
             s.handshakes > before.handshakes && s.isReady ? true : nil
         }
-        guard back != nil else { throw NodeConfigError.timedOut("the node did not come back after the reboot") }
+        guard back != nil else {
+            try Task.checkCancellation()
+            throw NodeConfigError.timedOut("the node did not come back after the reboot")
+        }
     }
 
     /// The discard reboot is confirmed only by the link going down and a new handshake.
@@ -522,6 +728,7 @@ public actor NodeConfigExecutor {
         guard done != nil else {
             // A late handshake must not pass for a re-read: let the guard check it.
             guardRereads = 0
+            try Task.checkCancellation()
             throw NodeConfigError.timedOut("no fresh config dump")
         }
     }
@@ -547,6 +754,7 @@ public actor NodeConfigExecutor {
         case NodeConfigError.writeFailed(_, let reason): return reason
         case NodeConfigError.timedOut(let what): return what
         case NodeConfigError.incompleteConfig: return "incomplete config download"
+        case is CancellationError: return "cancelled"
         case let e as NodeConfigError: return String(describing: e)
         case let e as PacketSendError: return String(describing: e)
         default: return "error"
@@ -563,6 +771,28 @@ final class NodeConfigWatcher: @unchecked Sendable {
         /// Times the session left `.ready`.
         var leftReady = 0
         var isReady = false
+        /// Counts every change, so a waiter can ask "anything new?".
+        var version = 0
+        /// When the first answer other than a routing ack arrived for a packet id.
+        var outcomeAtMs: [UInt32: Int64] = [:]
+        /// Handshaking or ready: the link is up.
+        var linkUp = false
+        /// A connection runs from a completed handshake after a link loss (or the
+        /// start) to the next loss; a re-read on a live link does not start one.
+        var connections = 0
+        /// The node of each connection, in order (`connections` entries).
+        var connectionNodes: [UInt32] = []
+        /// Losses that were not the client stopping the session (`.stopped`), with the
+        /// connection they ended. A session without auto-reconnect also goes to
+        /// `.stopped` when the node drops it: that is not told apart here, and no new
+        /// handshake can follow it anyway.
+        var linkLosses: [LinkLoss] = []
+        var needsConnection = true
+    }
+
+    struct LinkLoss: Sendable {
+        var atMs: Int64
+        var connection: Int
     }
 
     private struct Waiter {
@@ -582,22 +812,58 @@ final class NodeConfigWatcher: @unchecked Sendable {
         self.clock = clock
         let sender = await session.events()
         let events = await session.sessionEvents()
-        if case .ready = await session.state() { state.isReady = true }
+        switch await session.state() {
+        case .ready(let node):
+            state.isReady = true
+            state.linkUp = true
+            state.connections = 1
+            state.connectionNodes = [node]
+            state.needsConnection = false
+        case .handshaking:
+            state.linkUp = true
+        default:
+            break
+        }
         tasks.append(Task { [weak self] in
             for await event in sender {
-                if case .result(let id, let outcome) = event { self?.update { $0.outcomes[id, default: []].append(outcome) } }
+                guard case .result(let id, let outcome) = event, let self else { continue }
+                let now = self.clock.nowMs()
+                self.update {
+                    $0.outcomes[id, default: []].append(outcome)
+                    if outcome != .heardOnMesh, $0.outcomeAtMs[id] == nil { $0.outcomeAtMs[id] = now }
+                }
             }
         })
         tasks.append(Task { [weak self] in
             for await event in events {
+                guard let self else { return }
+                let now = self.clock.nowMs()
                 switch event {
-                case .handshakeComplete: self?.update { $0.handshakes += 1 }
+                case .handshakeComplete(let me):
+                    self.update { snapshot in
+                        snapshot.handshakes += 1
+                        if snapshot.needsConnection {
+                            snapshot.needsConnection = false
+                            snapshot.connections += 1
+                            snapshot.connectionNodes.append(me.nodeNum)
+                        }
+                    }
                 case .state(let s):
-                    self?.update { snapshot in
+                    self.update { snapshot in
                         let ready: Bool
                         if case .ready = s { ready = true } else { ready = false }
                         if snapshot.isReady, !ready { snapshot.leftReady += 1 }
                         snapshot.isReady = ready
+                        let up: Bool
+                        switch s {
+                        case .handshaking, .ready: up = true
+                        default: up = false
+                        }
+                        if snapshot.linkUp, !up {
+                            if s != .stopped { snapshot.linkLosses.append(LinkLoss(atMs: now, connection: snapshot.connections)) }
+                            snapshot.needsConnection = true
+                        }
+                        snapshot.linkUp = up
                     }
                 default: break
                 }
@@ -620,21 +886,31 @@ final class NodeConfigWatcher: @unchecked Sendable {
 
     func snapshot() -> Snapshot { locked { state } }
 
-    /// Waits until `check` returns non-nil, or nil after `timeoutMs`.
+    /// Waits until `check` returns non-nil, or nil after `timeoutMs` or when the task is cancelled.
     func wait<T: Sendable>(timeoutMs: Int64, _ check: @escaping @Sendable (Snapshot) -> T?) async -> T? {
-        let result: Any? = await withCheckedContinuation { (continuation: CheckedContinuation<Any?, Never>) in
-            let ready: Any?? = locked {
-                if let value = check(state) { return .some(value) }
-                let id = nextId
-                nextId += 1
-                let timer = Task { [weak self, clock] in
-                    do { try await clock.sleep(forMs: timeoutMs) } catch { return }
-                    self?.expire(id)
+        let waiterId: Int = locked {
+            nextId += 1
+            return nextId
+        }
+        let result: Any? = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Any?, Never>) in
+                let ready: Any?? = locked {
+                    if let value = check(state) { return .some(value) }
+                    // Cancelled before the handler could find a waiter to end.
+                    if Task.isCancelled { return .some(nil) }
+                    let timer = Task { [weak self, clock] in
+                        do { try await clock.sleep(forMs: timeoutMs) } catch { return }
+                        self?.expire(waiterId)
+                    }
+                    waiters[waiterId] = Waiter(check: { check($0) }, continuation: continuation, timer: timer)
+                    return .none
                 }
-                waiters[id] = Waiter(check: { check($0) }, continuation: continuation, timer: timer)
-                return .none
+                if case .some(let value) = ready { continuation.resume(returning: value) }
             }
-            if case .some(let value) = ready { continuation.resume(returning: value) }
+        } onCancel: {
+            guard let waiter = locked({ waiters.removeValue(forKey: waiterId) }) else { return }
+            waiter.timer?.cancel()
+            waiter.continuation.resume(returning: nil)
         }
         return result as? T
     }
@@ -642,6 +918,7 @@ final class NodeConfigWatcher: @unchecked Sendable {
     private func update(_ change: (inout Snapshot) -> Void) {
         let fired: [(Waiter, Any)] = locked {
             change(&state)
+            state.version += 1
             var out: [(Waiter, Any)] = []
             for (id, waiter) in waiters {
                 if let value = waiter.check(state) {
