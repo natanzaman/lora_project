@@ -1,0 +1,124 @@
+import Foundation
+
+/// A packet the app wants the node to transmit.
+public struct OutgoingPacket: Sendable, Equatable {
+    /// Raw Meshtastic `PortNum` value (`MeshKit.privateAppPort` for envelopes).
+    public var portNum: Int
+    public var payload: Data
+    public var to: UInt32
+    /// Channel index on the node (the crew channel).
+    public var channel: UInt32
+    /// Asks the node for a routing ack. On a broadcast that only means a
+    /// neighbour was heard rebroadcasting it (UNVERIFIED on real firmware).
+    public var wantAck: Bool
+    public var hopLimit: UInt32
+
+    public init(
+        portNum: Int = MeshKit.privateAppPort,
+        payload: Data,
+        to: UInt32 = MeshKit.broadcastNode,
+        channel: UInt32 = 0,
+        wantAck: Bool = false,
+        hopLimit: UInt32 = MeshKit.defaultHopLimit
+    ) {
+        self.portNum = portNum
+        self.payload = payload
+        self.to = to
+        self.channel = channel
+        self.wantAck = wantAck
+        self.hopLimit = hopLimit
+    }
+}
+
+/// What the node reported about one packet we sent, keyed by the mesh packet id.
+/// A packet may produce several in order, e.g. `handedToNode` then `heardOnMesh`.
+public enum PacketOutcome: Sendable, Equatable {
+    /// The node accepted it into its transmit queue (`QueueStatus` res OK).
+    case handedToNode
+    /// A routing ack (error NONE) came back for it: some node was heard relaying it.
+    case heardOnMesh
+    /// The node refused it (`QueueStatus` res != OK, e.g. its queue is full). `code` is `res`.
+    case rejectedByNode(code: Int)
+    /// A routing error came back (`Routing.Error`, e.g. 5 MAX_RETRANSMIT). `name` is for logs.
+    case failed(code: Int, name: String)
+    /// The link dropped before the packet's fate was known. It may or may not
+    /// have been transmitted.
+    case linkLost
+}
+
+/// Whether packets can be handed to a node right now.
+public enum PacketSenderState: Sendable, Equatable {
+    /// No node, or the handshake has not finished.
+    case unavailable
+    /// Handshake done. `myNodeNum` is what the node stamps as `MeshPacket.from`
+    /// (the `fromNode` for sealing envelopes).
+    case ready(myNodeNum: UInt32)
+}
+
+public enum PacketSenderEvent: Sendable, Equatable {
+    case state(PacketSenderState)
+    case result(packetId: UInt32, outcome: PacketOutcome)
+}
+
+public enum PacketSendError: Error, Sendable, Equatable {
+    /// `state` is not `.ready`.
+    case notReady
+    case payloadTooLarge
+    case transportFailed(String)
+}
+
+/// What the delivery layer needs from the session: hand a packet to the node and
+/// hear what happened to it. Implemented by `Session`; faked in delivery tests.
+public protocol PacketSender: Sendable {
+    /// Assigns a fresh non-zero mesh packet id, writes the packet to the node and
+    /// returns that id. It may suspend while the node reports its queue full.
+    /// Results then arrive as `PacketSenderEvent.result`.
+    func send(_ packet: OutgoingPacket) async throws -> UInt32
+
+    /// Subscribe to state and results. Each call returns an independent stream
+    /// (several subscribers are fine), and its first element is always the
+    /// current `.state`. Results for packets sent before subscribing are not replayed.
+    func events() async -> AsyncStream<PacketSenderEvent>
+}
+
+/// An inbound mesh packet, already stripped of Meshtastic framing. Produced by
+/// the Session for every decoded `MeshPacket` that carries `Data`.
+public struct ReceivedPacket: Sendable, Equatable {
+    public var from: UInt32
+    public var to: UInt32
+    public var id: UInt32
+    public var channel: UInt32
+    public var portNum: Int
+    public var payload: Data
+    public var hopLimit: UInt32
+    public var hopStart: UInt32
+    public var rxSnr: Float
+    public var rxRssi: Int32
+    /// Local clock (`MeshClock.nowMs`) when the Session saw it; the node's
+    /// `rx_time` is often unset, so this is the one to trust.
+    public var receivedAtMs: Int64
+
+    public init(
+        from: UInt32, to: UInt32 = MeshKit.broadcastNode, id: UInt32 = 0, channel: UInt32 = 0,
+        portNum: Int = MeshKit.privateAppPort, payload: Data = Data(),
+        hopLimit: UInt32 = 0, hopStart: UInt32 = 0, rxSnr: Float = 0, rxRssi: Int32 = 0,
+        receivedAtMs: Int64 = 0
+    ) {
+        self.from = from
+        self.to = to
+        self.id = id
+        self.channel = channel
+        self.portNum = portNum
+        self.payload = payload
+        self.hopLimit = hopLimit
+        self.hopStart = hopStart
+        self.rxSnr = rxSnr
+        self.rxRssi = rxRssi
+        self.receivedAtMs = receivedAtMs
+    }
+
+    /// Hops the packet used, when the sender set `hop_start`.
+    public var hopsAway: Int? {
+        hopStart > 0 && hopStart >= hopLimit ? Int(hopStart - hopLimit) : nil
+    }
+}
