@@ -65,6 +65,7 @@ public actor Session: PacketSender {
     private var handshakeToken = 0
     private var handshakeTimer: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
+    private var lastHeartbeatNonce: UInt32 = 1
 
     // MARK: Node database
 
@@ -567,12 +568,22 @@ public actor Session: PacketSender {
     private func sendHeartbeat(epoch: Int) async {
         guard epoch == linkEpoch, case .ready = sessionState else { return }
         var toRadio = ToRadio()
-        toRadio.heartbeat = Heartbeat()
+        var heartbeat = Heartbeat()
+        heartbeat.nonce = nextHeartbeatNonce()
+        toRadio.heartbeat = heartbeat
         do {
             try await writeControl(toRadio)
         } catch {
             log("heartbeat failed: \(Self.describe(error))")
         }
+    }
+
+    /// Never 0 or 1, and never the previous one. Firmware 2.7.26 reads nonce 1 as
+    /// "broadcast my NodeInfo now", and its nRF52 BLE code drops a ToRadio identical
+    /// to the previous write, so a fixed heartbeat would reach the node only once.
+    private func nextHeartbeatNonce() -> UInt32 {
+        lastHeartbeatNonce = lastHeartbeatNonce >= UInt32.max ? 2 : max(2, lastHeartbeatNonce + 1)
+        return lastHeartbeatNonce
     }
 
     // MARK: Inbound

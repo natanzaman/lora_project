@@ -702,6 +702,24 @@ final class SessionReconnectTests: XCTestCase {
         await rig.stop()
     }
 
+    /// nRF52 firmware drops a ToRadio identical to the previous write, and nonce 1
+    /// makes the node broadcast its NodeInfo: every heartbeat must differ, never 0 or 1.
+    func testHeartbeatNoncesDifferAndAvoidSpecialValues() async throws {
+        let rig = await SessionRig.make(config: SessionConfig())
+        await rig.startAndWaitReady()
+        for n in 1...4 {
+            await sessionAssertTrue(await rig.clock.waitForSleepers(1))
+            await rig.advance(300_000)
+            await sessionAssertTrue(await eventually { rig.node.heartbeatCount == n })
+        }
+        let nonces = Fixtures.heartbeats(in: rig.sentToRadio).map(\.nonce)
+        XCTAssertEqual(nonces.count, 4)
+        XCTAssertEqual(Set(nonces).count, 4)
+        XCTAssertFalse(nonces.contains(0))
+        XCTAssertFalse(nonces.contains(1))
+        await rig.stop()
+    }
+
     func testHeartbeatDisabledWhenIntervalIsZero() async throws {
         let rig = await SessionRig.make()
         await rig.startAndWaitReady()
