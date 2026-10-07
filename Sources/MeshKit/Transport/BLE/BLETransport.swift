@@ -251,7 +251,7 @@ public final class BLETransport: MeshTransport, @unchecked Sendable {
             let current = locked { isAttempt(generation) }
             // Not current: `disconnect()` or a cancelled caller already reported the end.
             let message = current ? Self.describe(error) : "connect cancelled"
-            if let peripheral { await peripheral.disconnect() }
+            if let peripheral { await Self.close(peripheral, ms: config.operationTimeoutMs, clock: clock) }
             locked {
                 guard isAttempt(generation) else { return }
                 phase = .idle
@@ -303,7 +303,7 @@ public final class BLETransport: MeshTransport, @unchecked Sendable {
             return (peripheral, failure, timedOut)
         }
         if timedOut {
-            if let peripheral { await peripheral.disconnect() }
+            if let peripheral { await Self.close(peripheral, ms: config.operationTimeoutMs, clock: clock) }
             throw SetupFailure("node \(id) did not connect within \(ms) ms (out of range or switched off?)")
         }
         if let peripheral { return peripheral }
@@ -384,10 +384,20 @@ public final class BLETransport: MeshTransport, @unchecked Sendable {
         }
         phase = .idle
         if closePeripheral, let peripheral {
-            closing = Task { await peripheral.disconnect() }
+            closing = Task { [ms = config.operationTimeoutMs, clock] in
+                await Self.close(peripheral, ms: ms, clock: clock)
+            }
         }
         continuation.yield(.state(.disconnected(reason: reason)))
         return attemptTask
+    }
+
+    /// `peripheral.disconnect()` waits for the stack's disconnect callback; if that
+    /// never comes, `disconnect()` (so `Session.stop()`) and every redial would hang.
+    private static func close(_ peripheral: any BLEPeripheral, ms: Int64, clock: any MeshClock) async {
+        _ = await withDeadline(ms: ms, clock: clock) {
+            await peripheral.disconnect()
+        }
     }
 
     /// The current link if it is `generation`. Caller holds `lock`.

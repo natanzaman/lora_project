@@ -176,6 +176,35 @@ final class BLETransportLinkTests: XCTestCase {
         XCTAssertEqual(rig.disconnects.count, 1)
     }
 
+    /// A stack that never confirms the disconnect must not hang `disconnect()` (and
+    /// so `Session.stop()`) or block the next connect forever.
+    func testDisconnectThatNeverCompletesIsBoundedByTheOperationTimeout() async throws {
+        let rig = BLERig()
+        let h = try await rig.connectAndSettle()
+        h.setHoldDisconnect(true)
+        let done = BLEBox(false)
+        let disconnecting = Task {
+            await rig.transport.disconnect()
+            done.value = true
+        }
+        let asked = await eventually { h.disconnectCalls >= 1 }
+        XCTAssertTrue(asked)
+        await rig.waitDisconnects(1)
+        XCTAssertFalse(done.value, "returned before the close finished or timed out")
+        let returned = await rig.advance(until: { done.value }, maxMs: BLETransportConfig.defaultOperationTimeoutMs + 1_000)
+        XCTAssertTrue(returned, "disconnect() hung on a close that never completes")
+        await disconnecting.value
+
+        let h2 = try await rig.connectAndSettle()
+        XCTAssertFalse(h2 === h)
+        try await rig.transport.send(Data([1]))
+        XCTAssertEqual(h2.writes.count, 1)
+        h.releaseDisconnect()
+        await rig.settle()
+        XCTAssertEqual(rig.disconnects, [nil])
+        rig.assertGrammar()
+    }
+
     func testManyConnectDropCyclesKeepTheEventOrder() async throws {
         let rig = BLERig()
         for i in 0..<8 {
