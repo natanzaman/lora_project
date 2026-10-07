@@ -7,7 +7,7 @@ import XCTest
 /// The built `meshctl` binary, driven as a subprocess without any node attached.
 /// Every run sets `MESHCTL_AUTO_PORTS`, so none of these can touch a real serial port.
 final class CLIBasicTests: XCTestCase {
-    static let commands = ["ports", "nodes", "send-text", "watch", "record", "decode"]
+    static let commands = ["ports", "nodes", "send-text", "watch", "record", "decode", "channel-psk", "channel-name"]
 
     override func setUpWithError() throws {
         _ = try CLIProcess.requireBinary()

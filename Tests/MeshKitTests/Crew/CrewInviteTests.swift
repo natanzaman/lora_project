@@ -139,13 +139,10 @@ final class CrewInviteTests: XCTestCase {
     }
 
     func testBadKey() {
-        let std = testKeyBytes.base64EncodedString()  // 44 chars incl. '=', standard alphabet
-        XCTAssertEqual(std.count, 44)
-        assertDecodeFails(qr(k: std), .badKey)  // padded
         assertDecodeFails(qr(k: ""), .badKey)
         assertDecodeFails(qr(k: String(keyB64URL.dropLast())), .badKey)  // 42 chars -> 31 bytes
         assertDecodeFails(qr(k: keyB64URL + "A"), .badKey)  // 44 chars without padding -> 33 bytes
-        assertDecodeFails(qr(k: keyB64URL + "="), .badKey)
+        assertDecodeFails(qr(k: keyB64URL + "%3D"), .badKey)  // an escaped '=' reaches the key check
         assertDecodeFails(qr(k: String(repeating: "A", count: 44)), .badKey)
         assertDecodeFails(qr(k: String(repeating: "A", count: 42)), .badKey)
         assertDecodeFails(qr(k: String(repeating: "A", count: 41)), .badKey)  // 41 % 4 == 1
@@ -206,8 +203,49 @@ final class CrewInviteTests: XCTestCase {
         XCTAssertEqual(try name("%25"), "%")
         XCTAssertEqual(try name("%F0%9F%98%80"), "\u{1F600}")
         XCTAssertEqual(try name(String(repeating: "x", count: 32)), String(repeating: "x", count: 32))
-        XCTAssertEqual(try name("a=b=c"), "a=b=c", "only the first '=' splits name and value")
+        XCTAssertEqual(try name("a%3Db%3dc"), "a=b=c", "an escaped '=' is fine in the name")
         XCTAssertEqual(try name("%41%42"), "AB", "unreserved characters may be escaped")
+        XCTAssertEqual(try name("a b/c?d\u{00E9}"), "a b/c?d\u{00E9}", "raw space, '/', '?' and non-ASCII are accepted")
+    }
+
+    // MARK: strict split (spec 8): exactly one '=' per item
+
+    func testRawEqualsInsideAnyValueIsMalformed() {
+        let std = testKeyBytes.base64EncodedString()  // 44 chars ending in '=', standard alphabet
+        XCTAssertEqual(std.count, 44)
+        XCTAssertTrue(std.hasSuffix("="))
+        assertDecodeFails(qr(k: std), .malformed)  // padded key: the split fails before the key check
+        assertDecodeFails(qr(k: keyB64URL + "="), .malformed)
+        assertDecodeFails(qr(n: "a=b"), .malformed)
+        assertDecodeFails(qr(n: "a=b=c"), .malformed)
+        assertDecodeFails(qr(n: "="), .malformed)
+        assertDecodeFails(qr(v: "1="), .malformed)
+        assertDecodeFails(qr(v: "=1"), .malformed)
+        assertDecodeFails(qr(id: keyIdHex + "="), .malformed)
+        assertDecodeFails(qr() + "&x=a=b", .malformed)  // ignored parameters too
+        assertDecodeFails(qr() + "&x==", .malformed)
+        assertDecodeFails(qr() + "&==", .malformed)
+        // The split runs before the field checks, so it beats an unsupported version or a missing field.
+        assertDecodeFails(qr(v: "2", k: std), .malformed)
+        assertDecodeFails("festymesh://join?v=1&n=a=b", .malformed)
+    }
+
+    func testParameterNamesAreNeverPercentDecoded() throws {
+        // `%76` is an unknown parameter named "%76", not `v`.
+        assertDecodeFails("festymesh://join?%76=1&id=\(keyIdHex)&k=\(keyB64URL)&n=Crew", .missingField)
+        assertDecodeFails("festymesh://join?v=1&id=\(keyIdHex)&k=\(keyB64URL)&%6E=Crew", .missingField)
+        XCTAssertEqual(try CrewInvite(parsing: qr() + "&%76=2").crewName, "Crew", "unknown, so ignored")
+        // So it is not a duplicate of `v` either, but it is a duplicate of itself.
+        XCTAssertNoThrow(try CrewInvite(parsing: qr() + "&%76=1"))
+        assertDecodeFails(qr() + "&%76=1&%76=1", .malformed)
+        XCTAssertNoThrow(try CrewInvite(parsing: qr() + "&%76=1&%56=1"), "names are byte-exact, case included")
+    }
+
+    func testEncoderEscapesEqualsAndAmpersand() throws {
+        let s = try CrewInvite(crewKey: key, crewName: "a=b&c").encoded()
+        XCTAssertTrue(s.hasSuffix("&n=a%3Db%26c"), s)
+        XCTAssertEqual(s.filter { $0 == "=" }.count, 4, "one '=' per parameter, none inside a value")
+        XCTAssertEqual(try CrewInvite(parsing: s).crewName, "a=b&c")
     }
 
     func testBadName() {
@@ -254,9 +292,9 @@ final class CrewInviteTests: XCTestCase {
                        ["badScheme", "malformed", "missingField", "unsupportedVersion", "badKey", "keyIdMismatch", "badName"])
     }
 
-    func testCodable() throws {
+    /// The replacement for Codable: the invite string is what gets stored.
+    func testEncodedStringIsTheStorageFormat() throws {
         let invite = CrewInvite(crewKey: key, crewName: "Crew \u{2615}")
-        let back = try JSONDecoder().decode(CrewInvite.self, from: try JSONEncoder().encode(invite))
-        XCTAssertEqual(back, invite)
+        XCTAssertEqual(try CrewInvite(parsing: try invite.encoded()), invite)
     }
 }

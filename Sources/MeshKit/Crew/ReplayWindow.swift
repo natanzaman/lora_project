@@ -32,6 +32,7 @@ public struct ReplayWindow: Sendable, Codable, Equatable {
     private var entries: [Key: Entry] = [:]
     private var nextSeq: UInt64 = 0
 
+    /// Capacity 0 (store nothing) exists for tests only; a stored window with it is rejected on load.
     public init(capacity: Int = 4096) {
         self.capacity = max(0, capacity)
     }
@@ -73,16 +74,50 @@ public struct ReplayWindow: Sendable, Codable, Equatable {
 
     // MARK: Codable (entries as a flat list: struct keys make poor JSON dictionaries)
 
+    /// No real window gets near this; above it, `&+=` could wrap within reach.
+    static let maxStoredNextSeq = UInt64(Int64.max)
+
     private enum CodingKeys: String, CodingKey {
         case capacity, nextSeq, entries
     }
 
+    /// A stored window is validated, never trusted (spec section 9): anything that
+    /// could make a later `check` misbehave throws, and the caller starts empty.
+    /// Sequence numbers must be unique and below `nextSeq`, or new entries could
+    /// tie with or sort before stored ones and change eviction order, and
+    /// `nextSeq` must be at most 2^63 - 1 so later increments can never wrap.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        capacity = max(0, try c.decode(Int.self, forKey: .capacity))
-        nextSeq = try c.decode(UInt64.self, forKey: .nextSeq)
+        let capacity = try c.decode(Int.self, forKey: .capacity)
+        let nextSeq = try c.decode(UInt64.self, forKey: .nextSeq)
         let list = try c.decode([Entry].self, forKey: .entries)
-        for e in list { entries[Key(fromNode: e.fromNode, msgId: e.msgId)] = e }
+
+        guard nextSeq <= Self.maxStoredNextSeq else {
+            throw DecodingError.dataCorruptedError(forKey: .nextSeq, in: c, debugDescription: "nextSeq too large")
+        }
+
+        guard capacity > 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .capacity, in: c, debugDescription: "capacity must be positive")
+        }
+        guard list.count <= capacity else {
+            throw DecodingError.dataCorruptedError(forKey: .entries, in: c, debugDescription: "more entries than capacity")
+        }
+        var entries: [Key: Entry] = [:]
+        var seqs = Set<UInt64>()
+        for e in list {
+            guard e.seq < nextSeq else {
+                throw DecodingError.dataCorruptedError(forKey: .nextSeq, in: c, debugDescription: "entry seq not below nextSeq")
+            }
+            guard seqs.insert(e.seq).inserted else {
+                throw DecodingError.dataCorruptedError(forKey: .entries, in: c, debugDescription: "duplicate seq")
+            }
+            guard entries.updateValue(e, forKey: Key(fromNode: e.fromNode, msgId: e.msgId)) == nil else {
+                throw DecodingError.dataCorruptedError(forKey: .entries, in: c, debugDescription: "duplicate (fromNode, msgId)")
+            }
+        }
+        self.capacity = capacity
+        self.nextSeq = nextSeq
+        self.entries = entries
     }
 
     public func encode(to encoder: Encoder) throws {

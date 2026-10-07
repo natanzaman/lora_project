@@ -5,7 +5,7 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
 ## Layout
 - `Sources/MeshProto/`: generated SwiftProtobuf code (Meshtastic protobufs plus `festy_mesh.proto`). Never hand-edit; run `tools/gen-proto.sh`. Generated files are committed.
 - `Sources/MeshKit/`: UI-agnostic library (no SwiftUI). `Crew/` holds the crew key, QR payload, envelope crypto and replay window. `Transport/` (`MeshTransport` protocol, `StreamFramer`, `SerialTransport`, `MockTransport`, `RecordingTransport`), `Session/` (handshake, NodeDB, acks, reconnect), `Delivery/` (`DeliveryEngine`: queue, retry, receipts), `Location/` (node/phone sources and selector). Later: `NodeConfig.swift`, BLE transport.
-- `Sources/meshctl/`: macOS CLI for desktop tests (`ports`, `nodes`, `send-text`, `watch`, `record`, `decode`). Never point tests at a real `/dev/cu.*` port; use ptys.
+- `Sources/meshctl/`: macOS CLI for desktop tests (`ports`, `nodes`, `send-text`, `watch`, `record`, `decode`, `channel-psk`, `channel-name`). Pass the crew link with `--crew-file PATH|-`; `--crew` is development only and warns. Never point tests at a real `/dev/cu.*` port; use ptys.
 - `proto/meshtastic/`: git submodule pinned to Meshtastic protobufs `v2.8.1`. `proto/festy_mesh.proto`: our schema.
 - `spec/PROTOCOL.md` + `spec/vectors/*.json`: the over-the-air contract an Android client implements. **The spec is normative; fix the spec first, then the code.**
 - `tools/ref_python/`: independent Python reference implementation and vector checker (venv in `.venv`, gitignored). `tools/vectors/generate.py` writes `spec/vectors/` from the spec.

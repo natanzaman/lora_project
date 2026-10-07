@@ -36,9 +36,22 @@ class Reporter:
         self.cases = 0
         self.groups: dict[str, int] = {}
         self.failures: list[str] = []
+        self.names: set[str] = set()
 
     def fail(self, case: str, what: str, expected: Any, got: Any) -> None:
         self.failures.append(f"FAIL {self.fname} [{case}] {what}: expected {expected!r}, got {got!r}")
+
+    def name_of(self, case: Any) -> str:
+        """The case's name; spec 10: a string, unique within the file (across all groups)."""
+        name = case.get("name") if isinstance(case, dict) else None
+        if not isinstance(name, str) or not name:
+            label = str(name)
+            self.fail(label, "case name", "a non-empty string", name)
+            return label
+        if name in self.names:
+            self.fail(name, "case name", "unique within the file", "duplicate")
+        self.names.add(name)
+        return name
 
     def run(self, case: str, fn: Callable[[], None], group: str) -> None:
         """Run one case; any exception that is not a recorded mismatch is itself a failure."""
@@ -153,21 +166,31 @@ def expect_error(rep: Reporter, case: str, exc_type: type, code: str, fn: Callab
 
 def check_crew_key(data: dict, rep: Reporter) -> None:
     for case in get(data, "cases"):
-        name = str(case.get("name"))
+        name = rep.name_of(case)
 
         def one(case: dict = case, name: str = name) -> None:
             key = crew_key_of(case)
-            expect_eq(rep, name, "key_id", get(case, "key_id"), key.key_id_hex)
-            key_id_int(case["key_id"])
-            expect_eq(rep, name, "envelope_key", get(case, "envelope_key"), key.envelope_key.hex())
+            key_id_int(get(case, "key_id"))
+            expect_eq(rep, name, "key_id", case["key_id"], key.key_id_hex)
+            vec_psk = hexbytes(get(case, "channel_psk"), "channel_psk", 32)
+            vec_env = hexbytes(get(case, "envelope_key"), "envelope_key", 32)
+            expect_eq(rep, name, "channel_psk", vec_psk.hex(), key.channel_psk.hex())
+            expect_eq(rep, name, "envelope_key", vec_env.hex(), key.envelope_key.hex())
             expect_eq(rep, name, "channel_name", get(case, "channel_name"), key.channel_name)
+            # spec 2/10: the node's PSK, the envelope key and the crew key are all different
+            values = {"crew_key": key.key_bytes, "channel_psk": vec_psk, "envelope_key": vec_env}
+            labels = list(values)
+            for i, a in enumerate(labels):
+                for b in labels[i + 1:]:
+                    if values[a] == values[b]:
+                        rep.fail(name, f"{a} vs {b}", "different", "equal")
 
         rep.run(name, one, "cases")
 
 
 def check_envelope(data: dict, rep: Reporter) -> None:
     for case in get(data, "seal_open"):
-        name = str(case.get("name"))
+        name = rep.name_of(case)
 
         def seal_open(case: dict = case, name: str = name) -> None:
             key = crew_key_of(case)
@@ -196,7 +219,7 @@ def check_envelope(data: dict, rep: Reporter) -> None:
         rep.run(name, seal_open, "seal_open")
 
     for case in get(data, "open_ok"):
-        name = str(case.get("name"))
+        name = rep.name_of(case)
 
         def open_ok(case: dict = case, name: str = name) -> None:
             key = crew_key_of(case)
@@ -213,7 +236,7 @@ def check_envelope(data: dict, rep: Reporter) -> None:
         rep.run(name, open_ok, "open_ok")
 
     for case in get(data, "open_errors"):
-        name = str(case.get("name"))
+        name = rep.name_of(case)
 
         def open_err(case: dict = case, name: str = name) -> None:
             key = crew_key_of(case)
@@ -225,7 +248,7 @@ def check_envelope(data: dict, rep: Reporter) -> None:
         rep.run(name, open_err, "open_errors")
 
     for case in get(data, "seal_errors"):
-        name = str(case.get("name"))
+        name = rep.name_of(case)
 
         def seal_err(case: dict = case, name: str = name) -> None:
             key = crew_key_of(case)
@@ -249,7 +272,7 @@ def check_envelope(data: dict, rep: Reporter) -> None:
 
 def check_qr(data: dict, rep: Reporter) -> None:
     for case in get(data, "encode"):
-        name = str(case.get("name"))
+        name = rep.name_of(case)
 
         def enc(case: dict = case, name: str = name) -> None:
             key = crew_key_of(case)
@@ -258,19 +281,20 @@ def check_qr(data: dict, rep: Reporter) -> None:
         rep.run(name, enc, "encode")
 
     for case in get(data, "decode_ok"):
-        name = str(case.get("name"))
+        name = rep.name_of(case)
 
         def dec(case: dict = case, name: str = name) -> None:
             key, crew_name = qr.decode_invite(get(case, "qr"))
             expect_eq(rep, name, "crew_key", get(case, "crew_key"), key.key_bytes.hex())
             expect_eq(rep, name, "key_id", get(case, "key_id"), key.key_id_hex)
             key_id_int(case["key_id"])
-            expect_eq(rep, name, "crew_name", get(case, "crew_name"), crew_name)
+            # compared as UTF-8 bytes (spec 10)
+            expect_eq(rep, name, "crew_name", get(case, "crew_name").encode("utf-8"), crew_name.encode("utf-8"))
 
         rep.run(name, dec, "decode_ok")
 
     for case in get(data, "decode_errors"):
-        name = str(case.get("name"))
+        name = rep.name_of(case)
 
         def dec_err(case: dict = case, name: str = name) -> None:
             expect_error(rep, name, qr.InviteError, get(case, "expect_error"),
@@ -287,7 +311,7 @@ def check_replay(data: dict, rep: Reporter) -> None:
     rep.run("constants", consts, "constants")
 
     for sc in get(data, "scenarios"):
-        name = str(sc.get("name"))
+        name = rep.name_of(sc)
 
         def scenario(sc: dict = sc, name: str = name) -> None:
             win = replay.ReplayWindow(capacity=jint(get(sc, "capacity"), "capacity"))
@@ -308,10 +332,10 @@ def check_replay(data: dict, rep: Reporter) -> None:
 # Anti-vacuity floor: a vector file that shrinks (or a group that silently
 # disappears) must fail, not pass with zero cases.
 MINIMUMS: dict[str, dict[str, int]] = {
-    "crew_key.json": {"cases": 8},
-    "envelope.json": {"seal_open": 20, "open_ok": 20, "open_errors": 50, "seal_errors": 15},
-    "qr.json": {"encode": 9, "decode_ok": 20, "decode_errors": 50},
-    "replay.json": {"scenarios": 10},
+    "crew_key.json": {"cases": 11},
+    "envelope.json": {"seal_open": 35, "open_ok": 46, "open_errors": 152, "seal_errors": 27},
+    "qr.json": {"encode": 17, "decode_ok": 38, "decode_errors": 97},
+    "replay.json": {"scenarios": 19},
 }
 
 CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {

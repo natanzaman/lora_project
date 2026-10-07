@@ -67,12 +67,29 @@ def envelope_key(key: bytes) -> bytes:
     return hkdf(key, "festy-mesh/v1/envelope-key", 32)
 
 
+def channel_psk(key: bytes) -> bytes:
+    return hkdf(key, "festy-mesh/v1/channel-psk", 32)
+
+
 def key_id(key: bytes) -> int:
     return int.from_bytes(hkdf(key, "festy-mesh/v1/key-id", 4), "big")
 
 
 def hx(b: bytes) -> str:
     return b.hex()
+
+
+def vpad(n: int, length: int) -> bytes:
+    """Varint for n padded to `length` bytes with redundant continuation bytes (non-minimal)."""
+    v = varint(n)
+    assert len(v) <= length <= 10
+    if len(v) == length:
+        return v
+    return v[:-1] + bytes([v[-1] | 0x80]) + b"\x80" * (length - len(v) - 1) + b"\x00"
+
+
+# 10-byte varint whose 10th byte is 0x02: the value would need 65 bits (spec 3.2 rule 1).
+VARINT_OVERFLOW = b"\xff" * 9 + b"\x02"
 
 
 def det(label: str, n: int) -> bytes:
@@ -174,6 +191,257 @@ def seal_raw_body(key, from_node, type_id, plaintext, nonce, *, kid=None):
     return env_bytes(1, type_id, kid, nonce, ct), ct
 
 
+# ---------------------------------------------------------------- oracle
+# A straight transcription of spec sections 3.2, 3.3, 5, 7 and 8, used only to
+# cross-check the expectations written by hand below (like `Model` for replay).
+
+
+class Violation(Exception):
+    pass
+
+
+def o_varint(b, i):
+    val = 0
+    for k in range(10):
+        if i >= len(b):
+            raise Violation("input ends inside a varint")
+        c = b[i]
+        i += 1
+        val |= (c & 0x7F) << (7 * k)
+        if not c & 0x80:
+            if val >= 1 << 64:
+                raise Violation("varint above 2^64 - 1")
+            return val, i
+    raise Violation("varint longer than 10 bytes")
+
+
+def o_fields(b):
+    """Yields (field, wire, value) in order; raises Violation at the first broken field."""
+    i = 0
+    while i < len(b):
+        t, i = o_varint(b, i)
+        f, w = t >> 3, t & 7
+        if f == 0 or f >= 1 << 29:
+            raise Violation("field number out of range")
+        if w == 0:
+            v, i = o_varint(b, i)
+        elif w in (1, 5):
+            n = 8 if w == 1 else 4
+            if len(b) - i < n:
+                raise Violation("input ends inside a fixed value")
+            v, i = b[i:i + n], i + n
+        elif w == 2:
+            n, i = o_varint(b, i)
+            if n > len(b) - i:
+                raise Violation("length runs past the end")
+            v, i = b[i:i + n], i + n
+        else:
+            raise Violation("wire type %d" % w)
+        yield f, w, v
+
+
+def o_message(b, schema, repeated=(), strings=()):
+    out = {}
+    for f, w, v in o_fields(b):
+        if f not in schema:
+            continue
+        if w != schema[f]:
+            raise Violation("wrong wire type for field %d" % f)
+        if f in strings:
+            try:
+                v = v.decode("utf-8")  # strict: rejects overlong, surrogates, > U+10FFFF
+            except UnicodeDecodeError:
+                raise Violation("invalid UTF-8")
+        if f in repeated:
+            out.setdefault(f, []).append(v)
+        else:
+            out[f] = v
+    return out
+
+
+def o_body(type_id, pt):
+    """Returns (type_name, body with int msg_ids); raises Violation or ValueError('invalidBody')."""
+    if type_id == 1:
+        m = o_message(pt, {1: 0, 2: 2}, strings=(2,))
+        body = {"sent_at_ms": m.get(1, 0), "text": m.get(2, "")}
+        ok = 1 <= len(body["text"].encode()) <= 180
+        name = "text"
+    elif type_id == 2:
+        m = o_message(pt, {1: 0, 2: 2}, repeated=(2,))
+        entries = []
+        for e in m.get(2, []):
+            r = o_message(e, {1: 5, 2: 1})
+            entries.append({"from_node": struct.unpack("<I", r.get(1, bytes(4)))[0],
+                            "msg_id": struct.unpack("<Q", r.get(2, bytes(8)))[0]})
+        body = {"sent_at_ms": m.get(1, 0), "receipts": entries}
+        ok = 1 <= len(entries) <= 10
+        name = "receipts"
+    else:
+        m = o_message(pt, {1: 0, 2: 2, 3: 2, 4: 5}, strings=(2, 3))
+        body = {"sent_at_ms": m.get(1, 0), "uid": m.get(2, ""), "display_name": m.get(3, ""),
+                "node_num": struct.unpack("<I", m.get(4, bytes(4)))[0]}
+        ok = (1 <= len(body["uid"].encode()) <= 64 and 1 <= len(body["display_name"].encode()) <= 32
+              and body["node_num"] != 0)
+        name = "roster_announce"
+    if not (body["sent_at_ms"] < 1 << 42 and ok):
+        raise ValueError("invalidBody")
+    return name, body
+
+
+def oracle_open(key, from_node, env):
+    """Returns (type_name, msg_id, body) or an error string."""
+    schema = {1: 0, 2: 0, 3: 5, 4: 2, 5: 2}
+    versions, fields = [], {}
+    try:
+        for f, w, v in o_fields(env):
+            if f in schema:
+                if w != schema[f]:
+                    raise Violation("wrong wire type")
+                if f == 1:
+                    versions.append(v)
+                fields[f] = v
+    except Violation:
+        return "unsupportedVersion" if versions and versions[-1] != 1 else "malformed"
+    if fields.get(1, 0) != 1:
+        return "unsupportedVersion"
+    t = fields.get(2, 0)
+    if t not in (1, 2, 3):
+        return "unknownType"
+    nonce = fields.get(4, b"")
+    if len(nonce) != 12:
+        return "badNonceLength"
+    if struct.unpack("<I", fields.get(3, bytes(4)))[0] != key_id(key):
+        return "keyIdMismatch"
+    ct = fields.get(5, b"")
+    if len(ct) < 17:
+        return "ciphertextTooShort"
+    try:
+        pt = AESGCM(envelope_key(key)).decrypt(nonce, ct, aad(1, t, key_id(key), from_node))
+    except Exception:
+        return "authFailed"
+    try:
+        name, body = o_body(t, pt)
+    except Violation:
+        return "malformedBody"
+    except ValueError:
+        return "invalidBody"
+    return name, int.from_bytes(nonce[:8], "big"), body
+
+
+def oracle_seal_error(type_name, body, nonce):
+    ts = body["sent_at_ms"]
+    if type_name == "text":
+        ok = 1 <= len(body["text"].encode()) <= 180
+    elif type_name == "receipts":
+        ok = 1 <= len(body["receipts"]) <= 10
+    else:
+        ok = (1 <= len(body["uid"].encode()) <= 64 and 1 <= len(body["display_name"].encode()) <= 32
+              and body["node_num"] != 0)
+    if not (0 <= ts < 1 << 42 and ok):
+        return "invalidBody"
+    if len(nonce) != 12:
+        return "badNonceLength"
+    return None
+
+
+def oracle_qr(s):
+    """Returns (key, key_id, name) or an error string (spec section 8, steps in table order)."""
+    prefix = "festymesh://join?"
+    if not s.startswith(prefix):
+        return "badScheme"
+    if "#" in s:
+        return "malformed"
+    params = {}
+    for item in s[len(prefix):].split("&"):
+        if item.count("=") != 1:
+            return "malformed"
+        name, value = item.split("=")
+        if not name or name in params:
+            return "malformed"
+        params[name] = value
+    if any(p not in params for p in ("v", "id", "k", "n")):
+        return "missingField"
+    if params["v"] != "1":
+        return "unsupportedVersion"
+    k = params["k"]
+    if len(k) != 43 or any(c not in B64URL_ALPHABET for c in k):
+        return "badKey"
+    import base64
+
+    key = base64.urlsafe_b64decode(k + "=")
+    assert len(key) == 32
+    kid = params["id"]
+    if len(kid) != 8 or any(c not in "0123456789abcdefABCDEF" for c in kid):
+        return "malformed"
+    if int(kid, 16) != key_id(key):
+        return "keyIdMismatch"
+    raw, n, i = b"", params["n"], 0
+    while i < len(n):
+        if n[i] == "%":
+            hx2 = n[i + 1:i + 3]
+            if len(hx2) != 2 or any(c not in "0123456789abcdefABCDEF" for c in hx2):
+                return "badName"
+            raw += bytes([int(hx2, 16)])
+            i += 3
+        else:
+            raw += n[i].encode("utf-8")
+            i += 1
+    try:
+        name = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "badName"
+    if not 1 <= len(raw) <= 32 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in name):
+        return "badName"
+    return key, key_id(key), name
+
+
+B64URL_ALPHABET = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+
+
+def json_body_to_ints(type_name, b):
+    if type_name != "receipts":
+        return dict(b)
+    return {"sent_at_ms": b["sent_at_ms"],
+            "receipts": [{"from_node": r["from_node"], "msg_id": int(r["msg_id"], 16)} for r in b["receipts"]]}
+
+
+def verify_envelope(doc):
+    """Every hand-written expectation must match the oracle."""
+    for c in doc["seal_open"]:
+        key, nonce = bytes.fromhex(c["crew_key"]), bytes.fromhex(c["nonce"])
+        assert oracle_seal_error(c["type"], json_body_to_ints(c["type"], c["body"]), nonce) is None, c["name"]
+        got = oracle_open(key, c["from_node"], bytes.fromhex(c["envelope"]))
+        assert got == (c["type"], int(c["msg_id"], 16), json_body_to_ints(c["type"], c["body"])), (c["name"], got)
+    for c in doc["open_ok"]:
+        got = oracle_open(bytes.fromhex(c["crew_key"]), c["from_node"], bytes.fromhex(c["envelope"]))
+        assert got == (c["type"], int(c["msg_id"], 16), json_body_to_ints(c["type"], c["body"])), (c["name"], got)
+    for c in doc["open_errors"]:
+        got = oracle_open(bytes.fromhex(c["crew_key"]), c["from_node"], bytes.fromhex(c["envelope"]))
+        assert got == c["expect_error"], (c["name"], got, c["expect_error"])
+    for c in doc["seal_errors"]:
+        got = oracle_seal_error(c["type"], json_body_to_ints(c["type"], c["body"]), bytes.fromhex(c["nonce"]))
+        assert got == c["expect_error"], (c["name"], got)
+
+
+def verify_qr(doc):
+    for c in doc["decode_ok"]:
+        got = oracle_qr(c["qr"])
+        assert got == (bytes.fromhex(c["crew_key"]), int(c["key_id"], 16), c["crew_name"]), (c["name"], got)
+    for c in doc["decode_errors"]:
+        assert oracle_qr(c["qr"]) == c["expect_error"], (c["name"], oracle_qr(c["qr"]), c["expect_error"])
+    for c in doc["encode"]:
+        got = oracle_qr(c["qr"])
+        assert got == (bytes.fromhex(c["crew_key"]), key_id(bytes.fromhex(c["crew_key"])), c["crew_name"]), c["name"]
+
+
+def assert_unique_names(name, lists):
+    seen = set()
+    for lst in lists:
+        for c in lst:
+            assert c["name"] not in seen, (name, c["name"])
+            seen.add(c["name"])
+
+
 # ---------------------------------------------------------------- keys
 
 K1 = bytes(range(32))
@@ -181,33 +449,36 @@ K2 = bytes(0xFF - i for i in range(32))
 K3 = det("key3", 32)
 K4 = bytes(32)  # all zero: legal, if silly
 KEYS = [K1, K2, K3, K4]
+# keyId == 0 (spec 2): found by search over b"festy-mesh/keyid0/test/." + 8-byte BE counter.
+K0 = b"festy-mesh/keyid0/test/." + (4280099403).to_bytes(8, "big")
+# keyIds with leading zero bytes, from the review: SHA-256 of b"proposal-crew-key-<n>".
+KZ4 = hashlib.sha256(b"proposal-crew-key-88113").digest()  # keyId 00003fa3
+KZ2 = hashlib.sha256(b"proposal-crew-key-121").digest()  # keyId 0040da74
+assert key_id(K0) == 0 and key_id(KZ4) == 0x00003FA3 and key_id(KZ2) == 0x0040DA74
 
 # ---------------------------------------------------------------- crew_key.json
 
 
+def crew_case(name, k):
+    psk, ek = channel_psk(k), envelope_key(k)
+    assert len({k, psk, ek}) == 3, name
+    return {
+        "name": name,
+        "crew_key": hx(k),
+        "key_id": f"{key_id(k):08x}",
+        "channel_psk": hx(psk),
+        "envelope_key": hx(ek),
+        "channel_name": f"fm{key_id(k):08x}",
+    }
+
+
 def gen_crew_key():
-    cases = []
-    for i, k in enumerate(KEYS, 1):
-        cases.append(
-            {
-                "name": f"key{i}",
-                "crew_key": hx(k),
-                "key_id": f"{key_id(k):08x}",
-                "envelope_key": hx(envelope_key(k)),
-                "channel_name": f"fm{key_id(k):08x}",
-            }
-        )
-    for i in range(5, 9):
-        k = det(f"crewkey{i}", 32)
-        cases.append(
-            {
-                "name": f"random{i}",
-                "crew_key": hx(k),
-                "key_id": f"{key_id(k):08x}",
-                "envelope_key": hx(envelope_key(k)),
-                "channel_name": f"fm{key_id(k):08x}",
-            }
-        )
+    cases = [crew_case(f"key{i}", k) for i, k in enumerate(KEYS, 1)]
+    cases += [crew_case(f"random{i}", det(f"crewkey{i}", 32)) for i in range(5, 9)]
+    cases.append(crew_case("key_id_zero", K0))
+    cases.append(crew_case("key_id_two_leading_zero_bytes", KZ4))
+    cases.append(crew_case("key_id_one_leading_zero_byte", KZ2))
+    assert cases[-3]["channel_name"] == "fm00000000"
     return {"format": 1, "cases": cases}
 
 
@@ -250,7 +521,6 @@ def gen_seal_open():
     c.append(mk_seal_open("text_ts_zero_omitted", K1, 7, "text", T(0, "no timestamp field on the wire")))
     c.append(mk_seal_open("text_ts_max", K3, 0xFFFFFFFF, "text", T(TS_MAX, "end of the 2^42 range")))
     c.append(mk_seal_open("text_ts_one", K3, 42, "text", T(1, "tiny timestamp, one byte varint")))
-    c.append(mk_seal_open("text_from_node_zero", K1, 0, "text", T(TS, "from_node 0 is legal for the AAD")))
     c.append(mk_seal_open("text_unicode_mixed", K2, 0xDEADBEEF, "text", T(TS, "Café ☕ 你好 мир \U0001F389")))
     c.append(mk_seal_open("text_max_180_ascii", K1, 0x1234ABCD, "text", T(TS, ("0123456789" * 18))))
     assert len(("0123456789" * 18).encode()) == 180
@@ -436,6 +706,11 @@ def gen_open_ok():
     body_case("body_roster_fields_shuffled", "roster_announce",
               f_fixed32(4, 9) + f_ld(3, b"Zoe") + f_varint(1, TS) + f_ld(2, b"uid-zoe"),
               {"sent_at_ms": TS, "uid": "uid-zoe", "display_name": "Zoe", "node_num": 9}, "b9")
+    # "known" is per message (section 3.2 rule 5): roster's field numbers are unknown in a TextBody
+    body_case("body_text_roster_field_numbers_are_unknown", "text",
+              f_varint(1, TS) + f_ld(2, b"hi") + f_ld(3, b"\xff") + f_varint(4, 5), tb, "b10")
+    body_case("body_receipts_text_field_number_in_entry_is_unknown", "receipts",
+              f_varint(1, TS) + f_ld(2, f_fixed32(1, 5) + f_fixed64(2, 6) + f_ld(3, b"\xff")) + f_ld(2, f_fixed32(1, 7) + f_fixed64(2, 8)), rb, "b11")
     return out
 
 
@@ -471,21 +746,26 @@ def gen_seal_errors():
     add("roster_name_empty", "roster_announce", {"sent_at_ms": TS, "uid": "u", "display_name": "", "node_num": 1}, "invalidBody")
     add("roster_name_33_bytes", "roster_announce", {"sent_at_ms": TS, "uid": "u", "display_name": "n" * 33, "node_num": 1}, "invalidBody")
     add("roster_node_num_zero", "roster_announce", {"sent_at_ms": TS, "uid": "u", "display_name": "n", "node_num": 0}, "invalidBody")
-    add("nonce_11_bytes", "text", T("hello"), "badNonceLength", nonce[:11])
-    add("nonce_13_bytes", "text", T("hello"), "badNonceLength", nonce + b"\x00")
-    add("nonce_empty", "text", T("hello"), "badNonceLength", b"")
+    add("seal_nonce_11_bytes", "text", T("hello"), "badNonceLength", nonce[:11])
+    add("seal_nonce_13_bytes", "text", T("hello"), "badNonceLength", nonce + b"\x00")
+    add("seal_nonce_empty", "text", T("hello"), "badNonceLength", b"")
     add("invalid_body_wins_over_bad_nonce", "text", T(""), "invalidBody", nonce[:11])
     return out
 
 
 def gen_envelope():
-    return {
+    doc = {
         "format": 1,
         "seal_open": gen_seal_open(),
         "open_ok": gen_open_ok(),
         "open_errors": gen_open_errors(),
         "seal_errors": gen_seal_errors(),
     }
+    add_review_envelope(doc)
+    add_draft2_envelope(doc)
+    assert_unique_names("envelope", [doc[k] for k in ("seal_open", "open_ok", "open_errors", "seal_errors")])
+    verify_envelope(doc)
+    return doc
 
 
 # ---------------------------------------------------------------- qr.json
@@ -524,7 +804,7 @@ def gen_qr():
     for n, k, nm in names:
         s = qr(k, nm)
         encode.append({"name": n, "crew_key": hx(k), "crew_name": nm, "qr": s})
-        decode_ok.append({"name": n, "qr": s, "crew_key": hx(k), "key_id": f"{key_id(k):08x}", "crew_name": nm})
+        decode_ok.append({"name": "decode_" + n, "qr": s, "crew_key": hx(k), "key_id": f"{key_id(k):08x}", "crew_name": nm})
 
     k, nm = K1, "Crew"
     base = qr(k, nm)
@@ -582,7 +862,8 @@ def gen_qr():
     e("version_percent_encoded_not_decoded", base.replace("v=1", "v=%31"), "unsupportedVersion")
     e("version_beats_bad_key", base.replace("v=1", "v=2").replace(kb, "short"), "unsupportedVersion")
     # key
-    e("key_padded", base.replace(f"k={kb}", f"k={kb}="), "badKey")
+    # a raw '=' inside a value fails the split step (spec 8), before any key check
+    e("key_padded", base.replace(f"k={kb}", f"k={kb}="), "malformed")
     e("key_standard_alphabet_plus", base.replace(f"k={kb}", f"k={'+' + kb[1:]}"), "badKey")
     e("key_standard_alphabet_slash", base.replace(f"k={kb}", f"k={'/' + kb[1:]}"), "badKey")
     e("key_42_chars", base.replace(f"k={kb}", f"k={kb[:-1]}"), "badKey")
@@ -613,7 +894,12 @@ def gen_qr():
     e("name_invalid_utf8_ff", base.replace("n=Crew", "n=a%FFb"), "badName")
     e("name_invalid_utf8_truncated_sequence", base.replace("n=Crew", "n=a%C3"), "badName")
     e("name_overlong_encoding", base.replace("n=Crew", "n=%C0%AF"), "badName")
-    return {"format": 1, "encode": encode, "decode_ok": decode_ok, "decode_errors": E}
+    doc = {"format": 1, "encode": encode, "decode_ok": decode_ok, "decode_errors": E}
+    add_review_qr(doc)
+    add_draft2_qr(doc)
+    assert_unique_names("qr", [doc[k] for k in ("encode", "decode_ok", "decode_errors")])
+    verify_qr(doc)
+    return doc
 
 
 # ---------------------------------------------------------------- replay.json
@@ -726,7 +1012,520 @@ def gen_replay():
         (NOW, 0, 0, NOW, "duplicate", 2),
         (NOW, 0, 0x8000000000000000, NOW, "accept", 3),
     ])
+    add_review_replay(scenario)
+    assert_unique_names("replay", [scenarios])
     return {"format": 1, "max_age_ms": MAX_AGE_MS, "max_future_ms": MAX_FUTURE_MS, "scenarios": scenarios}
+
+
+# ---------------------------------------------------------------- review cases and Draft 2
+# Cases adopted from the spec-conformance review (tools/validation_proposals/, names
+# without the "proposal-" prefix) and cases pinning the Draft 2 decisions. Bytes are
+# built here with this file's primitives; every expectation is written by hand from
+# the spec and then checked against the oracle above.
+
+FN = 0x1234ABCD
+KID1_LE = struct.pack("<I", key_id(K1))
+TEXT_BODY = {"sent_at_ms": TS, "text": "adversarial"}
+
+
+def rv_nonce(name):
+    return det("review-nonce/" + name, 12)
+
+
+def fv(v):
+    return f_varint(1, v)
+
+
+def ft(t):
+    return f_varint(2, t)
+
+
+def fk(le):
+    return tag(3, 5) + le
+
+
+def fnc(n):
+    return f_ld(4, n)
+
+
+def fct(c):
+    return f_ld(5, c)
+
+
+def sealed_ct(name, type_id=1, pt=None, key=K1, from_node=FN, aad_override=None):
+    """(nonce, ciphertext) for plaintext `pt` sealed honestly, or under an overridden AAD."""
+    n = rv_nonce(name)
+    if pt is None:
+        pt = enc_text(TEXT_BODY)
+    a = aad_override if aad_override is not None else aad(1, type_id, key_id(key), from_node)
+    return n, AESGCM(envelope_key(key)).encrypt(n, pt, a)
+
+
+class Collector:
+    def __init__(self, doc):
+        self.doc = doc
+
+    def seal_open(self, name, key, from_node, type_name, body):
+        c = mk_seal_open(name, key, from_node, type_name, body)
+        self.doc["seal_open"].append(c)
+        return c
+
+    def ok(self, name, env, type_name, body, nonce, key=K1, from_node=FN):
+        self.doc["open_ok"].append({"name": name, "crew_key": hx(key), "from_node": from_node, "envelope": hx(env),
+                                    "type": type_name, "msg_id": f"{int.from_bytes(nonce[:8], 'big'):016x}",
+                                    "body": body_json(type_name, body)})
+
+    def body_ok(self, name, type_name, pt, body, key=K1):
+        t = TYPES[type_name]
+        n, ct = sealed_ct(name, type_id=t, pt=pt, key=key)
+        kid = key_id(key)
+        env = fv(1) + ft(t) + (fk(struct.pack("<I", kid)) if kid else b"") + fnc(n) + fct(ct)
+        self.ok(name, env, type_name, body, n, key=key)
+
+    def err(self, name, env, code, key=K1, from_node=FN):
+        self.doc["open_errors"].append(err_case(name, key, from_node, env, code))
+
+    def body_err(self, name, type_name, pt, code, from_node_seal=FN):
+        t = TYPES[type_name]
+        n, ct = sealed_ct(name, type_id=t, pt=pt, from_node=from_node_seal)
+        self.err(name, fv(1) + ft(t) + fk(KID1_LE) + fnc(n) + fct(ct), code)
+
+    def seal_err(self, name, type_name, body, code, nonce=None, key=K1):
+        self.doc["seal_errors"].append({"name": name, "crew_key": hx(key), "from_node": FN,
+                                        "nonce": hx(rv_nonce(name) if nonce is None else nonce),
+                                        "type": type_name, "body": body_json(type_name, body),
+                                        "expect_error": code})
+
+
+def add_review_envelope(doc):
+    c = Collector(doc)
+    T = lambda text, ts=TS: {"sent_at_ms": ts, "text": text}
+
+    # seal_open
+    chk = {}
+    chk[232] = c.seal_open("text_180_bytes_ending_in_two_byte_char", K1, FN, "text", T("a" * 178 + "\u00e9"))
+    c.seal_open("text_nul_bom_noncharacter_kept", K1, FN, "text", T("a\u0000\ufeff\uffff\U0010ffff"))
+    c.seal_open("text_nfd_not_normalised", K1, FN, "text", T("Cafe\u0301"))
+    c.seal_open("text_c0_controls_allowed_in_text", K1, FN, "text", T("\u0001\u001b[0m\u007f"))
+    c.seal_open("roster_uid_64_and_name_32_bytes_multibyte", K1, FN, "roster_announce",
+                {"sent_at_ms": TS, "uid": "\u00e9" * 32, "display_name": "\u65e5" * 10 + "xy", "node_num": 0x80000000})
+    c.seal_open("receipts_ten_empty_entries", K1, FN, "receipts", {"sent_at_ms": TS, "receipts": [R(0, 0)] * 10})
+    z4 = c.seal_open("key_id_with_two_leading_zero_bytes", KZ4, FN, "text", T("zero-padded key id"))
+    c.seal_open("key_id_with_one_leading_zero_byte", KZ2, FN, "text", T("zero-padded key id"))
+    c.seal_open("text_ts_2pow42_minus_1_max_text_232", K1, 0xFFFFFFFF, "text", T("\U0001F600" * 45, TS_MAX))
+    c127 = c.seal_open("ciphertext_127_bytes_one_byte_length", K1, FN, "text", T("c" * 102))
+    c128 = c.seal_open("ciphertext_128_bytes_two_byte_length", K1, FN, "text", T("c" * 103))
+    assert chk[232]["envelope_length"] == 232
+    assert "1da33f0000" in z4["envelope"]
+    assert c127["envelope_length"] == 152 and len(c127["ciphertext"]) // 2 == 127 and "2a7f" in c127["envelope"]
+    assert c128["envelope_length"] == 154 and len(c128["ciphertext"]) // 2 == 128 and "2a8001" in c128["envelope"]
+
+    # seal_errors
+    c.seal_err("text_181_bytes_two_byte_char_straddles_limit", "text", T("a" * 179 + "\u00e9"), "invalidBody")
+    c.seal_err("text_181_bytes_four_byte_char_straddles_limit", "text", T("a" * 177 + "\U0001F600"), "invalidBody")
+    c.seal_err("roster_uid_65_bytes_multibyte", "roster_announce",
+               {"sent_at_ms": TS, "uid": "\u00e9" * 32 + "x", "display_name": "n", "node_num": 1}, "invalidBody")
+    c.seal_err("roster_name_33_bytes_multibyte", "roster_announce",
+               {"sent_at_ms": TS, "uid": "u", "display_name": "x" * 31 + "\u00e9", "node_num": 1}, "invalidBody")
+    c.seal_err("receipts_eleven_empty_entries", "receipts", {"sent_at_ms": TS, "receipts": [R(0, 0)] * 11}, "invalidBody")
+    c.seal_err("roster_ts_negative", "roster_announce",
+               {"sent_at_ms": -1, "uid": "u", "display_name": "n", "node_num": 1}, "invalidBody")
+    c.seal_err("receipts_ts_2pow42", "receipts", {"sent_at_ms": 1 << 42, "receipts": [R(1, 1)]}, "invalidBody")
+    c.seal_err("invalid_roster_wins_over_empty_nonce", "roster_announce",
+               {"sent_at_ms": TS, "uid": "u", "display_name": "n", "node_num": 0}, "invalidBody", nonce=b"")
+    c.seal_err("seal_nonce_16_bytes", "text", TEXT_BODY, "badNonceLength", nonce=bytes(range(16)))
+
+    # open_ok, envelope level
+    NB, CB = sealed_ct("env_base")
+    CANON = fv(1) + ft(1) + fk(KID1_LE) + fnc(NB) + fct(CB)
+    c.ok("review_canonical_base", CANON, "text", TEXT_BODY, NB)
+    n, ct = sealed_ct("ten_byte_varints")
+    c.ok("ten_byte_varints_for_version_and_type",
+         tag(1, 0) + vpad(1, 10) + tag(2, 0) + vpad(1, 10) + fk(KID1_LE) + fnc(n) + fct(ct), "text", TEXT_BODY, n)
+    n, ct = sealed_ct("non_minimal_tags")
+    c.ok("non_minimal_tag_varints",
+         vpad(0x08, 2) + varint(1) + vpad(0x10, 3) + varint(1) + vpad(0x1D, 5) + KID1_LE + vpad(0x22, 2) + varint(12) + n
+         + vpad(0x2A, 10) + varint(len(ct)) + ct, "text", TEXT_BODY, n)
+    n, ct = sealed_ct("dup_type")
+    c.ok("duplicate_type_last_wins_first_invalid", ft(4) + fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct), "text", TEXT_BODY, n)
+    n, ct = sealed_ct("dup_key_id")
+    c.ok("duplicate_key_id_last_wins_first_wrong",
+         fv(1) + ft(1) + fk(bytes(4)) + fk(KID1_LE) + fnc(n) + fct(ct), "text", TEXT_BODY, n)
+    n, ct = sealed_ct("dup_ct")
+    c.ok("duplicate_ciphertext_last_wins_first_short",
+         fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(b"\x01\x02") + fct(ct), "text", TEXT_BODY, n)
+    n, ct = sealed_ct("unknown_max_field")
+    c.ok("unknown_field_number_max_2pow29_minus_1",
+         fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct) + varint(((1 << 29) - 1) << 3) + varint(7), "text", TEXT_BODY, n)
+    n, ct = sealed_ct("unknown_u64max")
+    c.ok("unknown_varint_value_2pow64_minus_1",
+         fv(1) + ft(1) + tag(15, 0) + varint((1 << 64) - 1) + fk(KID1_LE) + fnc(n) + fct(ct), "text", TEXT_BODY, n)
+    n, ct = sealed_ct("unknown_ld_bytes")
+    c.ok("unknown_ld_field_with_invalid_utf8_and_zero_length",
+         fv(1) + ft(1) + f_ld(6, b"\xff\xfe\xc0") + f_ld(7, b"") + fk(KID1_LE) + fnc(n) + fct(ct), "text", TEXT_BODY, n)
+    big_body = {"sent_at_ms": TS_MAX, "text": "z" * 180}
+    n, ct = sealed_ct("over_233", pt=enc_text(big_body))
+    env = fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct)
+    assert len(env) == 232
+    env_big = env + f_ld(15, bytes(10))
+    assert len(env_big) == 244
+    c.ok("envelope_244_bytes_open_does_not_enforce_233", env_big, "text", big_body, n)
+    b179 = {"sent_at_ms": TS_MAX, "text": "z" * 179}
+    n, ct = sealed_ct("exact_233", pt=enc_text(b179))
+    e231 = fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct)
+    assert len(e231) == 231
+    c.ok("envelope_exactly_233_bytes", e231 + tag(15, 0) + varint(0), "text", b179, n)
+    n232, ct = sealed_ct("exact_234", pt=enc_text(big_body))
+    e232 = fv(1) + ft(1) + fk(KID1_LE) + fnc(n232) + fct(ct)
+    c.ok("envelope_exactly_234_bytes", e232 + tag(15, 0) + varint(0), "text", big_body, n232)
+
+    # open_ok, body level
+    hi = {"sent_at_ms": TS, "text": "hi"}
+    c.body_ok("body_unknown_ld_field_with_invalid_utf8", "text", fv(TS) + f_ld(2, b"hi") + f_ld(3, b"\xff\xfe"), hi)
+    c.body_ok("body_unknown_fixed64_field", "text", fv(TS) + tag(5, 1) + bytes(8) + f_ld(2, b"hi"), hi)
+    c.body_ok("body_roster_bytes_under_text_type", "text",
+              enc_roster({"sent_at_ms": TS, "uid": "uid-1", "display_name": "Ava", "node_num": 7}),
+              {"sent_at_ms": TS, "text": "uid-1"})
+    c.body_ok("body_receipts_sent_at_between_entries", "receipts",
+              f_ld(2, tag(1, 5) + struct.pack("<I", 5)) + fv(TS) + f_ld(2, tag(2, 1) + struct.pack("<Q", 9)),
+              {"sent_at_ms": TS, "receipts": [R(5, 0), R(0, 9)]})
+    c.body_ok("body_duplicate_ts_last_wins_first_out_of_range", "text", fv(1 << 42) + f_ld(2, b"hi") + fv(TS), hi)
+    c.body_ok("body_duplicate_node_num_last_wins_first_zero", "roster_announce",
+              fv(TS) + f_ld(2, b"u") + f_ld(3, b"n") + tag(4, 5) + bytes(4) + tag(4, 5) + struct.pack("<I", 5),
+              {"sent_at_ms": TS, "uid": "u", "display_name": "n", "node_num": 5})
+    c.body_ok("body_ts_ten_byte_non_minimal", "text", tag(1, 0) + vpad(TS, 10) + f_ld(2, b"hi"), hi)
+    c.body_ok("body_explicit_zero_defaults", "roster_announce",
+              fv(0) + f_ld(2, b"u") + f_ld(3, b"n") + tag(4, 5) + struct.pack("<I", 1),
+              {"sent_at_ms": 0, "uid": "u", "display_name": "n", "node_num": 1})
+    c.body_ok("body_receipt_explicit_zero_fields", "receipts",
+              fv(TS) + f_ld(2, tag(1, 5) + bytes(4) + tag(2, 1) + bytes(8)), {"sent_at_ms": TS, "receipts": [R(0, 0)]})
+    c.body_ok("body_text_180_bytes_plus_unknown_padding", "text",
+              fv(TS) + f_ld(2, b"q" * 180) + f_ld(9, bytes(20)), {"sent_at_ms": TS, "text": "q" * 180})
+
+    # open_errors, envelope parse
+    c.err("wire_type_4_end_group_unknown_field", CANON + bytes([0x7C]), "malformed")
+    c.err("wire_type_7_unknown_field", CANON + bytes([0x7F]) + b"\x00", "malformed")
+    c.err("wire_type_3_start_group_well_formed_group", CANON + bytes([0x7B]) + varint(8) + varint(1) + bytes([0x7C]), "malformed")
+    c.err("field_number_zero_length_delimited", b"\x02\x00" + CANON, "malformed")
+    c.err("truncated_tag_varint_at_end", CANON + b"\x80", "malformed")
+    c.err("truncated_after_type_tag", fv(1) + bytes([0x10]), "malformed")
+    c.err("truncated_inside_unknown_varint_value", CANON + tag(15, 0) + b"\xff", "malformed")
+    c.err("truncated_inside_key_id", fv(1) + ft(1) + tag(3, 5) + KID1_LE[:2], "malformed")
+    c.err("truncated_after_ciphertext_tag", fv(1) + ft(1) + fk(KID1_LE) + fnc(NB) + b"\x2a", "malformed")
+    c.err("truncated_inside_two_byte_length", e232[: e232.rindex(b"\x2a" + varint(206)) + 2], "malformed")
+    c.err("truncated_unknown_fixed64", CANON + tag(14, 1) + b"\x01\x02\x03", "malformed")
+    c.err("truncated_unknown_fixed32", CANON + tag(12, 5) + b"\x01\x02", "malformed")
+    c.err("length_varint_2pow64_minus_1", CANON + tag(9, 2) + varint((1 << 64) - 1), "malformed")
+    n, ct = sealed_ct("len_pow32")
+    c.err("ciphertext_length_2pow32_plus_actual_not_truncated",
+          fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + tag(5, 2) + varint((1 << 32) + len(ct)) + ct, "malformed")
+    c.err("nonce_length_2pow32_plus_12_not_truncated",
+          fv(1) + ft(1) + fk(KID1_LE) + tag(4, 2) + varint((1 << 32) + 12) + n + fct(ct), "malformed")
+    c.err("unknown_varint_11_bytes", CANON + tag(15, 0) + b"\x80" * 10 + b"\x00", "malformed")
+    c.err("key_id_as_varint", fv(1) + ft(1) + tag(3, 0) + varint(key_id(K1)) + fnc(NB) + fct(CB), "malformed")
+    c.err("key_id_as_fixed64", fv(1) + ft(1) + tag(3, 1) + KID1_LE + bytes(4) + fnc(NB) + fct(CB), "malformed")
+    c.err("type_as_fixed32", fv(1) + tag(2, 5) + struct.pack("<I", 1) + fk(KID1_LE) + fnc(NB) + fct(CB), "malformed")
+    c.err("nonce_as_fixed64", fv(1) + ft(1) + fk(KID1_LE) + tag(4, 1) + NB[:8] + fct(CB), "malformed")
+
+    # open_errors, single field checks
+    REST = fk(KID1_LE) + fnc(NB) + fct(CB)
+    c.err("version_explicit_zero", fv(0) + ft(1) + REST, "unsupportedVersion")
+    c.err("version_ten_byte_2pow63_plus_1", tag(1, 0) + varint((1 << 63) + 1) + ft(1) + REST, "unsupportedVersion")
+    c.err("version_duplicate_last_invalid", CANON + fv(2), "unsupportedVersion")
+    c.err("type_explicit_zero", fv(1) + ft(0) + REST, "unknownType")
+    c.err("type_minus_one_as_ten_byte_varint", fv(1) + tag(2, 0) + varint((1 << 64) - 1) + REST, "unknownType")
+    c.err("type_duplicate_last_invalid", CANON + ft(4), "unknownType")
+    c.err("nonce_present_empty", fv(1) + ft(1) + fk(KID1_LE) + fnc(b"") + fct(CB), "badNonceLength")
+    c.err("nonce_duplicate_last_short", CANON + fnc(bytes(11)), "badNonceLength")
+    c.err("key_id_explicit_zero", fv(1) + ft(1) + fk(bytes(4)) + fnc(NB) + fct(CB), "keyIdMismatch")
+    c.err("key_id_written_big_endian", fv(1) + ft(1) + fk(struct.pack(">I", key_id(K1))) + fnc(NB) + fct(CB), "keyIdMismatch")
+    c.err("key_id_duplicate_last_wrong", CANON + fk(struct.pack("<I", key_id(K2))), "keyIdMismatch")
+    c.err("ciphertext_present_empty", fv(1) + ft(1) + fk(KID1_LE) + fnc(NB) + fct(b""), "ciphertextTooShort")
+    c.err("ciphertext_duplicate_last_16_bytes", CANON + fct(bytes(16)), "ciphertextTooShort")
+    n, ct = sealed_ct("aad_le", aad_override=bytes([1, 1]) + struct.pack("<II", key_id(K1), FN))
+    c.err("aad_built_little_endian_by_sender", fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct), "authFailed")
+    n, ct = sealed_ct("aad_hdr", aad_override=fv(1) + ft(1) + fk(KID1_LE))
+    c.err("aad_built_from_serialized_header_bytes", fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct), "authFailed")
+    n, ct = sealed_ct("aad_from0", from_node=0)
+    c.err("sender_sealed_with_from_node_zero", fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct), "authFailed")
+
+    # open_errors, check order
+    c.err("order_version_beats_type", fv(2) + ft(4) + REST, "unsupportedVersion")
+    c.err("order_version_beats_all_later_checks", fv(2) + ft(0) + fk(b"\0\0\0\1") + fnc(b"\0") + fct(b"\0"), "unsupportedVersion")
+    c.err("order_type_beats_nonce", fv(1) + ft(4) + fk(KID1_LE) + fnc(bytes(11)) + fct(CB), "unknownType")
+    c.err("order_type_beats_key_id_and_ciphertext", fv(1) + ft(9) + fnc(rv_nonce("x")) + fct(b"\0"), "unknownType")
+    c.err("order_nonce_beats_key_id", fv(1) + ft(1) + fk(b"\0\0\0\1") + fnc(bytes(13)) + fct(CB), "badNonceLength")
+    c.err("order_nonce_beats_ciphertext", fv(1) + ft(1) + fk(KID1_LE), "badNonceLength")
+    c.err("order_key_id_beats_ciphertext_length", fv(1) + ft(2) + fnc(rv_nonce("y")) + fct(bytes(16)), "keyIdMismatch")
+    c.err("order_wrong_key_honest_id_short_ciphertext",
+          fv(1) + ft(1) + fk(struct.pack("<I", key_id(K2))) + fnc(rv_nonce("z")) + fct(b""), "keyIdMismatch")
+    c.body_err("order_authFailed_beats_invalid_body", "text", fv(TS), "authFailed", from_node_seal=FN + 1)
+    c.body_err("order_malformedBody_beats_invalidBody_181_bytes_bad_utf8", "text",
+               fv(TS) + f_ld(2, b"a" * 180 + b"\xff"), "malformedBody")
+    c.body_err("order_malformedBody_beats_ts_out_of_range", "text", fv(1 << 42) + f_ld(2, b"hi") + bytes([0x7B]), "malformedBody")
+
+    # open_errors, bodies
+    c.body_err("body_overlong_two_byte_slash", "text", fv(TS) + f_ld(2, b"a\xc0\xafb"), "malformedBody")
+    c.body_err("body_overlong_three_byte_nul", "text", fv(TS) + f_ld(2, b"a\xe0\x80\x80b"), "malformedBody")
+    c.body_err("body_utf16_surrogate_encoded", "text", fv(TS) + f_ld(2, b"a\xed\xa0\x80b"), "malformedBody")
+    c.body_err("body_cesu8_surrogate_pair_emoji", "text", fv(TS) + f_ld(2, b"\xed\xa0\xbd\xed\xb8\x80"), "malformedBody")
+    c.body_err("body_code_point_above_10ffff", "text", fv(TS) + f_ld(2, b"\xf4\x90\x80\x80"), "malformedBody")
+    c.body_err("body_five_byte_sequence", "text", fv(TS) + f_ld(2, b"\xf8\x88\x80\x80\x80"), "malformedBody")
+    c.body_err("body_truncated_utf8_at_end_of_text", "text", fv(TS) + f_ld(2, b"ok\xe4\xbd"), "malformedBody")
+    c.body_err("body_lone_continuation_byte", "text", fv(TS) + f_ld(2, b"\x80"), "malformedBody")
+    c.body_err("body_invalid_utf8_display_name", "roster_announce",
+               fv(TS) + f_ld(2, b"u") + f_ld(3, b"n\xff") + tag(4, 5) + struct.pack("<I", 1), "malformedBody")
+    c.body_err("body_node_num_as_varint", "roster_announce", fv(TS) + f_ld(2, b"u") + f_ld(3, b"n") + tag(4, 0) + varint(1), "malformedBody")
+    c.body_err("body_receipt_msg_id_as_varint", "receipts", fv(TS) + f_ld(2, tag(2, 0) + varint(1)), "malformedBody")
+    c.body_err("body_receipt_from_node_as_fixed64", "receipts", fv(TS) + f_ld(2, tag(1, 1) + bytes(8)), "malformedBody")
+    c.body_err("body_receipts_field_as_varint", "receipts", fv(TS) + tag(2, 0) + varint(1), "malformedBody")
+    c.body_err("body_receipt_entry_truncated_inside", "receipts", fv(TS) + f_ld(2, tag(1, 5) + b"\x01\x00"), "malformedBody")
+    c.body_err("body_receipt_entry_with_group", "receipts", fv(TS) + f_ld(2, tag(1, 5) + bytes(4) + bytes([0x7B])), "malformedBody")
+    c.body_err("body_field_number_zero", "text", fv(TS) + f_ld(2, b"hi") + b"\x00\x00", "malformedBody")
+    c.body_err("body_end_group_wire_type", "text", fv(TS) + f_ld(2, b"hi") + bytes([0x7C]), "malformedBody")
+    c.body_err("body_varint_11_bytes", "text", tag(1, 0) + b"\x81" + b"\x80" * 9 + b"\x00" + f_ld(2, b"hi"), "malformedBody")
+    c.body_err("body_text_bytes_under_receipts_type", "receipts", fv(TS) + f_ld(2, b"hello"), "malformedBody")
+    c.body_err("body_text_bytes_under_roster_type", "roster_announce", fv(TS) + f_ld(2, b"hello"), "invalidBody")
+    c.body_err("body_text_181_bytes_multibyte_tail", "text", fv(TS) + f_ld(2, b"a" * 179 + "\u00e9".encode()), "invalidBody")
+    c.body_err("body_uid_65_bytes_multibyte", "roster_announce",
+               fv(TS) + f_ld(2, "\u00e9".encode() * 32 + b"x") + f_ld(3, b"n") + tag(4, 5) + struct.pack("<I", 1), "invalidBody")
+    c.body_err("body_name_33_bytes_multibyte", "roster_announce",
+               fv(TS) + f_ld(2, b"u") + f_ld(3, b"x" * 31 + "\u00e9".encode()) + tag(4, 5) + struct.pack("<I", 1), "invalidBody")
+    c.body_err("body_duplicate_ts_last_out_of_range", "text", fv(TS) + f_ld(2, b"hi") + fv(1 << 42), "invalidBody")
+    c.body_err("body_ts_int64_min", "text", tag(1, 0) + varint(1 << 63) + f_ld(2, b"hi"), "invalidBody")
+    c.body_err("body_receipts_eleven_empty_entries", "receipts", fv(TS) + f_ld(2, b"") * 11, "invalidBody")
+    c.body_err("body_roster_all_fields_absent", "roster_announce", b"\x48\x01", "invalidBody")
+
+
+def add_draft2_envelope(doc):
+    c = Collector(doc)
+    NB, CB = sealed_ct("draft2_base")
+    REST = fk(KID1_LE) + fnc(NB) + fct(CB)
+    CANON = fv(1) + ft(1) + REST
+    hi = {"sent_at_ms": TS, "text": "hi"}
+
+    # keyId == 0 (spec 2): key_id is omitted on the wire and absent means 0.
+    z = c.seal_open("text_key_id_zero", K0, FN, "text", {"sent_at_ms": TS, "text": "crew with keyId 0"})
+    assert z["envelope"].startswith("0801100122") and z["aad"] == "010100000000" + f"{FN:08x}"
+    n, ct = sealed_ct("key_id_zero_explicit", key=K0)
+    c.ok("key_id_zero_explicit_field", fv(1) + ft(1) + fk(bytes(4)) + fnc(n) + fct(ct), "text", TEXT_BODY, n, key=K0)
+    c.err("key_id_zero_crew_nonzero_field", fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct), "keyIdMismatch", key=K0)
+    c.err("key_id_zero_envelope_to_other_crew", fv(1) + ft(1) + fnc(n) + fct(ct), "keyIdMismatch", key=K1)
+
+    # version first (spec 3.3)
+    c.err("version_2_then_truncated", fv(2) + ft(1) + b"\x22", "unsupportedVersion")
+    c.err("version_2_then_group_wire_type", fv(2) + REST + bytes([0x7B]), "unsupportedVersion")
+    c.err("version_2_then_field_number_2pow29", fv(2) + REST + varint((1 << 29) << 3) + varint(0), "unsupportedVersion")
+    c.err("version_2_then_varint_overflow", fv(2) + tag(15, 0) + VARINT_OVERFLOW + REST, "unsupportedVersion")
+    c.err("version_1_then_version_2_then_truncated", fv(1) + fv(2) + b"\x10", "unsupportedVersion")
+    c.err("version_2_then_version_1_then_truncated", fv(2) + fv(1) + b"\x10", "malformed")
+    c.err("unknown_field_then_version_2_then_truncated", f_varint(15, 1) + fv(2) + b"\x2a\x05", "unsupportedVersion")
+    c.err("violation_before_version_2", b"\x00\x00" + fv(2) + REST, "malformed")
+    c.err("version_as_ld_before_version_2", f_ld(1, b"\x02") + fv(2) + REST, "malformed")
+    c.err("version_varint_overflow", tag(1, 0) + VARINT_OVERFLOW + ft(1) + REST, "malformed")
+
+    # explicit decoding rules (spec 3.2): field number range, varint overflow
+    c.err("field_number_2pow29", CANON + varint((1 << 29) << 3) + varint(0), "malformed")
+    c.err("field_number_2pow32", CANON + varint((1 << 32) << 3) + varint(0), "malformed")
+    c.err("tag_value_2pow64_minus_1", CANON + varint((1 << 64) - 1), "malformed")
+    c.err("tag_varint_overflow", CANON + VARINT_OVERFLOW, "malformed")
+    c.err("unknown_varint_value_overflow", CANON + tag(15, 0) + VARINT_OVERFLOW, "malformed")
+    c.err("length_varint_overflow", CANON + tag(9, 2) + VARINT_OVERFLOW, "malformed")
+    c.err("type_varint_overflow", fv(1) + tag(2, 0) + VARINT_OVERFLOW + REST, "malformed")
+    c.body_ok("body_unknown_field_number_2pow29_minus_1", "text",
+              fv(TS) + f_ld(2, b"hi") + varint(((1 << 29) - 1) << 3) + varint(1), hi)
+    c.body_err("body_ts_varint_overflow", "text", tag(1, 0) + VARINT_OVERFLOW + f_ld(2, b"hi"), "malformedBody")
+    c.body_err("body_field_number_2pow29", "text", fv(TS) + f_ld(2, b"hi") + varint((1 << 29) << 3) + varint(0), "malformedBody")
+    c.body_err("body_receipt_entry_varint_overflow", "receipts", fv(TS) + f_ld(2, tag(9, 0) + VARINT_OVERFLOW), "malformedBody")
+    c.body_err("body_receipt_entry_field_number_2pow29", "receipts",
+               fv(TS) + f_ld(2, varint((1 << 29) << 3) + varint(0)), "malformedBody")
+    # every occurrence of a known string field is UTF-8 checked, even one a later occurrence replaces
+    c.body_err("body_duplicate_text_first_invalid_utf8", "text", fv(TS) + f_ld(2, b"\xff") + f_ld(2, b"hi"), "malformedBody")
+    c.body_err("body_duplicate_uid_first_invalid_utf8", "roster_announce",
+               fv(TS) + f_ld(2, b"\xc3") + f_ld(2, b"u") + f_ld(3, b"n") + f_fixed32(4, 1), "malformedBody")
+
+    # receipts: a list on the wire, duplicates valid and kept in order (spec 5)
+    c.seal_open("receipts_duplicate_entries", K1, FN, "receipts",
+                {"sent_at_ms": TS, "receipts": [R(5, 6), R(5, 6), R(7, 8)]})
+    c.body_ok("body_receipts_duplicate_entries_kept_in_order", "receipts",
+              fv(TS) + f_ld(2, enc_receipt(R(7, 8))) + f_ld(2, enc_receipt(R(5, 6))) + f_ld(2, enc_receipt(R(7, 8))),
+              {"sent_at_ms": TS, "receipts": [R(7, 8), R(5, 6), R(7, 8)]})
+    c.body_err("body_receipts_eleven_entries_with_duplicates", "receipts",
+               fv(TS) + f_ld(2, enc_receipt(R(5, 6))) * 11, "invalidBody")
+    c.seal_err("seal_receipts_11_duplicate_entries", "receipts", {"sent_at_ms": TS, "receipts": [R(5, 6)] * 11}, "invalidBody")
+
+
+def add_review_qr(doc):
+    K1B = b64url(K1)
+    base = f"festymesh://join?v=1&id={key_id(K1):08x}&k={K1B}&n="
+    kz4b = b64url(KZ4)
+    joined = lambda v="1", i=f"{key_id(K1):08x}", k=K1B, n="Crew": f"festymesh://join?v={v}&id={i}&k={k}&n={n}"
+
+    def enc(name, key, crew_name, expect):
+        assert qr(key, crew_name) == expect, name
+        doc["encode"].append({"name": name, "crew_key": hx(key), "crew_name": crew_name, "qr": expect})
+
+    def ok(name, s, key, crew_name):
+        doc["decode_ok"].append({"name": name, "qr": s, "crew_key": hx(key), "key_id": f"{key_id(key):08x}", "crew_name": crew_name})
+
+    def err(name, s, code):
+        doc["decode_errors"].append({"name": name, "qr": s, "expect_error": code})
+
+    enc("encode_space_only_name", K1, " ", base + "%20")
+    enc("encode_nfd_name_not_normalised", K1, "Cafe\u0301", base + "Cafe%CC%81")
+    enc("encode_sub_delims_always_escaped", K1, "a!*'()b", base + "a%21%2A%27%28%29b")
+    enc("encode_c1_control_escaped", K1, "a\u0085b", base + "a%C2%85b")
+    enc("encode_eight_emoji_32_bytes", K1, "\U0001F389" * 8, base + "%F0%9F%8E%89" * 8)
+    enc("encode_key_id_zero_padded", KZ4, "Z", f"festymesh://join?v=1&id=00003fa3&k={kz4b}&n=Z")
+
+    ok("id_mixed_case", joined(i="4FebEa63"), K1, "Crew")
+    assert key_id(K1) == 0x4FEBEA63
+    ok("id_zero_padded", f"festymesh://join?v=1&id=00003fa3&k={kz4b}&n=Z", KZ4, "Z")
+    ok("unknown_param_empty_value", base + "Crew&x=", K1, "Crew")
+    ok("name_single_space", base + "%20", K1, " ")
+    ok("name_trailing_raw_space_not_trimmed", base + "Crew ", K1, "Crew ")
+    ok("name_percent_25_not_double_decoded", base + "%2541", K1, "%41")
+    ok("name_raw_question_mark", base + "a?b", K1, "a?b")
+    ok("name_escaped_unreserved", base + "%41%62", K1, "Ab")
+    ok("name_mixed_case_escape_digits", base + "%c3%A9%C3%a9", K1, "\u00e9\u00e9")
+    ok("name_16_raw_two_byte_chars_32_bytes", base + "\u00e9" * 16, K1, "\u00e9" * 16)
+    ok("name_raw_c1_control_allowed", base + "a\u0085b", K1, "a\u0085b")
+    ok("name_nfd_preserved", base + "Cafe%CC%81", K1, "Cafe\u0301")
+    ok("name_noncharacter_and_bom_allowed", base + "%EF%BB%BF%EF%BF%BF", K1, "\ufeff\uffff")
+
+    err("host_uppercase", joined().replace("//join?", "//JOIN?"), "badScheme")
+    err("hash_before_question_mark", joined().replace("join?", "join#?"), "badScheme")
+    err("scheme_mixed_case", joined().replace("festymesh", "Festymesh"), "badScheme")
+    err("double_question_mark", joined().replace("join?", "join??"), "missingField")
+    err("param_name_uppercase_V", joined().replace("?v=", "?V="), "missingField")
+    err("duplicate_unknown_beats_missing_field", "festymesh://join?x=1&x=2", "malformed")
+    err("hash_beats_empty_items", base + "Cr#ew&&", "malformed")
+    err("missing_field_beats_bad_version", f"festymesh://join?v=2&id={key_id(K1):08x}&k={K1B}", "missingField")
+    err("version_1_0", joined(v="1.0"), "unsupportedVersion")
+    err("version_plus_1", joined(v="+1"), "unsupportedVersion")
+    err("version_trailing_space", joined(v="1 "), "unsupportedVersion")
+    err("key_percent_escaped_char", joined(k="%41" + K1B[1:]), "badKey")
+    err("key_trailing_space", joined(k=K1B + " "), "badKey")
+    err("key_45_chars", joined(k=K1B + "AA"), "badKey")
+    err("bad_key_beats_key_id_mismatch", joined(i="4febea62", k=K1B[:-1]), "badKey")
+    err("id_plus_sign", joined(i="+febea63"), "malformed")
+    err("id_0x_prefix", joined(i="0x4febea63"), "malformed")
+    err("id_fullwidth_digit", joined(i="4febea6\uff13"), "malformed")
+    err("id_arabic_indic_digit", joined(i="4febea6\u0663"), "malformed")
+    err("id_malformed_beats_bad_name", joined(i="zz", n=""), "malformed")
+    err("name_raw_tab", base + "a\tb", "badName")
+    err("name_raw_nul", base + "a\u0000b", "badName")
+    err("name_raw_delete", base + "a\u007fb", "badName")
+    err("name_trailing_newline_from_scanner", base + "Crew\n", "badName")
+    err("name_trailing_crlf", base + "Crew\r\n", "badName")
+    err("name_escaped_cr", base + "a%0Db", "badName")
+    err("name_surrogate_escape", base + "%ED%A0%80", "badName")
+    err("name_cesu8_surrogate_pair", base + "%ED%A0%BD%ED%B8%80", "badName")
+    err("name_code_point_above_10ffff", base + "%F4%90%80%80", "badName")
+    err("name_overlong_three_byte", base + "%E0%80%AF", "badName")
+    err("name_33_bytes_multibyte_tail", base + "x" * 31 + "%C3%A9", "badName")
+    err("name_17_raw_two_byte_chars_34_bytes", base + "\u00e9" * 17, "badName")
+    err("name_escape_with_plus_sign", base + "a%+1b", "badName")
+    err("name_escape_with_space", base + "a% 1b", "badName")
+    err("name_escape_non_ascii_hex_digit", base + "a%4\uff11b", "badName")
+
+
+def add_draft2_qr(doc):
+    K1B = b64url(K1)
+    kid = f"{key_id(K1):08x}"
+    base = f"festymesh://join?v=1&id={kid}&k={K1B}&n="
+
+    def ok(name, s, key, crew_name):
+        doc["decode_ok"].append({"name": name, "qr": s, "crew_key": hx(key), "key_id": f"{key_id(key):08x}", "crew_name": crew_name})
+
+    def err(name, s, code):
+        doc["decode_errors"].append({"name": name, "qr": s, "expect_error": code})
+
+    z = qr(K0, "Zero id")
+    assert "id=00000000&" in z
+    doc["encode"].append({"name": "key_id_zero", "crew_key": hx(K0), "crew_name": "Zero id", "qr": z})
+    eq = qr(K1, "a=b&c")
+    assert eq.endswith("&n=a%3Db%26c")
+    doc["encode"].append({"name": "name_with_equals_and_ampersand", "crew_key": hx(K1), "crew_name": "a=b&c", "qr": eq})
+    ok("decode_key_id_zero", z, K0, "Zero id")
+    ok("escaped_equals_in_name", base + "a%3Db", K1, "a=b")
+    ok("escaped_ampersand_in_name", base + "a%26b", K1, "a&b")
+    # names are compared as written, never decoded: these are unknown parameters
+    ok("percent_encoded_param_name_is_unknown", base + "Crew&%76=2", K1, "Crew")
+    ok("uppercase_param_name_is_unknown", base + "Crew&V=2", K1, "Crew")
+
+    err("raw_equals_in_name", base + "a=b", "malformed")
+    err("raw_equals_in_version", base.replace("v=1", "v==1") + "Crew", "malformed")
+    err("raw_equals_in_id", base.replace(f"id={kid}", f"id={kid}=") + "Crew", "malformed")
+    err("padded_key_two_equals", base.replace(f"k={K1B}", f"k={K1B}==") + "Crew", "malformed")
+    err("raw_equals_beats_missing_field", "festymesh://join?k=a=b", "malformed")
+    err("percent_encoded_v_is_not_v", base.replace("?v=1", "?%76=1") + "Crew", "missingField")
+    err("key_id_zero_wrong_id", z.replace("id=00000000", "id=00000001"), "keyIdMismatch")
+
+
+def add_review_replay(scenario):
+    DAY, FUT, T0 = MAX_AGE_MS, MAX_FUTURE_MS, NOW
+    scenario("replay_after_expiry_is_stale_not_accept", 4096, [
+        (T0, 1, 1, T0, "accept", 1),
+        (T0 + DAY, 1, 1, T0, "duplicate", 1),
+        (T0 + DAY + 1, 1, 1, T0, "stale", 0),
+    ])
+    scenario("stale_beats_duplicate", 4096, [
+        (T0, 1, 1, T0, "accept", 1),
+        (T0, 1, 1, T0 - DAY - 1, "stale", 1),
+        (T0, 1, 1, T0, "duplicate", 1),
+    ])
+    scenario("clock_backwards_future_beats_duplicate", 4096, [
+        (T0, 1, 1, T0, "accept", 1),
+        (T0 - FUT - 1, 1, 1, T0, "future", 1),
+        (T0 - FUT, 1, 1, T0, "duplicate", 1),
+        (T0 - 3 * DAY, 2, 2, T0 - 3 * DAY, "accept", 2),
+    ])
+    # accepted risk (spec 12): a forward clock jump empties the window
+    scenario("clock_forward_jump_purges_then_replay_accepted", 4096, [
+        (T0, 1, 1, T0, "accept", 1),
+        (T0 + 2 * DAY, 2, 2, T0 + 2 * DAY, "accept", 1),
+        (T0 + 60_000, 1, 1, T0, "accept", 2),
+    ])
+    scenario("duplicate_does_not_refresh_sent_at", 2, [
+        (T0, 1, 1, T0 - 300, "accept", 1),
+        (T0, 1, 2, T0 - 200, "accept", 2),
+        (T0, 1, 1, T0 - 100, "duplicate", 2),
+        (T0, 1, 3, T0 - 150, "accept", 2),
+        (T0, 1, 2, T0 - 200, "duplicate", 2),
+        (T0, 1, 1, T0 - 300, "accept", 2),
+    ])
+    scenario("duplicate_does_not_refresh_insertion_sequence", 2, [
+        (T0, 1, 1, T0, "accept", 1),
+        (T0, 1, 2, T0, "accept", 2),
+        (T0, 1, 1, T0, "duplicate", 2),
+        (T0, 1, 3, T0, "accept", 2),
+        (T0, 1, 2, T0, "duplicate", 2),
+        (T0, 1, 1, T0, "accept", 2),
+    ])
+    scenario("new_entry_tying_oldest_sent_at_evicts_older_insertion", 2, [
+        (T0, 1, 1, T0 - 100, "accept", 1),
+        (T0, 1, 2, T0, "accept", 2),
+        (T0, 1, 3, T0 - 100, "accept", 2),
+        (T0, 1, 3, T0 - 100, "duplicate", 2),
+        (T0, 1, 2, T0, "duplicate", 2),
+        (T0, 1, 1, T0 - 100, "accept", 2),
+    ])
+    scenario("now_near_epoch_no_unsigned_underflow", 4096, [
+        (0, 1, 1, 0, "accept", 1),
+        (0, 1, 2, FUT, "accept", 2),
+        (0, 1, 3, FUT + 1, "future", 2),
+        (1000, 1, 4, 0, "accept", 3),
+        (DAY, 1, 5, 0, "accept", 4),
+        (DAY + 1, 1, 6, 0, "stale", 1),
+    ])
+    scenario("same_msg_id_three_nodes_capacity_two", 2, [
+        (T0, 1, 7, T0, "accept", 1),
+        (T0, 2, 7, T0, "accept", 2),
+        (T0, 3, 7, T0, "accept", 2),
+        (T0, 2, 7, T0, "duplicate", 2),
+        (T0, 1, 7, T0, "accept", 2),
+    ])
 
 
 # ---------------------------------------------------------------- main
@@ -744,6 +1543,7 @@ def main():
         "qr.json": gen_qr(),
         "replay.json": gen_replay(),
     }
+    assert_unique_names("crew_key", [files["crew_key.json"]["cases"]])
     for name, doc in files.items():
         with open(os.path.join(args.out, name), "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=1, ensure_ascii=False)

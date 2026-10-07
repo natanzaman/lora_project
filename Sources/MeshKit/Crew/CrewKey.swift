@@ -6,15 +6,19 @@ public enum CrewKeyError: String, Error, Sendable, Equatable {
     case badLength
 }
 
-/// The 32-byte crew secret (spec section 2). It is the Meshtastic channel PSK;
-/// the AES-GCM key and the key id are derived from it, never the key itself.
-public struct CrewKey: Sendable, Equatable, Codable, CustomStringConvertible, CustomDebugStringConvertible,
+/// The 32-byte crew secret (spec section 2). It is never used directly as a key:
+/// the channel PSK, the AES-GCM key and the key id are all derived from it.
+///
+/// Deliberately not `Codable`: persist the invite string (or Keychain data), so
+/// the raw key never lands in a JSON store by accident.
+public struct CrewKey: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible,
     CustomReflectable {
     public static let byteCount = 32
 
     /// `info` strings are part of the wire contract (spec section 2).
     static let envelopeKeyInfo = Data("festy-mesh/v1/envelope-key".utf8)
     static let keyIdInfo = Data("festy-mesh/v1/key-id".utf8)
+    static let channelPSKInfo = Data("festy-mesh/v1/channel-psk".utf8)
 
     private let bytes: Data
 
@@ -45,14 +49,17 @@ public struct CrewKey: Sendable, Equatable, Codable, CustomStringConvertible, Cu
         return derived.withUnsafeBytes { Data($0) }
     }
 
-    /// The raw key bytes, as shown in the QR payload and given to the node.
-    public var rawBytes: Data { bytes }
+    /// The raw key bytes: only the QR payload carries them (spec section 8).
+    var rawBytes: Data { bytes }
 
-    /// The Meshtastic channel PSK: the crew key itself (32 bytes selects AES-256).
-    public var psk: Data { bytes }
+    /// The Meshtastic crew channel PSK (spec section 2): derived, so the node never
+    /// holds the crew key. 32 bytes selects AES-256 in the firmware.
+    public var channelPSK: Data {
+        Self.hkdfSHA256(ikm: bytes, info: Self.channelPSKInfo, count: 32)
+    }
 
-    /// AES-256-GCM key for `FestyEnvelope` bodies.
-    public var envelopeKey: Data {
+    /// AES-256-GCM key for `FestyEnvelope` bodies; only `CrewCipher` needs it.
+    var envelopeKey: Data {
         Self.hkdfSHA256(ikm: bytes, info: Self.envelopeKeyInfo, count: 32)
     }
 
@@ -76,21 +83,4 @@ public struct CrewKey: Sendable, Equatable, Codable, CustomStringConvertible, Cu
     public var debugDescription: String { "CrewKey(<redacted>)" }
     /// `dump` and mirror-walking loggers read children, not `description`.
     public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-
-    // MARK: Codable (single base64 value, validated on decode)
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        let data = try c.decode(Data.self)
-        do {
-            try self.init(bytes: data)
-        } catch {
-            throw DecodingError.dataCorruptedError(in: c, debugDescription: "crew key must be 32 bytes")
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(bytes)
-    }
 }

@@ -3,7 +3,7 @@ import unittest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from festy_mesh.crew import CrewKey, hkdf_sha256
+from festy_mesh.crew import CrewKey, channel_psk, envelope_key, hkdf_sha256, key_id
 
 
 class HkdfTests(unittest.TestCase):
@@ -53,19 +53,21 @@ class CrewKeyTests(unittest.TestCase):
         self.assertEqual(len(k.key_id_hex), 8)
         self.assertEqual(k.channel_name, "fm" + kid.hex())
         self.assertEqual(len(k.channel_name), 10)
-        self.assertEqual(k.psk, raw)
+        self.assertEqual(k.channel_psk, hkdf_sha256(raw, b"", b"festy-mesh/v1/channel-psk", 32))
+        self.assertEqual(k.key_bytes, raw)
 
     def test_deterministic_and_distinct(self) -> None:
         a, b = CrewKey(bytes(32)), CrewKey(bytes(32))
-        self.assertEqual((a.key_id, a.envelope_key), (b.key_id, b.envelope_key))
+        self.assertEqual((a.key_id, a.envelope_key, a.channel_psk), (b.key_id, b.envelope_key, b.channel_psk))
         c = CrewKey(bytes([1]) + bytes(31))
         self.assertNotEqual(a.envelope_key, c.envelope_key)
-        self.assertNotEqual(a.envelope_key, a.psk)
+        self.assertNotEqual(a.channel_psk, c.channel_psk)
 
     def test_generate(self) -> None:
         a, b = CrewKey.generate(), CrewKey.generate()
-        self.assertEqual(len(a.psk), 32)
-        self.assertNotEqual(a.psk, b.psk)
+        self.assertEqual(len(a.key_bytes), 32)
+        self.assertNotEqual(a.key_bytes, b.key_bytes)
+        self.assertNotEqual(a.channel_psk, b.channel_psk)
 
     def test_repr_redacts_key(self) -> None:
         k = CrewKey(bytes(range(32)))
@@ -73,6 +75,61 @@ class CrewKeyTests(unittest.TestCase):
             self.assertNotIn(bytes(range(32)).hex(), text)
             self.assertNotIn(str(list(range(32))), text)
             self.assertIn("redacted", text)
+
+
+class ChannelPskTests(unittest.TestCase):
+    """Spec 2/12: the node gets channelPSK, never the crew key."""
+
+    KEYS = (bytes(32), bytes(range(32)), b"\xff" * 32, bytes([1]) + bytes(31))
+
+    def test_matches_cryptography_hkdf(self) -> None:
+        for raw in self.KEYS:
+            ref = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                       info=b"festy-mesh/v1/channel-psk").derive(raw)
+            self.assertEqual(channel_psk(raw), ref)
+            self.assertEqual(CrewKey(raw).channel_psk, ref)
+
+    def test_psk_is_32_bytes(self) -> None:
+        # 32 bytes selects AES-256 in ChannelSettings.psk
+        for raw in self.KEYS:
+            self.assertEqual(len(channel_psk(raw)), 32)
+
+    def test_differs_from_crew_key_and_envelope_key(self) -> None:
+        for raw in self.KEYS:
+            k = CrewKey(raw)
+            self.assertNotEqual(k.channel_psk, raw)
+            self.assertNotEqual(k.channel_psk, k.envelope_key)
+            self.assertNotEqual(k.envelope_key, raw)
+
+    def test_module_functions_match_properties(self) -> None:
+        raw = bytes(range(32))
+        k = CrewKey(raw)
+        self.assertEqual(channel_psk(raw), k.channel_psk)
+        self.assertEqual(envelope_key(raw), k.envelope_key)
+        self.assertEqual(key_id(raw), k.key_id)
+        self.assertEqual(channel_psk(bytearray(raw)), k.channel_psk)
+
+    def test_rejects_wrong_length(self) -> None:
+        for bad in (b"", bytes(31), bytes(33), "00" * 32, None):
+            with self.assertRaises(ValueError):
+                channel_psk(bad)  # type: ignore[arg-type]
+
+    def test_no_raw_key_psk_accessor(self) -> None:
+        # the Draft 1 `psk` property returned the crew key itself; it must be gone
+        self.assertFalse(hasattr(CrewKey(bytes(32)), "psk"))
+
+    def test_shell_one_liner(self) -> None:
+        # the documented `python -c` usage, as a shell script would run it
+        import subprocess
+        import sys
+        from pathlib import Path
+        raw = bytes(range(32))
+        out = subprocess.run(
+            [sys.executable, "-c",
+             f"from festy_mesh.crew import channel_psk; print(channel_psk(bytes.fromhex('{raw.hex()}')).hex())"],
+            cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(out, channel_psk(raw).hex())
 
 
 if __name__ == "__main__":

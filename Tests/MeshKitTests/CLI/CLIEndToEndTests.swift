@@ -61,6 +61,15 @@ final class CLIEndToEndTests: XCTestCase {
         try CrewInvite(crewKey: crewKey, crewName: "Test Crew").encoded()
     }
 
+    /// The crew link in a file, the way it is meant to be passed (`--crew` warns).
+    private func crewFile() throws -> String {
+        let dir = tempDirectory("crew-link")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("crew.txt")
+        try crewQR().write(to: file, atomically: true, encoding: .utf8)
+        return file.path
+    }
+
     // MARK: nodes
 
     func testNodesJSONPrintsMyNodeAndNodeDB() async throws {
@@ -226,7 +235,7 @@ final class CLIEndToEndTests: XCTestCase {
         d.setPeer(receiptPeer(cipher: CrewCipher(crewKey: key)))
         let state = tempDirectory("crew-send")
         let r = try await cliRun([
-            "send-text", "hi crew", "--crew", try crewQR(), "--port", d.slavePath, "--state-dir", state.path,
+            "send-text", "hi crew", "--crew-file", try crewFile(), "--port", d.slavePath, "--state-dir", state.path,
             "--wait", "15",
         ])
         XCTAssertEqual(r.status, 0, r.stderr)
@@ -260,7 +269,7 @@ final class CLIEndToEndTests: XCTestCase {
         let d = try makeDriver { $0.ackPolicy = .ackAll }  // channel 0 is called "crew", not fm<keyId>
         let state = tempDirectory("crew-noreceipt")
         let r = try await cliRun([
-            "send-text", "anyone", "--crew", try crewQR(), "--port", d.slavePath, "--state-dir", state.path,
+            "send-text", "anyone", "--crew-file", try crewFile(), "--port", d.slavePath, "--state-dir", state.path,
             "--wait", "2",
         ])
         XCTAssertEqual(r.status, 1)
@@ -280,7 +289,7 @@ final class CLIEndToEndTests: XCTestCase {
         XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
         defer { close(fd) }
         let r = try await cliRun([
-            "send-text", "hi", "--crew", try crewQR(), "--port", d.slavePath, "--state-dir", state.path,
+            "send-text", "hi", "--crew-file", try crewFile(), "--port", d.slavePath, "--state-dir", state.path,
             "--wait", "2",
         ])
         XCTAssertEqual(r.status, 1, r.stderr)
@@ -383,7 +392,7 @@ final class CLIEndToEndTests: XCTestCase {
         let d = try makeDriver { $0.crewChannelName = key.channelName }
         let state = tempDirectory("crew-watch")
         let p = try start([
-            "watch", "--crew", try crewQR(), "--port", d.slavePath, "--state-dir", state.path, "--duration", "30",
+            "watch", "--crew-file", try crewFile(), "--port", d.slavePath, "--state-dir", state.path, "--duration", "30",
         ])
         let up = await p.waitForOutput("state ready")
         XCTAssertTrue(up, p.stdout + p.stderr)

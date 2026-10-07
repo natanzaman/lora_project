@@ -160,7 +160,10 @@ def _decode_receipt(raw: bytes) -> dict:
 def decode_body(type_name: str, plaintext: bytes) -> dict:
     """Parse plaintext (malformedBody on failure), then validate (invalidBody).
 
-    Unknown body fields are skipped like in the envelope (section 3.2 applied to bodies).
+    Unknown body fields are skipped uninspected (section 3.2 applied to bodies). Every
+    occurrence of a string field must be valid UTF-8, even one a later occurrence replaces.
+    Receipt entries come back in wire order with duplicates kept; they count toward the
+    1..10 limit (spec 5).
     """
     try:
         body = _parse_body(type_name, plaintext)
@@ -178,7 +181,7 @@ def _parse_body(type_name: str, plaintext: bytes) -> dict:
     for field, wt, val in pb.iter_fields(plaintext):
         if field == 1:
             _expect(wt, pb.WT_VARINT)
-            sent = val - (1 << 64) if val >= (1 << 63) else val  # int64
+            sent = val  # unsigned 64-bit (spec 3.2 rule 9): a negative int64 fails the < 2^42 limit
         elif field == 2:
             _expect(wt, pb.WT_LEN)
             if type_name == "receipts":
@@ -258,23 +261,36 @@ def seal(crew_key: CrewKey, from_node: int, type_name: str, body: dict,
 
 
 def parse_envelope(data: bytes) -> dict:
-    """Decode the outer frame with spec 3.2 tolerance; absent fields take proto3 defaults.
+    """Decode the outer frame (spec 3.2) with the version checked first (spec 3.3).
 
-    Raises EnvelopeError('malformed') on any parse failure or wire-type mismatch.
+    Absent fields take proto3 defaults. Raises EnvelopeError('unsupportedVersion')
+    if the last version field read before any violation is not 1 (or, with no
+    violation, if version is not 1, absent included), else 'malformed' on a violation.
     """
     env = {"version": 0, "type": 0, "key_id": 0, "nonce": b"", "ciphertext": b""}
     wanted = {1: ("version", pb.WT_VARINT), 2: ("type", pb.WT_VARINT),
               3: ("key_id", pb.WT_FIXED32), 4: ("nonce", pb.WT_LEN),
               5: ("ciphertext", pb.WT_LEN)}
+    last_version: int | None = None
+    violation = False
     try:
         for field, wt, val in pb.iter_fields(bytes(data)):
             if field in wanted:
                 name, want = wanted[field]
                 if wt != want:
-                    raise EnvelopeError("malformed")
+                    violation = True
+                    break
                 env[name] = val  # last wins
+                if field == 1:
+                    last_version = val
     except pb.ProtoError:
-        raise EnvelopeError("malformed") from None
+        violation = True
+    if last_version is not None and last_version != VERSION:
+        raise EnvelopeError("unsupportedVersion")
+    if violation:
+        raise EnvelopeError("malformed")
+    if env["version"] != VERSION:
+        raise EnvelopeError("unsupportedVersion")
     return env
 
 
@@ -284,22 +300,20 @@ def open_envelope(crew_key: CrewKey, from_node: int, data: bytes) -> tuple[str, 
     Freshness and duplicates are NOT checked here (see replay.ReplayWindow).
     """
     _check_node(from_node)
-    env = parse_envelope(data)                                    # 1 malformed
-    if env["version"] != VERSION:                                 # 2
-        raise EnvelopeError("unsupportedVersion")
-    if env["type"] not in TYPE_NAMES:                             # 3
+    env = parse_envelope(data)                                    # 1 unsupportedVersion / malformed
+    if env["type"] not in TYPE_NAMES:                             # 2 (full 64-bit compare)
         raise EnvelopeError("unknownType")
-    if len(env["nonce"]) != NONCE_LEN:                            # 4
+    if len(env["nonce"]) != NONCE_LEN:                            # 3
         raise EnvelopeError("badNonceLength")
-    if env["key_id"] != crew_key.key_id:                          # 5
+    if env["key_id"] != crew_key.key_id:                          # 4
         raise EnvelopeError("keyIdMismatch")
-    if len(env["ciphertext"]) < TAG_LEN + 1:                      # 6
+    if len(env["ciphertext"]) < TAG_LEN + 1:                      # 5
         raise EnvelopeError("ciphertextTooShort")
     aad = build_aad(env["version"], env["type"], env["key_id"], from_node)
-    try:                                                          # 7
+    try:                                                          # 6
         plaintext = AESGCM(crew_key.envelope_key).decrypt(env["nonce"], env["ciphertext"], aad)
     except InvalidTag:
         raise EnvelopeError("authFailed") from None
     type_name = TYPE_NAMES[env["type"]]
-    body = decode_body(type_name, plaintext)                      # 8, 9
+    body = decode_body(type_name, plaintext)                      # 7, 8
     return type_name, msg_id_from_nonce(env["nonce"]), body

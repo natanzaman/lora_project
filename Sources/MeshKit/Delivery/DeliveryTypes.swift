@@ -25,7 +25,7 @@ public enum DeliveryFailure: String, Sendable, Codable, Equatable {
     case noReceipt
     /// Still never handed to a node after `maxOutboundAgeMs`.
     case expired
-    /// The node kept refusing the packet (`maxRejects` times), or it could not be sealed.
+    /// The node refused the packet `maxRejects` times over the text's life, or it could not be sealed.
     case rejectedByNode
     /// The node's number changed since we sealed (the AAD binds `fromNode`).
     case nodeChanged
@@ -154,6 +154,9 @@ public struct DeliveryConfig: Sendable, Equatable {
     public var receiptMaxAgeMs: Int64 = 30 * 60_000
     /// Bound on pending receipts held (oldest dropped first).
     public var maxPendingReceipts = 500
+    /// At most one re-receipt (for a duplicate text) per pair this often, measured from
+    /// when the previous re-receipt was queued; bounds the airtime a retrying sender costs.
+    public var reReceiptIntervalMs: Int64 = 60_000
 
     public init() {}
 

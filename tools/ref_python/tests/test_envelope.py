@@ -466,5 +466,258 @@ class ToleranceTests(unittest.TestCase):
             self.assertEqual(open_envelope(KEY, NODE, raw_envelope(pt, type_id=t))[2], expected, pt.hex())
 
 
+def tag(field: int, wt: int) -> bytes:
+    return varint(field << 3 | wt)
+
+
+def body_of(pt: bytes, t: int = 1):
+    """Open an authentic envelope around plaintext pt; the body or the error code."""
+    try:
+        return open_envelope(KEY, NODE, raw_envelope(pt, type_id=t))[2]
+    except EnvelopeError as e:
+        return e.code
+
+
+REST = VALID[2:]  # VALID without its leading version field
+
+
+class VersionFirstTests(unittest.TestCase):
+    """Spec 3.3: the four-step version procedure."""
+
+    def test_step2_last_version_not_1_wins_over_violation(self) -> None:
+        cases = {
+            "v2 truncated": b"\x08\x02" + REST[:5],
+            "v2 then group": b"\x08\x02\x0b",
+            "v2 then end group": b"\x08\x02\x0c",
+            "v2 then wire type 6": b"\x08\x02\x0e",
+            "v2 then wire type 7": b"\x08\x02\x0f",
+            "v2 then field 0": b"\x08\x02\x00\x00",
+            "v2 then field 2^29": b"\x08\x02" + varint(1 << 32) + b"\x00",
+            "v2 then type as length": b"\x08\x02\x12\x01\x01",
+            "v2 then varint overflow": b"\x08\x02\x10" + b"\xff" * 10,
+            "v2 then huge length": b"\x08\x02\x22\xff\xff\xff\xff\x0f",
+            "v0 explicit then violation": b"\x08\x00\x0b",
+            "v1 then v2 then violation": b"\x08\x01\x08\x02\x0b",
+            "v 2^32+1 then violation": fvar(1, (1 << 32) + 1) + b"\x0b",
+            "v max u64 then violation": b"\x08" + b"\xff" * 9 + b"\x01" + b"\x0b",
+            "v2 after valid prefix then violation": b"\x10\x01\x08\x02\x7f",
+        }
+        for label, data in cases.items():
+            self.assertEqual(op(data), "unsupportedVersion", label)
+
+    def test_step3_violation_without_bad_version_is_malformed(self) -> None:
+        cases = {
+            "garbage before version": b"\x0b\x08\x02",
+            "violation then v2": b"\x0f\x08\x02",
+            "v1 then violation": b"\x08\x01\x0b",
+            "v2 then v1 then violation": b"\x08\x02\x08\x01\x0b",
+            "version as length": b"\x0a\x01\x02" + REST,
+            "version as fixed32": b"\x0d\x02\x00\x00\x00" + REST,
+            "version varint overflow": b"\x08" + b"\xff" * 9 + b"\x02" + REST,
+            "version varint 11 bytes": b"\x08" + b"\x80" * 10 + b"\x00" + REST,
+            "version truncated": b"\x08\x82",
+            "no version then violation": REST + b"\x0b",
+            "valid v1 envelope truncated": VALID[:-3],
+        }
+        for label, data in cases.items():
+            self.assertEqual(op(data), "malformed", label)
+
+    def test_step4_full_parse_version_not_1(self) -> None:
+        self.assertEqual(op(b""), "unsupportedVersion")
+        self.assertEqual(op(REST), "unsupportedVersion")
+        self.assertEqual(op(fvar(15, 1)), "unsupportedVersion")
+        self.assertEqual(op(fvar(1, 0) + REST), "unsupportedVersion")
+        self.assertEqual(op(fvar(1, 2) + REST), "unsupportedVersion")
+
+    def test_full_64_bit_version_compare(self) -> None:
+        for v in ((1 << 32) + 1, (1 << 8) + 1, (1 << 64) - 1, 1 << 63, 257):
+            self.assertEqual(op(fvar(1, v) + REST), "unsupportedVersion", hex(v))
+        # a non-minimal encoding of 1 is still 1
+        self.assertEqual(op(b"\x08\x81\x80\x80\x80\x80\x80\x80\x80\x80\x00" + REST), "OK")
+
+    def test_last_version_wins(self) -> None:
+        self.assertEqual(op(fvar(1, 2) + fvar(1, 1) + REST), "OK")
+        self.assertEqual(op(fvar(1, 1) + REST + fvar(1, 2)), "unsupportedVersion")
+
+    def test_version_before_other_checks(self) -> None:
+        # bad type, bad nonce, wrong key id, short ciphertext: version still reported first
+        self.assertEqual(op(b"\x08\x02\x10\x09\x1d\x00\x00\x00\x01\x22\x01\x00\x2a\x00"), "unsupportedVersion")
+
+
+class DecodingRuleTests(unittest.TestCase):
+    """Spec 3.2 applied to the envelope (violation = malformed)."""
+
+    def test_unknown_field_number_range(self) -> None:
+        top = (1 << 29) - 1
+        self.assertEqual(op(VALID + fvar(top, 1)), "OK")
+        self.assertEqual(op(VALID + fld(top, b"x")), "OK")
+        self.assertEqual(op(VALID + varint(1 << 32) + b"\x00"), "malformed")
+        self.assertEqual(op(VALID + varint((1 << 29) << 3 | 2) + b"\x00"), "malformed")
+        self.assertEqual(op(VALID + b"\x00"), "malformed")
+        self.assertEqual(op(VALID + b"\x02\x00"), "malformed")  # field 0, wire type 2
+
+    def test_groups_and_reserved_wire_types_rejected_for_known_and_unknown(self) -> None:
+        for wt in (3, 4, 6, 7):
+            for field in (2, 3, 4, 5, 6, 1000):
+                self.assertEqual(op(VALID + tag(field, wt) + bytes(8)), "malformed", (field, wt))
+
+    def test_unknown_fields_skipped_uninspected(self) -> None:
+        self.assertEqual(op(VALID + fld(6, b"\xff\xfe\xc0\x80")), "OK")
+        self.assertEqual(op(fld(9, b"\x0b\x0f\x00") + VALID), "OK")  # garbage protobuf inside
+        self.assertEqual(op(VALID + fvar(7, (1 << 64) - 1)), "OK")
+        self.assertEqual(op(VALID + fvar(7, 0) + varint(7 << 3) + b"\xff" * 9 + b"\x02"), "malformed")
+
+    def test_wrong_wire_type_for_known_field(self) -> None:
+        for field, wt in ((1, 1), (1, 5), (2, 2), (2, 5), (3, 0), (3, 1), (3, 2), (4, 0), (4, 5), (5, 0), (5, 1)):
+            self.assertEqual(op(VALID + tag(field, wt) + bytes(8)), "malformed", (field, wt))
+
+    def test_full_64_bit_type_compare(self) -> None:
+        for t in ((1 << 32) + 1, (1 << 32) + 2, (1 << 8) + 1, (1 << 64) - 1, (1 << 63) + 3):
+            self.assertEqual(op(b"\x08\x01" + fvar(2, t) + VALID[4:]), "unknownType", hex(t))
+
+    def test_last_wins_for_singular_envelope_fields(self) -> None:
+        self.assertEqual(op(VALID + fld(4, bytes(5))), "badNonceLength")
+        self.assertEqual(op(fld(4, bytes(5)) + VALID), "OK")
+        self.assertEqual(op(VALID + f32(3, KEY.key_id ^ 1)), "keyIdMismatch")
+        self.assertEqual(op(VALID + fld(5, bytes(3))), "ciphertextTooShort")
+        self.assertEqual(op(VALID + fvar(2, 9)), "unknownType")
+
+    def test_open_does_not_enforce_233_bytes(self) -> None:
+        big = VALID + fld(99, bytes(300))
+        self.assertGreater(len(big), 233)
+        self.assertEqual(op(big), "OK")
+
+
+class BodyDecodingRuleTests(unittest.TestCase):
+    """Spec 3.2 applied to bodies (violation = malformedBody)."""
+
+    def test_body_varint_overflow(self) -> None:
+        self.assertEqual(body_of(b"\x08" + b"\xff" * 9 + b"\x02" + fld(2, b"x")), "malformedBody")
+        self.assertEqual(body_of(b"\x08" + b"\x80" * 10 + b"\x00" + fld(2, b"x")), "malformedBody")
+        self.assertEqual(body_of(fld(2, b"x") + varint(9 << 3) + b"\xff" * 10), "malformedBody")
+
+    def test_body_field_number_range(self) -> None:
+        self.assertEqual(body_of(fld(2, b"x") + fvar((1 << 29) - 1, 1)), {"sent_at_ms": 0, "text": "x"})
+        self.assertEqual(body_of(fld(2, b"x") + varint(1 << 32) + b"\x00"), "malformedBody")
+        self.assertEqual(body_of(fld(2, b"x") + b"\x00\x00"), "malformedBody")
+
+    def test_body_bad_wire_types(self) -> None:
+        for t, base in ((1, fld(2, b"x")), (2, fld(2, b"")), (3, fld(2, b"u") + fld(3, b"n") + f32(4, 1))):
+            for wt in (3, 4, 6, 7):
+                for field in (1, 2, 9):
+                    self.assertEqual(body_of(base + tag(field, wt) + bytes(8), t), "malformedBody", (t, field, wt))
+
+    def test_known_fields_are_per_message(self) -> None:
+        # in TextBody, fields 3 and 4 are unknown: any wire type, content not inspected
+        self.assertEqual(body_of(fld(2, b"x") + fld(3, b"\xff") + fvar(4, 1)), {"sent_at_ms": 0, "text": "x"})
+        # in RosterAnnounceBody they are known
+        roster = fld(2, b"u") + fld(3, b"n") + f32(4, 1)
+        self.assertEqual(body_of(roster + fld(3, b"\xff"), 3), "malformedBody")
+        self.assertEqual(body_of(roster + fvar(4, 1), 3), "malformedBody")
+        self.assertEqual(body_of(roster + fvar(3, 1), 3), "malformedBody")
+
+    def test_unknown_body_field_with_invalid_utf8_skipped(self) -> None:
+        self.assertEqual(body_of(fld(2, b"hi") + fld(7, b"\xff\xc0\x80\xed\xa0\x80")), {"sent_at_ms": 0, "text": "hi"})
+
+    def test_every_string_occurrence_validated(self) -> None:
+        self.assertEqual(body_of(fld(2, b"\xff") + fld(2, b"ok")), "malformedBody")
+        self.assertEqual(body_of(fld(2, b"ok") + fld(2, b"\xc3")), "malformedBody")
+        tail = f32(4, 1)
+        self.assertEqual(body_of(fld(2, b"\x80") + fld(2, b"u") + fld(3, b"n") + tail, 3), "malformedBody")
+        self.assertEqual(body_of(fld(2, b"u") + fld(3, b"\xed\xa0\x80") + fld(3, b"n") + tail, 3), "malformedBody")
+        # replaced occurrences that are valid: last wins
+        self.assertEqual(body_of(fld(2, b"old") + fld(2, b"new")), {"sent_at_ms": 0, "text": "new"})
+
+    def test_rfc3629_utf8(self) -> None:
+        bad = (b"\xc0\xaf", b"\xe0\x80\xaf", b"\xf0\x80\x80\xaf",   # overlong
+               b"\xed\xa0\x80", b"\xed\xbf\xbf",                    # surrogates
+               b"\xf4\x90\x80\x80", b"\xf5\x80\x80\x80", b"\xff",  # above U+10FFFF / invalid lead
+               b"\x80", b"a\xbfb", b"\xe2\x82")                     # stray / truncated
+        for b in bad:
+            self.assertEqual(body_of(fld(2, b)), "malformedBody", b.hex())
+
+    def test_bom_and_noncharacters_kept(self) -> None:
+        for s in ("\ufeffhi", "\ufeff", "a\uffffb", "\U0010ffff", "\ufdd0"):
+            self.assertEqual(body_of(fld(2, s.encode("utf-8"))), {"sent_at_ms": 0, "text": s}, repr(s))
+            env = seal(KEY, NODE, "text", text_body(s))
+            self.assertEqual(open_envelope(KEY, NODE, env)[2]["text"], s)
+        roster = {"sent_at_ms": SENT, "uid": "\ufeffu", "display_name": "\ufeffn", "node_num": 1}
+        self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "roster_announce", roster))[2], roster)
+
+    def test_malformed_body_before_invalid_body(self) -> None:
+        self.assertEqual(body_of(fld(2, b"a" * 181 + b"\xff")), "malformedBody")
+        self.assertEqual(body_of(fvar(1, 1 << 42) + fld(2, b"\xff")), "malformedBody")
+
+    def test_sent_at_ms_unsigned_64(self) -> None:
+        for v in (-1, -(1 << 63), (1 << 64) - 1, 1 << 63, 1 << 42):
+            self.assertEqual(body_of(fvar(1, v) + fld(2, b"x")), "invalidBody", v)
+        self.assertEqual(body_of(fvar(1, 1 << 42) + fvar(1, 5) + fld(2, b"x")), {"sent_at_ms": 5, "text": "x"})
+        self.assertEqual(body_of(fvar(1, 5) + fvar(1, -1) + fld(2, b"x")), "invalidBody")
+
+    def test_receipt_entries_under_same_rules(self) -> None:
+        ok = {"sent_at_ms": 0, "receipts": [{"from_node": 3, "msg_id": 7}]}
+        self.assertEqual(body_of(fld(2, f32(1, 3) + f64(2, 7) + fld(5, b"\xff")), 2), ok)
+        self.assertEqual(body_of(fld(2, f32(1, 9) + f64(2, 7) + f32(1, 3)), 2), ok)  # last wins
+        self.assertEqual(body_of(fld(2, f32(1, 3) + f64(2, 7) + fvar((1 << 29) - 1, 1)), 2), ok)
+        for label, entry in {
+            "group": f32(1, 3) + tag(3, 3),
+            "end group": tag(9, 4),
+            "wire type 6": tag(1, 6) + bytes(4),
+            "wire type 7": tag(2, 7) + bytes(8),
+            "field 0": b"\x00\x00",
+            "field 2^29": varint(1 << 32) + b"\x00",
+            "varint overflow": tag(9, 0) + b"\xff" * 9 + b"\x02",
+            "from_node as varint": fvar(1, 3),
+            "msg_id as fixed32": f32(2, 7),
+            "msg_id as length": fld(2, bytes(8)),
+            "truncated fixed64": b"\x11" + bytes(7),
+            "length past entry": fld(9, b"ab")[:-1],
+        }.items():
+            self.assertEqual(body_of(fld(2, entry), 2), "malformedBody", label)
+        # a broken entry anywhere breaks the body, even after valid ones
+        self.assertEqual(body_of(fld(2, f32(1, 3)) * 3 + fld(2, b"\x0b"), 2), "malformedBody")
+
+    def test_receipt_full_64_bit_msg_id(self) -> None:
+        mid = 0xFFFFFFFFFFFFFFFF
+        self.assertEqual(body_of(fld(2, f64(2, mid)), 2),
+                         {"sent_at_ms": 0, "receipts": [{"from_node": 0, "msg_id": mid}]})
+
+
+class ReceiptDuplicateTests(unittest.TestCase):
+    """Spec 5: entries are a list on the wire; duplicates are valid and counted."""
+
+    A = {"from_node": 1, "msg_id": 2}
+    B = {"from_node": 3, "msg_id": 4}
+    Z = {"from_node": 0, "msg_id": 0}
+
+    @staticmethod
+    def entry(r: dict) -> bytes:
+        content = (f32(1, r["from_node"]) if r["from_node"] else b"") + (f64(2, r["msg_id"]) if r["msg_id"] else b"")
+        return fld(2, content)
+
+    def test_open_keeps_duplicates_in_wire_order(self) -> None:
+        order = [self.A, self.B, self.A, self.A, self.Z, self.B, self.Z]
+        pt = fvar(1, SENT) + b"".join(self.entry(r) for r in order)
+        self.assertEqual(body_of(pt, 2), {"sent_at_ms": SENT, "receipts": order})
+
+    def test_duplicates_count_toward_limit(self) -> None:
+        self.assertEqual(body_of(self.entry(self.A) * 10, 2), {"sent_at_ms": 0, "receipts": [self.A] * 10})
+        self.assertEqual(body_of(self.entry(self.A) * 11, 2), "invalidBody")
+        self.assertEqual(body_of(b"\x12\x00" * 11, 2), "invalidBody")
+        self.assertEqual(body_of((self.entry(self.A) + self.entry(self.B)) * 5 + self.entry(self.B), 2), "invalidBody")
+
+    def test_seal_accepts_duplicates_and_keeps_order(self) -> None:
+        body = {"sent_at_ms": SENT, "receipts": [self.B, self.A, self.B, self.Z, self.Z]}
+        detail = E.seal_detailed(KEY, NODE, "receipts", body, NONCE)
+        self.assertEqual(detail["body_plaintext"],
+                         fvar(1, SENT) + b"".join(self.entry(r) for r in body["receipts"]))
+        self.assertEqual(open_envelope(KEY, NODE, detail["envelope"])[2], body)
+
+    def test_seal_counts_duplicates(self) -> None:
+        self.assertEqual(code(lambda: seal(KEY, NODE, "receipts", {"sent_at_ms": SENT, "receipts": [self.A] * 10})), "OK")
+        self.assertEqual(code(lambda: seal(KEY, NODE, "receipts", {"sent_at_ms": SENT, "receipts": [self.A] * 11})),
+                         "invalidBody")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,7 +39,10 @@ struct CLIMain {
 
     func run(_ arguments: [String]) async -> Int32 {
         let command: CLICommand
-        switch CLIArguments.parse(arguments) {
+        var warnings: [String] = []
+        let parsed = CLIArguments.parse(arguments, warnings: &warnings)
+        for warning in warnings { out.err("meshctl: \(warning)") }
+        switch parsed {
         case .failure(let error):
             out.err("meshctl: \(error.message)")
             out.err(CLIUsage.hint)
@@ -63,6 +66,13 @@ struct CLIMain {
             return 0
         case .decode(let options):
             return CLIDecodeCommand.run(options, env: env)
+        case .channelPSK(let options):
+            // Exactly what `meshtastic --ch-set psk` accepts, and nothing else on stdout.
+            out.out("base64:" + options.crew.crewKey.channelPSK.base64EncodedString())
+            return 0
+        case .channelName(let options):
+            out.out(options.crew.crewKey.channelName)
+            return 0
         case .nodes(let options):
             return await withTransport(options.connection) { await CLINodesCommand.run(options, transport: $0, env: env) }
         case .sendText(let options):

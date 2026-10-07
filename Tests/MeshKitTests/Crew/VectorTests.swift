@@ -172,13 +172,22 @@ final class VectorTests: XCTestCase {
     func testCrewKeyVectors() throws {
         let file = try load("crew_key.json")
         let cases = try Self.array(file, "cases")
-        requireAtLeast(8, cases, "crew_key")
+        requireAtLeast(11, cases, "crew_key")
         for c in cases {
             let name = try Self.str(c, "name")
             let key = try Self.crewKey(c)
             XCTAssertEqual(String(format: "%08x", key.keyId), try Self.keyIdString(c, "key_id"), name)
-            XCTAssertEqual(TestHex.string(key.envelopeKey), try Self.str(c, "envelope_key"), name)
+            let psk = try Self.hex(c, "channel_psk")
+            let envelopeKey = try Self.hex(c, "envelope_key")
+            XCTAssertEqual(psk.count, 32, "\(name): channel_psk length")
+            XCTAssertEqual(key.channelPSK, psk, "\(name): channel_psk")
+            XCTAssertEqual(key.envelopeKey, envelopeKey, "\(name): envelope_key")
             XCTAssertEqual(key.channelName, try Self.str(c, "channel_name"), name)
+            // Spec 10: the three keys are pairwise different, checked on the vector's own values.
+            let crewKeyBytes = try Self.hex(c, "crew_key")
+            XCTAssertNotEqual(psk, envelopeKey, "\(name): channel_psk == envelope_key")
+            XCTAssertNotEqual(psk, crewKeyBytes, "\(name): channel_psk == crew_key")
+            XCTAssertNotEqual(envelopeKey, crewKeyBytes, "\(name): envelope_key == crew_key")
         }
     }
 
@@ -190,10 +199,10 @@ final class VectorTests: XCTestCase {
         let openOk = try Self.array(file, "open_ok")
         let openErrors = try Self.array(file, "open_errors")
         let sealErrors = try Self.array(file, "seal_errors")
-        requireAtLeast(20, sealOpen, "envelope.seal_open")
-        requireAtLeast(20, openOk, "envelope.open_ok")
-        requireAtLeast(50, openErrors, "envelope.open_errors")
-        requireAtLeast(15, sealErrors, "envelope.seal_errors")
+        requireAtLeast(35, sealOpen, "envelope.seal_open")
+        requireAtLeast(46, openOk, "envelope.open_ok")
+        requireAtLeast(152, openErrors, "envelope.open_errors")
+        requireAtLeast(27, sealErrors, "envelope.seal_errors")
         for c in sealOpen { try checkSealOpen(c) }
         for c in openOk { try checkOpenOk(c) }
         for c in openErrors { try checkOpenError(c) }
@@ -285,9 +294,9 @@ final class VectorTests: XCTestCase {
         let encode = try Self.array(file, "encode")
         let decodeOk = try Self.array(file, "decode_ok")
         let decodeErrors = try Self.array(file, "decode_errors")
-        requireAtLeast(9, encode, "qr.encode")
-        requireAtLeast(20, decodeOk, "qr.decode_ok")
-        requireAtLeast(50, decodeErrors, "qr.decode_errors")
+        requireAtLeast(17, encode, "qr.encode")
+        requireAtLeast(38, decodeOk, "qr.decode_ok")
+        requireAtLeast(97, decodeErrors, "qr.decode_errors")
         for c in encode {
             let name = try Self.str(c, "name")
             let invite = CrewInvite(crewKey: try Self.crewKey(c), crewName: try Self.str(c, "crew_name"))
@@ -319,7 +328,7 @@ final class VectorTests: XCTestCase {
         XCTAssertEqual(try Self.int(file, "max_age_ms"), ReplayWindow.maxAgeMs)
         XCTAssertEqual(try Self.int(file, "max_future_ms"), ReplayWindow.maxFutureMs)
         let scenarios = try Self.array(file, "scenarios")
-        requireAtLeast(10, scenarios, "replay.scenarios")
+        requireAtLeast(19, scenarios, "replay.scenarios")
         for scenario in scenarios {
             let name = try Self.str(scenario, "name")
             var window = ReplayWindow(capacity: Int(try Self.int(scenario, "capacity")))

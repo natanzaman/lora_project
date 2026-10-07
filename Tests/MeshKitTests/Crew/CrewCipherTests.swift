@@ -62,7 +62,7 @@ func sealRaw(
     return Array(box.ciphertext + box.tag)
 }
 
-private func envelopeFor(
+func envelopeFor(
     plaintext: [UInt8], key: CrewKey, type: UInt8, fromNode: UInt32, nonce: [UInt8]
 ) throws -> Data {
     let ct = try sealRaw(plaintext: plaintext, key: key, type: type, fromNode: fromNode, nonce: nonce)
@@ -243,8 +243,10 @@ final class CrewCipherTests: XCTestCase {
         assertOpenFails(Data([0x20, 0x01]), .malformed)
         // key_id as varint rather than fixed32.
         assertOpenFails(Data([0x18, 0x01]), .malformed)
-        // Parse errors win even when an earlier field is already wrong (check order 1 before 2).
-        assertOpenFails(Data([0x08, 0x02, 0xFF]), .malformed)
+        // A violation after a correct version is malformed; after a wrong one it is
+        // unsupportedVersion (spec 3.3, covered in WireDecodingTests).
+        assertOpenFails(Data([0x08, 0x01, 0xFF]), .malformed)
+        assertOpenFails(Data([0x08, 0x02, 0xFF]), .unsupportedVersion)
     }
 
     func testEmptyInputIsUnsupportedVersionBecauseVersionDefaultsToZero() {

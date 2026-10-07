@@ -39,6 +39,8 @@ public actor DeliveryEngine {
     /// Results that beat `sender.send`'s return (so the packet id is not mapped yet).
     private var earlyResults: [UInt32: [PacketOutcome]] = [:]
     private var sendsInFlight = 0
+    /// When the last re-receipt per pair was queued; entries older than the interval are pruned.
+    private var reReceiptQueuedAtMs: [PairKey: Int64] = [:]
 
     // Lifecycle
     private var started = false
@@ -208,8 +210,7 @@ public actor DeliveryEngine {
         case .duplicate:
             // The sender is retrying, so our earlier receipt was probably lost.
             if case .text = opened.body {
-                queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
-                changed = true
+                changed = queueReReceipt(from: packet.from, msgId: opened.msgId, now: now)
             }
         case .accept:
             // The window entry must be durable, or a restart accepts this packet again.
@@ -236,8 +237,14 @@ public actor DeliveryEngine {
     // MARK: Loading and persistence
 
     private var currentNodeNum: UInt32? {
-        if case .ready(let n) = senderState { return n }
-        return knownNodeNum
+        sealingNodeNum ?? knownNodeNum
+    }
+
+    /// The only number anything is sealed under: a ready sender's own, never 0
+    /// (spec sections 4 and 11). A `.ready(0)` counts as not knowing it.
+    private var sealingNodeNum: UInt32? {
+        if case .ready(let n) = senderState, n != 0 { return n }
+        return nil
     }
 
     /// True once the store was read. A failed load is retried on the next call.
@@ -308,7 +315,7 @@ public actor DeliveryEngine {
         switch event {
         case .state(let state):
             senderState = state
-            if case .ready(let node) = state {
+            if case .ready(let node) = state, node != 0 {
                 knownNodeNum = node
                 sendBlockedUntilMs = 0
                 receiptBlockedUntilMs = 0
@@ -336,15 +343,18 @@ public actor DeliveryEngine {
         case .heardOnMesh:
             guard raise(&record, to: .heardOnMesh) else { return }
         case .rejectedByNode:
-            // The node did not take it: it never went out, so the attempt is refunded.
-            guard isLatest else { return }
+            // The node did not take it: it never went out, so the attempt is refunded,
+            // even when it answers an older attempt (refusals can come late).
+            // Unmapped so a repeated refusal for the same packet is not counted twice.
+            guard packetToMsg.removeValue(forKey: packetId) != nil else { return }
             record.attempts = max(0, record.attempts - 1)
             record.rejectCount += 1
             if record.rejectCount >= config.maxRejects {
                 fail(&record, .rejectedByNode)
-            } else {
+            } else if isLatest {
                 record.nextAttemptAtMs = now + config.rejectedDelayMs(random: random())
             }
+            // A newer attempt is in flight otherwise: its timer stands.
         case .failed:
             // Nobody relayed it; the normal backoff timer already covers the retry.
             return
@@ -426,7 +436,7 @@ public actor DeliveryEngine {
         guard await ensureLoaded() else { return clock.nowMs() + config.sendErrorRetryDelayMs }
         while !Task.isCancelled {
             if housekeep() { await persist() }
-            guard case .ready(let me) = senderState else { break }
+            guard let me = sealingNodeNum else { break }
             let now = clock.nowMs()
             guard now >= sendBlockedUntilMs,
                   let record = records.first(where: { isDue($0, now: now) }) else { break }
@@ -478,6 +488,7 @@ public actor DeliveryEngine {
 
     /// One attempt for `msgId`. Returns false when the pass should stop (link trouble).
     private func attempt(msgId: UInt64, myNode: UInt32) async -> Bool {
+        guard myNode != 0 else { return false }
         guard let index = records.firstIndex(where: { $0.msgId == msgId }) else { return true }
         var record = records[index]
         let now = clock.nowMs()
@@ -557,7 +568,7 @@ public actor DeliveryEngine {
     private func nextAttemptDeadline() -> Int64? {
         var best: Int64?
         func consider(_ t: Int64) { best = min(best ?? t, t) }
-        let isReady: Bool = { if case .ready = senderState { return true } else { return false } }()
+        let isReady = sealingNodeNum != nil
         for record in records {
             if record.state.isTerminal {
                 consider(record.updatedAtMs + config.terminalRetentionMs)
@@ -588,6 +599,25 @@ public actor DeliveryEngine {
         }
     }
 
+    /// A duplicate text earns a receipt again, at most once per pair per
+    /// `reReceiptIntervalMs` (the first copy's receipt does not count). Returns
+    /// whether a receipt was queued; anything else is absorbed.
+    private func queueReReceipt(from node: UInt32, msgId: UInt64, now: Int64) -> Bool {
+        // Already owed: the pending entry answers this copy too (it only restarts the debounce).
+        if pending.contains(where: { $0.fromNode == node && $0.msgId == msgId }) {
+            queueReceipt(from: node, msgId: msgId, now: now)
+            return true
+        }
+        let interval = config.reReceiptIntervalMs
+        // A clock that went backwards drops the entry too: one extra receipt beats keeping it forever.
+        reReceiptQueuedAtMs = reReceiptQueuedAtMs.filter { now >= $0.value && now - $0.value < interval }
+        let key = PairKey(node: node, msgId: msgId)
+        guard reReceiptQueuedAtMs[key] == nil else { return false }
+        reReceiptQueuedAtMs[key] = now
+        queueReceipt(from: node, msgId: msgId, now: now)
+        return true
+    }
+
     private func flushLoop() async {
         while !Task.isCancelled {
             let next = await flushPass()
@@ -604,7 +634,7 @@ public actor DeliveryEngine {
             if pending.count != before { await persist() }
 
             guard let flushAt = flushDueAt(), clock.nowMs() >= flushAt,
-                  case .ready(let me) = senderState,
+                  let me = sealingNodeNum,
                   clock.nowMs() >= receiptBlockedUntilMs else { break }
             if await flushChunk(myNode: me) == false { break }
         }
@@ -621,7 +651,7 @@ public actor DeliveryEngine {
     /// Sends the oldest `maxReceipts` pending receipts. False means stop and wait.
     private func flushChunk(myNode: UInt32) async -> Bool {
         let chunk = Array(pending.prefix(CrewCipher.maxReceipts))
-        guard !chunk.isEmpty else { return false }
+        guard !chunk.isEmpty, myNode != 0 else { return false }
         let batch = ReceiptBatch(
             sentAtMs: clock.nowMs(),
             receipts: chunk.map { Receipt(fromNode: $0.fromNode, msgId: $0.msgId) })
@@ -656,7 +686,7 @@ public actor DeliveryEngine {
         var best: Int64?
         func consider(_ t: Int64) { best = min(best ?? t, t) }
         if let due = flushDueAt() {
-            if case .ready = senderState { consider(max(due, receiptBlockedUntilMs)) }
+            if sealingNodeNum != nil { consider(max(due, receiptBlockedUntilMs)) }
             if let first = pending.map(\.firstArrivedAtMs).min() { consider(first + config.receiptMaxAgeMs + 1) }
         }
         return best

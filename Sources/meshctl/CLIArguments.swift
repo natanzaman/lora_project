@@ -47,6 +47,11 @@ struct DecodeOptions: Equatable {
     var directory = ""
 }
 
+/// `channel-psk` / `channel-name`: values for node configuration scripts.
+struct CrewChannelOptions: Equatable {
+    var crew: CrewInvite
+}
+
 enum CLICommand: Equatable {
     case help
     case version
@@ -56,22 +61,32 @@ enum CLICommand: Equatable {
     case watch(WatchOptions)
     case record(RecordOptions)
     case decode(DecodeOptions)
+    case channelPSK(CrewChannelOptions)
+    case channelName(CrewChannelOptions)
 }
 
 /// Hand-written parser (no argument-parser dependency). Flags may come before or
 /// after positionals; `--flag value` and `--flag=value` both work; `--` ends flags.
 enum CLIArguments {
-    static let commandNames = ["ports", "nodes", "send-text", "watch", "record", "decode", "help"]
+    static let commandNames = [
+        "ports", "nodes", "send-text", "watch", "record", "decode", "channel-psk", "channel-name", "help",
+    ]
 
-    static func parse(_ args: [String]) -> Result<CLICommand, CLIUsageError> {
-        do { return .success(try parseThrowing(args)) } catch let error as CLIUsageError { return .failure(error) } catch {
+    static let crewFlagWarning =
+        "warning: --crew is for development only: the crew key is now in the process list and your shell history. Use --crew-file PATH (or --crew-file - to read stdin)."
+
+    /// `warnings` collects what to print on stderr, whether or not parsing succeeds.
+    static func parse(_ args: [String], warnings: inout [String]) -> Result<CLICommand, CLIUsageError> {
+        do { return .success(try parseThrowing(args, warnings: &warnings)) } catch let error as CLIUsageError {
+            return .failure(error)
+        } catch {
             return .failure(CLIUsageError("\(error)"))
         }
     }
 
     // MARK: Dispatch
 
-    private static func parseThrowing(_ args: [String]) throws -> CLICommand {
+    private static func parseThrowing(_ args: [String], warnings: inout [String]) throws -> CLICommand {
         guard let first = args.first else { return .help }
         switch first {
         case "--help", "-h", "help": return .help
@@ -95,11 +110,12 @@ enum CLIArguments {
             o.json = parsed.bools.contains("--json")
             return .nodes(o)
         case "send-text":
-            return try parseSendText(rest)
+            return try parseSendText(rest, warnings: &warnings)
         case "watch":
             let parsed = try scan(
                 rest, values: connectionValues + ["--crew", "--crew-file", "--state-dir", "--duration"],
                 bools: ["--json", "--debug"])
+            warnIfCrewFlag(parsed, &warnings)
             if parsed.help { return .help }
             try noPositionals(parsed, command: first)
             var o = WatchOptions()
@@ -108,7 +124,7 @@ enum CLIArguments {
             o.debug = parsed.bools.contains("--debug")
             o.crew = try crew(parsed)
             o.stateDir = parsed.values["--state-dir"]
-            if o.stateDir != nil, o.crew == nil { throw CLIUsageError("--state-dir needs --crew") }
+            if o.stateDir != nil, o.crew == nil { throw CLIUsageError("--state-dir needs --crew-file") }
             if let d = parsed.values["--duration"] { o.durationSeconds = try seconds("--duration", d, allowZero: false) }
             return .watch(o)
         case "record":
@@ -129,18 +145,29 @@ enum CLIArguments {
             if parsed.help { return .help }
             guard parsed.positionals.count == 1 else { throw CLIUsageError("decode needs exactly one capture directory") }
             return .decode(DecodeOptions(directory: parsed.positionals[0]))
+        case "channel-psk", "channel-name":
+            let parsed = try scan(rest, values: ["--crew", "--crew-file"], bools: [])
+            warnIfCrewFlag(parsed, &warnings)
+            if parsed.help { return .help }
+            try noPositionals(parsed, command: first)
+            guard let invite = try crew(parsed) else {
+                throw CLIUsageError("\(first) needs --crew-file PATH (or --crew-file - to read the link from stdin)")
+            }
+            let o = CrewChannelOptions(crew: invite)
+            return first == "channel-psk" ? .channelPSK(o) : .channelName(o)
         default:
             throw CLIUsageError("unknown command '\(first)'")
         }
     }
 
-    private static func parseSendText(_ rest: [String]) throws -> CLICommand {
+    private static func parseSendText(_ rest: [String], warnings: inout [String]) throws -> CLICommand {
         let parsed = try scan(
             rest,
             values: connectionValues + [
                 "--to", "--channel", "--wait-ack", "--crew", "--crew-file", "--state-dir", "--wait", "--timeout",
             ],
             bools: [])
+        warnIfCrewFlag(parsed, &warnings)
         if parsed.help { return .help }
         guard parsed.positionals.count == 1 else {
             throw CLIUsageError(
@@ -154,13 +181,13 @@ enum CLIArguments {
         if let t = parsed.values["--timeout"] { o.timeoutSeconds = try seconds("--timeout", t, allowZero: false) }
         if o.crew != nil {
             for plain in ["--to", "--channel", "--wait-ack"] where parsed.values[plain] != nil {
-                throw CLIUsageError("\(plain) does not apply with --crew (crew texts are broadcast on the crew channel)")
+                throw CLIUsageError("\(plain) does not apply to crew texts (they are broadcast on the crew channel)")
             }
             o.stateDir = parsed.values["--state-dir"]
             if let w = parsed.values["--wait"] { o.waitSeconds = try seconds("--wait", w, allowZero: true) }
         } else {
             for crewOnly in ["--state-dir", "--wait"] where parsed.values[crewOnly] != nil {
-                throw CLIUsageError("\(crewOnly) needs --crew")
+                throw CLIUsageError("\(crewOnly) needs --crew-file")
             }
             if let t = parsed.values["--to"] { o.to = try node("--to", t) }
             if let c = parsed.values["--channel"] { o.channel = try channel(c) }
@@ -230,24 +257,39 @@ enum CLIArguments {
         if let extra = parsed.positionals.first {
             // Never echo a crew link: the error text ends up in terminals and logs.
             if extra.range(of: "festymesh://", options: .caseInsensitive) != nil {
-                throw CLIUsageError("unexpected crew link for \(command) (pass it with --crew or --crew-file)")
+                throw CLIUsageError("unexpected crew link for \(command) (pass it with --crew-file)")
             }
             throw CLIUsageError("unexpected argument '\(extra)' for \(command)")
         }
     }
 
-    /// `--crew LINK` or `--crew-file PATH` (keeps the key out of `ps` and shell history).
+    private static func warnIfCrewFlag(_ parsed: Scanned, _ warnings: inout [String]) {
+        if parsed.values["--crew"] != nil { warnings.append(crewFlagWarning) }
+    }
+
+    /// `--crew-file PATH` (`-` is stdin) keeps the key out of `ps` and shell history;
+    /// `--crew LINK` is for development only.
     private static func crew(_ parsed: Scanned) throws -> CrewInvite? {
         let link = parsed.values["--crew"]
         let file = parsed.values["--crew-file"]
-        if link != nil, file != nil { throw CLIUsageError("pass --crew or --crew-file, not both") }
-        if let link { return try invite(link) }
+        if link != nil, file != nil { throw CLIUsageError("pass --crew-file or --crew, not both") }
+        if let link { return try invite(link, from: "--crew") }
         guard let file else { return nil }
-        let path = (file as NSString).expandingTildeInPath
-        guard let data = FileManager.default.contents(atPath: path) else {
-            throw CLIUsageError("--crew-file: cannot read \(path)")
+        let data: Data
+        if file == "-" {
+            guard let read = try? FileHandle.standardInput.readToEnd(), !read.isEmpty else {
+                throw CLIUsageError("--crew-file -: no crew link on stdin")
+            }
+            data = read
+        } else {
+            let path = (file as NSString).expandingTildeInPath
+            guard let read = FileManager.default.contents(atPath: path) else {
+                throw CLIUsageError("--crew-file: cannot read \(path)")
+            }
+            data = read
         }
-        return try invite(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return try invite(text, from: "--crew-file")
     }
 
     // MARK: Values
@@ -293,10 +335,11 @@ enum CLIArguments {
         return v
     }
 
-    private static func invite(_ text: String) throws -> CrewInvite {
+    /// Never echoes `text`: the message names only the error, so the key stays out of terminals and logs.
+    private static func invite(_ text: String, from flag: String) throws -> CrewInvite {
         do { return try CrewInvite(parsing: text) } catch {
-            let id = (error as? CrewInviteError)?.rawValue ?? "\(error)"
-            throw CLIUsageError("--crew is not a valid crew QR link (\(id))")
+            let id = (error as? CrewInviteError)?.rawValue ?? "unreadable"
+            throw CLIUsageError("\(flag) is not a valid crew QR link (\(id))")
         }
     }
 }
@@ -318,24 +361,29 @@ enum CLIUsage {
             --channel N                Channel index 0...7 (default 0).
             --wait-ack SECONDS         Keep listening for the mesh ack (default 0: only the node hand-off).
             --timeout SECONDS          Handshake deadline (default 30).
-            --crew "<festymesh://join?...>"
-                                       Send a tracked crew text (encrypted envelope, delivery receipts).
-            --crew-file PATH           Same, with the crew link read from a file (keeps the key out of ps).
+            --crew-file PATH|-         Send a tracked crew text (encrypted envelope, delivery receipts),
+                                       with the crew link read from PATH, or from stdin for '-'.
             --state-dir DIR            Crew mode: delivery state directory
                                        (default ~/.meshctl/<keyId>/<node>; one meshctl per directory).
             --wait SECONDS             Crew mode: wait this long for 'delivered' (default 120).
           watch                      Print every event, one line each, until Ctrl-C.
             --json                     One JSON object per line.
             --debug                    Also print the node's debug log text.
-            --crew "<festymesh://join?...>"
-                                       Act as a crew peer: decrypt texts, send receipts.
-            --crew-file PATH           Same, with the crew link read from a file.
+            --crew-file PATH|-         Act as a crew peer: decrypt texts, send receipts.
             --state-dir DIR            Crew mode: delivery state directory.
             --duration SECONDS         Stop after this long.
           record --out DIR           Write a full capture (handshake and traffic) to DIR.
             --duration SECONDS         Stop after this long.
             --debug                    Also print the node's debug log text.
           decode DIR                 Print one summary line per message of a capture.
+          channel-psk --crew-file PATH|-
+                                     Print the crew channel PSK as base64:<...> (for meshtastic --ch-set psk).
+          channel-name --crew-file PATH|-
+                                     Print the crew channel name (fm + keyId hex).
+
+        Crew link options:
+          --crew-file PATH|-         Read the crew link (festymesh://join?...) from a file or stdin.
+          --crew "<festymesh://...>" Development only: the key ends up in ps and shell history (warns).
 
         Options for every command that talks to a node:
           --port PATH|auto           Serial device (default auto: the only port found).

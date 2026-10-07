@@ -5,7 +5,7 @@ import SwiftProtobuf
 /// Blanks secrets in captured FromRadio/ToRadio bytes before they reach disk.
 ///
 /// A capture is made to be shared and committed as a fixture, but the handshake
-/// carries the channel PSKs (the crew channel's PSK is the crew key itself), the
+/// carries the channel PSKs (the crew channel's PSK reads and forges positions), the
 /// BLE fixed PIN and the node's private key, and admin messages carry the same.
 /// Each secret is replaced by zeros of the same length, so the structure (key
 /// present, key size) survives. PSKs of 0 or 1 byte are the public "no key" and

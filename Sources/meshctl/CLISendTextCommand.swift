@@ -19,7 +19,7 @@ enum CLISendTextCommand {
     static func validationError(_ o: SendTextOptions, nowMs: Int64) -> String? {
         let size = o.text.utf8.count
         if o.text.range(of: "festymesh://", options: .caseInsensitive) != nil {
-            return "the text contains a crew link, which would broadcast the crew key (pass it with --crew or --crew-file)"
+            return "the text contains a crew link, which would broadcast the crew key (pass it with --crew-file)"
         }
         if o.crew != nil {
             do {

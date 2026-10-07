@@ -73,8 +73,44 @@ final class CrewKeyTests: XCTestCase {
         let env = RefHKDF.derive(ikm: testKeyBytes, salt: Data(), info: Data("festy-mesh/v1/envelope-key".utf8), count: 32)
         XCTAssertEqual(key.envelopeKey, env)
         XCTAssertEqual(key.envelopeKey.count, 32)
-        XCTAssertNotEqual(key.envelopeKey, key.psk, "envelope key must not be the PSK")
-        XCTAssertEqual(key.psk, testKeyBytes)
+        XCTAssertNotEqual(key.envelopeKey, key.rawBytes, "envelope key must not be the crew key")
+        XCTAssertEqual(key.rawBytes, testKeyBytes)
+    }
+
+    /// Known answers for key 00..1f, computed outside Swift (Python stdlib HMAC and
+    /// `openssl kdf ... HKDF` agree), so a shared mistake in both Swift HKDFs shows.
+    func testDerivationsMatchExternalKnownAnswers() {
+        let key = testCrewKey()
+        XCTAssertEqual(TestHex.string(key.channelPSK), "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09")
+        XCTAssertEqual(TestHex.string(key.envelopeKey), "2cfe0e28bdcdbd2d5c1403cba50bd9f7a67fede57d01c5dfefab1e61cf774e9b")
+        XCTAssertEqual(key.keyId, 0x4feb_ea63)
+    }
+
+    /// Spec 2 and 12: the node only ever gets `channelPSK`, which must not be, or
+    /// reveal, the crew key or the envelope key.
+    func testChannelPSKIsSeparateFromCrewKeyAndEnvelopeKey() {
+        let key = testCrewKey()
+        let psk = key.channelPSK
+        XCTAssertEqual(psk.count, 32, "32 bytes selects AES-256 in the firmware")
+        XCTAssertEqual(psk, testCrewKey().channelPSK, "deterministic")
+        XCTAssertNotEqual(psk, key.rawBytes)
+        XCTAssertNotEqual(psk, key.envelopeKey)
+
+        // CryptoKit's HKDF called directly, not through `CrewKey.hkdfSHA256`.
+        let direct = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: testKeyBytes),
+            info: Data("festy-mesh/v1/channel-psk".utf8),
+            outputByteCount: 32
+        ).withUnsafeBytes { Data($0) }
+        XCTAssertEqual(psk, direct)
+        XCTAssertEqual(psk, RefHKDF.derive(ikm: testKeyBytes, salt: Data(), info: Data("festy-mesh/v1/channel-psk".utf8), count: 32))
+
+        for fill: UInt8 in [0x00, 0x11, 0xFF] {
+            let k = testCrewKey(fill)
+            XCTAssertNotEqual(k.channelPSK, k.rawBytes)
+            XCTAssertNotEqual(k.channelPSK, k.envelopeKey)
+            XCTAssertNotEqual(k.channelPSK, key.channelPSK)
+        }
     }
 
     func testKeyIdIsBigEndianReadingOfFourHkdfBytes() {
@@ -128,7 +164,7 @@ final class CrewKeyTests: XCTestCase {
 
     func testGenerateGivesDistinct32ByteKeys() {
         let a = CrewKey.generate(), b = CrewKey.generate()
-        XCTAssertEqual(a.psk.count, 32)
+        XCTAssertEqual(a.rawBytes.count, 32)
         XCTAssertNotEqual(a, b)
     }
 
@@ -158,20 +194,13 @@ final class CrewKeyTests: XCTestCase {
         let envelopeKey = key.envelopeKey
         for text in texts {
             XCTAssertFalse(text.contains(TestHex.string(envelopeKey)), text)
+            XCTAssertFalse(text.contains(TestHex.string(key.channelPSK)), text)
             XCTAssertFalse(text.contains("\(envelopeKey[0])\n") && text.contains("\(envelopeKey[1])\n"), text)
             XCTAssertFalse(text.contains(TestHex.string(testKeyBytes)), text)
             XCTAssertFalse(text.contains(testKeyBytes.base64EncodedString()), text)
             XCTAssertFalse(text.contains("- 1\n") && text.contains("- 2\n") && text.contains("- 3\n"), text)
             XCTAssertFalse(text.replacingOccurrences(of: "  ", with: "").contains(decimals), text)
         }
-    }
-
-    func testCodableRoundTripAndValidation() throws {
-        let key = testCrewKey()
-        let data = try JSONEncoder().encode([key])
-        XCTAssertEqual(try JSONDecoder().decode([CrewKey].self, from: data), [key])
-        let short = try JSONEncoder().encode([Data(repeating: 1, count: 5)])
-        XCTAssertThrowsError(try JSONDecoder().decode([CrewKey].self, from: short))
     }
 
     /// RFC 5869 Appendix A.3: SHA-256, empty salt, empty info. Runs through the

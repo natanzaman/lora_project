@@ -316,7 +316,132 @@ final class DeliveryRetryTests: XCTestCase {
         await h.engine.stop()
     }
 
-    func testResultOfAnOlderAttemptDoesNotRefundTheNewerOne() async throws {
+    /// Spec 11: a late refusal of an older attempt refunds it and counts, but the
+    /// newer attempt's timer stands.
+    func testLateRefusalOfAnOlderAttemptRefundsItButKeepsTheNewerTimer() async throws {
+        let h = await readyHarness()
+        let m = try await h.engine.send(text: "two attempts")
+        let first = await h.waitSent(1)
+        XCTAssertTrue(first)
+        let t0 = h.clock.nowMs()
+        await h.parked()
+        await h.advance(20_000)
+        let second = await h.waitSent(2)
+        XCTAssertTrue(second)
+        let two = await h.waitRecord(m.msgId) { $0.attempts == 2 }
+        XCTAssertTrue(two)
+        let newerTimer = t0 + 20_000 + 40_000
+        let before = await h.record(m.msgId)
+        XCTAssertEqual(before?.nextAttemptAtMs, newerTimer)
+
+        let oldId = await h.sender.ids[0]
+        await h.sender.emit(.rejectedByNode(code: 3), packetId: oldId)
+        let refunded = await h.waitRecord(m.msgId) { $0.rejectCount == 1 }
+        XCTAssertTrue(refunded)
+        let rec = await h.record(m.msgId)
+        XCTAssertEqual(rec?.attempts, 1)
+        XCTAssertEqual(rec?.state, .queued)
+        XCTAssertEqual(rec?.nextAttemptAtMs, newerTimer, "a late refusal must not reschedule")
+        // The same refusal reported again is not counted twice.
+        await h.sender.emit(.rejectedByNode(code: 3), packetId: oldId)
+        await h.settle()
+        let once = await h.record(m.msgId)
+        XCTAssertEqual(once?.rejectCount, 1)
+        XCTAssertEqual(once?.attempts, 1)
+
+        // No 10 s refusal retry: the next packet waits for the newer attempt's timer.
+        await h.parked()
+        await h.advance(39_999)
+        await h.settle()
+        let early = await h.sender.sent.count
+        XCTAssertEqual(early, 2)
+        await h.advance(1)
+        let third = await h.waitSent(3)
+        XCTAssertTrue(third)
+        let after = await h.waitRecord(m.msgId) { $0.attempts == 2 }
+        XCTAssertTrue(after)
+        await h.engine.stop()
+    }
+
+    func testRefusalsNeverDriveAttemptsBelowZero() async throws {
+        let h = await readyHarness()
+        let m = try await h.engine.send(text: "refunded twice")
+        let first = await h.waitSent(1)
+        XCTAssertTrue(first)
+        let packetId = await h.sender.ids[0]
+        // The link-lost refund already took the attempt back; the refusal finds zero.
+        await h.sender.emit(.linkLost, packetId: packetId)
+        let zero = await h.waitRecord(m.msgId) { $0.attempts == 0 }
+        XCTAssertTrue(zero)
+        await h.sender.emit(.rejectedByNode(code: 3), packetId: packetId)
+        let counted = await h.waitRecord(m.msgId) { $0.rejectCount == 1 }
+        XCTAssertTrue(counted)
+        let rec = await h.record(m.msgId)
+        XCTAssertEqual(rec?.attempts, 0)
+        await h.engine.stop()
+    }
+
+    /// Refusals reported from inside `send` (before its id is mapped) are deduplicated too.
+    func testRepeatedEarlyRefusalOfOnePacketCountsOnce() async throws {
+        let h = await readyHarness()
+        await h.sender.setEarlyOutcomes([.rejectedByNode(code: 3), .rejectedByNode(code: 3)])
+        let m = try await h.engine.send(text: "refused twice at once")
+        let first = await h.waitSent(1)
+        XCTAssertTrue(first)
+        await h.sender.setEarlyOutcomes([])
+        let counted = await h.waitRecord(m.msgId) { $0.rejectCount >= 1 }
+        XCTAssertTrue(counted)
+        await h.settle()
+        let rec = await h.record(m.msgId)
+        XCTAssertEqual(rec?.rejectCount, 1)
+        XCTAssertEqual(rec?.attempts, 0)
+        await h.engine.stop()
+    }
+
+    /// Refusals count over the text's whole life, late ones included: the 10th fails it.
+    func testTenthRefusalFailsTheTextEvenWhenItIsALateOne() async throws {
+        let h = await readyHarness()
+        XCTAssertEqual(h.config.maxRejects, 10)
+        let m = try await h.engine.send(text: "busy node")
+        // Eight refusals of the latest attempt, each retried after 10 s.
+        for round in 1...8 {
+            let ok = await h.waitSent(round)
+            guard ok else { return XCTFail("round \(round) never sent") }
+            let packetId = await h.sender.ids[round - 1]
+            await h.sender.emit(.rejectedByNode(code: 3), packetId: packetId)
+            let seen = await h.waitRecord(m.msgId) { $0.rejectCount == round }
+            XCTAssertTrue(seen, "round \(round)")
+            await h.parked()
+            await h.advance(10_000)
+        }
+        // Attempt 9 goes unanswered; its 20 s retry is attempt 10.
+        let ninth = await h.waitSent(9)
+        XCTAssertTrue(ninth)
+        await h.parked()
+        await h.advance(20_000)
+        let tenth = await h.waitSent(10)
+        XCTAssertTrue(tenth)
+        let ids = await h.sender.ids
+        guard ids.count >= 10 else { return XCTFail("only \(ids.count) packets") }
+        await h.sender.emit(.rejectedByNode(code: 3), packetId: ids[9])
+        let nine = await h.waitRecord(m.msgId) { $0.rejectCount == 9 }
+        XCTAssertTrue(nine)
+        let notYet = await h.record(m.msgId)
+        XCTAssertEqual(notYet?.state, .queued)
+        // The late refusal of attempt 9 is the 10th.
+        await h.sender.emit(.rejectedByNode(code: 3), packetId: ids[8])
+        let failed = await h.waitRecord(m.msgId) { $0.state == .failed && $0.failure == .rejectedByNode }
+        XCTAssertTrue(failed)
+        let rec = await h.record(m.msgId)
+        XCTAssertEqual(rec?.rejectCount, 10)
+        await h.advance(3_600_000)
+        await h.settle()
+        let total = await h.sender.sent.count
+        XCTAssertEqual(total, 10)
+        await h.engine.stop()
+    }
+
+    func testHeardOnMeshOfAnOlderAttemptStillCounts() async throws {
         let h = await readyHarness()
         let m = try await h.engine.send(text: "two attempts")
         let first = await h.waitSent(1)
@@ -325,18 +450,13 @@ final class DeliveryRetryTests: XCTestCase {
         await h.advance(20_000)
         let second = await h.waitSent(2)
         XCTAssertTrue(second)
-        let two = await h.waitRecord(m.msgId) { $0.attempts == 2 }
-        XCTAssertTrue(two)
         let oldId = await h.sender.ids[0]
-        await h.sender.emit(.rejectedByNode(code: 3), packetId: oldId)
-        await h.settle()
-        let rec = await h.record(m.msgId)
-        XCTAssertEqual(rec?.attempts, 2)
-        XCTAssertEqual(rec?.rejectCount, 0)
-        // But its heard-on-mesh still counts: the same envelope was relayed.
+        // The same envelope was relayed, whichever attempt carried it.
         await h.sender.emit(.heardOnMesh, packetId: oldId)
         let heard = await h.waitRecord(m.msgId) { $0.state == .heardOnMesh }
         XCTAssertTrue(heard)
+        let rec = await h.record(m.msgId)
+        XCTAssertEqual(rec?.attempts, 2)
         await h.engine.stop()
     }
 

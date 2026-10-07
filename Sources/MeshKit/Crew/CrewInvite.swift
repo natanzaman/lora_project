@@ -16,7 +16,10 @@ public enum CrewInviteError: String, Error, Sendable, Equatable {
 ///
 /// Parsing is done by hand on UTF-8 bytes: URL/URLComponents would normalise
 /// things the spec forbids (`+`, case, whitespace, fragments).
-public struct CrewInvite: Sendable, Equatable, Codable {
+///
+/// Not `Codable`: it holds the crew key. Persist `encoded()` (or Keychain data)
+/// and parse it back, which also re-runs every check.
+public struct CrewInvite: Sendable, Equatable {
     public var crewKey: CrewKey
     public var crewName: String
 
@@ -51,12 +54,14 @@ public struct CrewInvite: Sendable, Equatable, Codable {
         guard !bytes.contains(UInt8(ascii: "#")) else { throw CrewInviteError.malformed }
 
         // Split the query into name=value items; any structural violation is `malformed`.
+        // Exactly one '=' per item, so a raw '=' in a value (a padded key too) fails here.
+        // Names stay raw bytes: `%76` is an unknown parameter, never `v`.
         var params: [[UInt8]: [UInt8]] = [:]
         let query = bytes[Self.prefix.count...]
         for item in query.split(separator: UInt8(ascii: "&"), omittingEmptySubsequences: false) {
-            guard let eq = item.firstIndex(of: UInt8(ascii: "=")), eq > item.startIndex else {
-                throw CrewInviteError.malformed
-            }
+            guard item.filter({ $0 == UInt8(ascii: "=") }).count == 1,
+                  let eq = item.firstIndex(of: UInt8(ascii: "=")), eq > item.startIndex
+            else { throw CrewInviteError.malformed }
             let name = Array(item[item.startIndex..<eq])
             let value = Array(item[item.index(after: eq)...])
             guard params.updateValue(value, forKey: name) == nil else { throw CrewInviteError.malformed }
@@ -90,7 +95,7 @@ public struct CrewInvite: Sendable, Equatable, Codable {
     private static func nameIsValid(_ bytes: [UInt8]) -> Bool {
         guard (1...maxNameBytes).contains(bytes.count) else { return false }
         guard !bytes.contains(where: { $0 < 0x20 || $0 == 0x7F }) else { return false }
-        return Array(String(decoding: bytes, as: UTF8.self).utf8) == bytes
+        return StrictUTF8.isValid(bytes)
     }
 
     // MARK: Percent encoding
@@ -195,7 +200,7 @@ public struct CrewInvite: Sendable, Equatable, Codable {
     }
 
     /// Nil for anything outside the alphabet (including `=`, `+`, `/`) or an impossible length.
-    /// Trailing bits of the last character are not required to be zero (see report).
+    /// Trailing bits of the last character are not required to be zero (spec section 8).
     private static func decodeBase64URL(_ chars: [UInt8]) -> [UInt8]? {
         guard chars.count % 4 != 1 else { return nil }
         var values: [UInt32] = []

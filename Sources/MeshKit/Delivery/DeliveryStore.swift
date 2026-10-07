@@ -38,6 +38,41 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
         self.pendingReceipts = pendingReceipts
         self.replayWindow = replayWindow
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, outbound, pendingReceipts, replayWindow
+    }
+
+    /// Stored timestamps must lie in `0..<maxStoredMs` (2^53: exact in a double, far past
+    /// any real clock), so the engine's plain Int64 arithmetic on them can never overflow.
+    public static let maxStoredMs: Int64 = 1 << 53
+    /// Generous bound on stored counters; the engine's own limits are far lower.
+    public static let maxStoredCount = 1_000
+
+    /// A stored replay window that fails validation is replaced by an empty one
+    /// (spec section 9) without throwing away the queue and pending receipts. An
+    /// out-of-range record or receipt makes the whole snapshot corrupt instead.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(Int.self, forKey: .version)
+        outbound = try c.decode([OutboundMessage].self, forKey: .outbound)
+        pendingReceipts = try c.decode([PendingReceipt].self, forKey: .pendingReceipts)
+        replayWindow = (try? c.decode(ReplayWindow.self, forKey: .replayWindow)) ?? ReplayWindow()
+
+        func ms(_ v: Int64) -> Bool { v >= 0 && v < Self.maxStoredMs }
+        func count(_ v: Int) -> Bool { v >= 0 && v <= Self.maxStoredCount }
+        for m in outbound {
+            guard ms(m.sentAtMs), ms(m.updatedAtMs), m.nextAttemptAtMs.map(ms) ?? true,
+                  count(m.attempts), count(m.rejectCount) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .outbound, in: c, debugDescription: "outbound record out of range")
+            }
+        }
+        for p in pendingReceipts where !(ms(p.firstArrivedAtMs) && ms(p.lastArrivedAtMs)) {
+            throw DecodingError.dataCorruptedError(
+                forKey: .pendingReceipts, in: c, debugDescription: "pending receipt out of range")
+        }
+    }
 }
 
 /// Durable home for the outbound queue, pending receipts and replay window.
@@ -67,12 +102,20 @@ public actor InMemoryDeliveryStore: DeliveryStore {
 
 /// One JSON file, written atomically (temp file then replace).
 ///
+/// The file holds message texts and the crew's traffic history, so it is owner-only
+/// (0600, in a 0700 directory when the store creates it) and, on iOS, protected
+/// until first unlock. Every write creates a fresh 0600 temp file and renames it
+/// over the old one, so the mode never depends on what was there before.
+///
 /// A file that reads but does not decode (or has another version) is moved to
 /// `<name>.corrupt-<ms>` and treated as empty: the app starts, and the bad file
-/// stays for diagnosis. A file that cannot be read at all (permissions, data
-/// protection while locked, I/O error) throws instead: it may be fine later,
-/// and quarantining it would throw the queue and replay window away.
+/// stays for diagnosis (the newest `keptCorruptFiles` only). A file that cannot be
+/// read at all (permissions, data protection while locked, I/O error) throws
+/// instead: it may be fine later, and quarantining it would throw the queue and
+/// replay window away.
 public actor FileDeliveryStore: DeliveryStore {
+    public static let keptCorruptFiles = 3
+
     public let url: URL
     private let clock: MeshClock
 
@@ -101,21 +144,96 @@ public actor FileDeliveryStore: DeliveryStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(snapshot)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // `.atomic` writes a temp file in the same directory and renames it over `url`.
-        try data.write(to: url, options: .atomic)
+        let directory = url.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            // The attributes also apply to every intermediate directory created.
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        try Self.writeOwnerOnly(data, to: url)
+    }
+
+    /// Temp file created 0600 next to `url`, synced, then renamed over it (atomic replace).
+    private static func writeOwnerOnly(_ data: Data, to url: URL) throws {
+        let temp = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw posixError() }
+        var isOpen = true
+        do {
+            // The umask can only clear bits; this makes the mode exact.
+            guard fchmod(fd, 0o600) == 0 else { throw posixError() }
+            #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+            try FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: temp.path)
+            #endif
+            try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                var offset = 0
+                while offset < raw.count {
+                    let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw posixError()
+                    }
+                    offset += n
+                }
+            }
+            // Accepted replay-window entries must be durable before they are acted on.
+            guard fsync(fd) == 0 else { throw posixError() }
+            isOpen = false
+            guard close(fd) == 0 else { throw posixError() }
+            guard rename(temp.path, url.path) == 0 else { throw posixError() }
+        } catch {
+            if isOpen { close(fd) }
+            unlink(temp.path)
+            throw error
+        }
+    }
+
+    private static func posixError() -> Error {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 
     private func moveAside() {
         let fm = FileManager.default
-        let aside = url.deletingLastPathComponent()
-            .appendingPathComponent(url.lastPathComponent + ".corrupt-\(clock.nowMs())")
+        let directory = url.deletingLastPathComponent()
+        let base = url.lastPathComponent + ".corrupt-\(clock.nowMs())"
+        var aside = directory.appendingPathComponent(base)
+        var n = 1
+        while fm.fileExists(atPath: aside.path) {
+            aside = directory.appendingPathComponent("\(base)-\(n)")
+            n += 1
+        }
         do {
             try fm.moveItem(at: url, to: aside)
         } catch {
             // Keep the evidence even if the move fails; losing it beats refusing to start.
             try? fm.copyItem(at: url, to: aside)
+        }
+        // Whoever wrote the bad file, the copy we keep is owner-only like the live one.
+        chmod(aside.path, 0o600)
+        pruneCorruptFiles()
+    }
+
+    /// Keeps the newest `keptCorruptFiles` quarantined files, so a store that keeps
+    /// getting corrupted cannot fill the disk.
+    private func pruneCorruptFiles() {
+        let fm = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        let prefix = url.lastPathComponent + ".corrupt-"
+        guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return }
+        // `<ms>` or `<ms>-<n>`; anything else is not ours and is left alone.
+        let ours: [(ms: Int64, n: Int, name: String)] = names.compactMap { name in
+            guard name.hasPrefix(prefix) else { return nil }
+            let parts = name.dropFirst(prefix.count).split(separator: "-", omittingEmptySubsequences: false)
+            guard let ms = parts.first.flatMap({ Int64($0) }), parts.count <= 2 else { return nil }
+            let n = parts.count == 2 ? Int(parts[1]) : 0
+            guard let n else { return nil }
+            return (ms, n, name)
+        }
+        let oldestFirst = ours.sorted { ($0.ms, $0.n) < ($1.ms, $1.n) }
+        for old in oldestFirst.dropLast(Self.keptCorruptFiles) {
+            try? fm.removeItem(at: directory.appendingPathComponent(old.name))
         }
     }
 }

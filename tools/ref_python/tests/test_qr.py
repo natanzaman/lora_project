@@ -39,7 +39,7 @@ class QrEncodeTests(unittest.TestCase):
         for name in ("Crew 1", "a+b", "100%", "%41", "Ünï cödé", "日本語の名前", "😀 party", "a&b=c#d", "x" * 32):
             key, got = decode_invite(encode_invite(KEY, name))
             self.assertEqual(got, name)
-            self.assertEqual(key.psk, RAW)
+            self.assertEqual(key.key_bytes, RAW)
             self.assertEqual(key.key_id, KEY.key_id)
 
     def test_encode_rejects_bad_names(self) -> None:
@@ -53,7 +53,7 @@ class QrEncodeTests(unittest.TestCase):
 class QrDecodeTests(unittest.TestCase):
     def test_ok(self) -> None:
         key, name = decode_invite(BASE)
-        self.assertEqual((key.psk, name), (RAW, "Crew"))
+        self.assertEqual((key.key_bytes, name), (RAW, "Crew"))
 
     def test_bad_scheme(self) -> None:
         for s in ("", "festymesh://join", "FESTYMESH://join?v=1", " " + BASE, "http://join?v=1",
@@ -85,7 +85,6 @@ class QrDecodeTests(unittest.TestCase):
 
     def test_bad_key(self) -> None:
         bad = {
-            "padded": K + "=",
             "standard alphabet +": K[:10] + "+" + K[11:],
             "standard alphabet /": K[:10] + "/" + K[11:],
             "short": K[:-1],
@@ -96,6 +95,8 @@ class QrDecodeTests(unittest.TestCase):
         }
         for label, k in bad.items():
             self.assertEqual(code_of(BASE.replace(K, k)), "badKey", label)
+        # padding is a raw '=' in the value: the split step fails first
+        self.assertEqual(code_of(BASE.replace(K, K + "=")), "malformed")
 
     def test_key_id(self) -> None:
         self.assertEqual(code_of(BASE.replace(ID, ID.upper())), "OK")
@@ -154,6 +155,78 @@ class QrDecodeTests(unittest.TestCase):
         self.assertEqual(code_of(s), "badKey")
         s = f"festymesh://join?v=1&id=zz&k={K}&n="
         self.assertEqual(code_of(s), "malformed")
+
+
+class QrSplitRuleTests(unittest.TestCase):
+    """Spec 8 (Draft 2): exactly one '=' per item, names never percent-decoded."""
+
+    def test_raw_equals_in_value_is_malformed(self) -> None:
+        for s in (
+            BASE.replace("n=Crew", "n=a=b"),
+            BASE.replace("n=Crew", "n=Crew="),
+            BASE.replace("n=Crew", "n==Crew"),
+            BASE.replace("v=1", "v==1"),
+            BASE.replace("v=1", "v=1="),
+            BASE + "&future=a=b",             # unknown parameters too
+            BASE + "&x==",
+        ):
+            self.assertEqual(code_of(s), "malformed", s)
+
+    def test_split_runs_before_missing_field_and_later_checks(self) -> None:
+        self.assertEqual(code_of("festymesh://join?v=2=3"), "malformed")
+        self.assertEqual(code_of("festymesh://join?a=b=c"), "malformed")
+        self.assertEqual(code_of(f"festymesh://join?v=2&id=zz&k=bad&n=a=b"), "malformed")
+
+    def test_escaped_equals_in_name_decodes(self) -> None:
+        _, name = decode_invite(BASE.replace("n=Crew", "n=a%3Db%3d"))
+        self.assertEqual(name, "a=b=")
+
+    def test_encoder_escapes_equals(self) -> None:
+        s = encode_invite(KEY, "a=b")
+        self.assertTrue(s.endswith("&n=a%3Db"))
+        self.assertEqual(s.count("="), 4)  # one per parameter
+        self.assertEqual(decode_invite(s)[1], "a=b")
+
+    def test_names_never_percent_decoded(self) -> None:
+        # %76 is an unknown parameter named "%76", not "v"
+        no_v = f"festymesh://join?%76=1&id={ID}&k={K}&n=Crew"
+        self.assertEqual(code_of(no_v), "missingField")
+        self.assertEqual(code_of(BASE + "&%76=2"), "OK")
+        self.assertEqual(code_of(BASE.replace("n=Crew", "%6E=Crew")), "missingField")
+        # an encoded name may duplicate nothing: "%76" and "v" are different names
+        self.assertEqual(code_of(BASE.replace("v=1", "%76=1&v=1")), "OK")
+
+    def test_names_case_sensitive(self) -> None:
+        self.assertEqual(code_of(BASE.replace("v=1", "V=1")), "missingField")
+        self.assertEqual(code_of(BASE.replace("n=Crew", "N=Crew")), "missingField")
+        self.assertEqual(code_of(BASE + "&V=2"), "OK")
+
+    def test_values_of_v_id_k_compared_as_written(self) -> None:
+        self.assertEqual(code_of(BASE.replace("v=1", "v=%31")), "unsupportedVersion")
+        self.assertEqual(code_of(BASE.replace(K, K[:-1] + "%" + f"{ord(K[-1]):02X}")), "badKey")
+        self.assertEqual(code_of(BASE.replace(ID, "%" + f"{ord(ID[0]):02X}" + ID[1:])), "malformed")
+
+    def test_raw_characters_accepted_in_name(self) -> None:
+        for raw, want in ((" ", " "), ("/", "/"), ("?", "?"), ("é", "é"), ("a b/c?d", "a b/c?d")):
+            _, name = decode_invite(BASE.replace("n=Crew", f"n={raw}"))
+            self.assertEqual(name, want)
+
+    def test_c1_controls_allowed_c0_and_del_rejected(self) -> None:
+        self.assertEqual(code_of(BASE.replace("n=Crew", "n=%C2%80%C2%9F")), "OK")
+        self.assertEqual(code_of(BASE.replace("n=Crew", "n=%1F")), "badName")
+        self.assertEqual(code_of(BASE.replace("n=Crew", "n=%7f")), "badName")
+
+    def test_nonzero_trailing_key_bits_accepted(self) -> None:
+        # the 43rd char carries 2 unused low bits: '8' is 60 (1111_00); '9', '-', '_' are 61..63
+        self.assertEqual(K[-1], "8")
+        for last in "9-_":
+            key, _ = decode_invite(BASE.replace(K, K[:-1] + last))
+            self.assertEqual(key.key_bytes, RAW, last)
+
+    def test_bom_and_noncharacter_name_kept(self) -> None:
+        for name in ("\ufeffCrew", "a\uffffb"):
+            key, got = decode_invite(encode_invite(KEY, name))
+            self.assertEqual(got.encode("utf-8"), name.encode("utf-8"))
 
 
 if __name__ == "__main__":

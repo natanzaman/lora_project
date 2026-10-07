@@ -63,8 +63,9 @@ def encode_bytes_field(field: int, data: bytes) -> bytes:
 def decode_varint(buf: bytes, pos: int) -> tuple[int, int]:
     """Read one varint (non-minimal forms accepted). Returns (value, new_pos).
 
-    More than 10 bytes, or truncation, is an error. Bits beyond 64 are dropped,
-    as common protobuf parsers do.
+    Spec 3.2 rule 1: at most 10 bytes and at most 2^64 - 1, so a 10th byte above
+    0x01 is an error (it either continues or sets bits beyond 64). Many protobuf
+    runtimes silently drop those bits; this reader must not.
     """
     result = 0
     for i in range(10):
@@ -72,10 +73,12 @@ def decode_varint(buf: bytes, pos: int) -> tuple[int, int]:
             raise ProtoError("truncated varint")
         b = buf[pos]
         pos += 1
+        if i == 9 and b > 0x01:
+            raise ProtoError("varint longer than 10 bytes or above 2^64 - 1")
         result |= (b & 0x7F) << (7 * i)
         if not b & 0x80:
-            return result & _U64_MASK, pos
-    raise ProtoError("varint longer than 10 bytes")
+            return result, pos
+    raise ProtoError("varint longer than 10 bytes")  # unreachable: the 10th byte always ends or fails
 
 
 def iter_fields(buf: bytes) -> Iterator[tuple[int, int, int | bytes]]:
@@ -83,7 +86,9 @@ def iter_fields(buf: bytes) -> Iterator[tuple[int, int, int | bytes]]:
 
     value is an int for varint/fixed32/fixed64 (fixed are read little-endian)
     and bytes for length-delimited. Groups (wire types 3, 4) and the reserved
-    wire types 6, 7 are rejected, as is field number 0.
+    wire types 6, 7 are rejected, as are field numbers outside 1..2^29 - 1
+    (so any tag value of 2^32 or more). Fields before the first error are
+    yielded, which the envelope's version-first rule (spec 3.3) relies on.
     """
     pos = 0
     n = len(buf)

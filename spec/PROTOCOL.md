@@ -2,7 +2,7 @@
 
 Normative wire contract between MeshKit (Swift) and any other client (Python reference, future Kotlin/Android). Implement from this file and `spec/vectors/*.json`; you should never need to read the Swift code. The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-Status: Draft 1. Everything here is verified by software only (Swift tests, Python reference, shared vectors). Nothing has crossed real radio hardware yet (**UNVERIFIED**).
+Status: Draft 2. Everything here is verified by software only (Swift tests, Python reference, shared vectors). Nothing has crossed real radio hardware yet (**UNVERIFIED**).
 
 ## 0. Conventions
 
@@ -10,45 +10,50 @@ Status: Draft 1. Everything here is verified by software only (Swift tests, Pyth
 - "BE" is big-endian. Protobuf fixed-width fields (`fixed32`, `fixed64`) are little-endian on the wire, as protobuf defines. Anything not protobuf (AAD, keyId, msgId interpretation) is big-endian, always stated explicitly.
 - Timestamps are `int64` milliseconds since the Unix epoch (UTC). Coordinates, where they appear, are WGS84 `lat`/`lng` doubles (this version carries none; positions are native Meshtastic).
 - Node numbers are Meshtastic `uint32` node numbers (`MeshPacket.from`).
-- Text is UTF-8. Lengths are always in **bytes**, never characters.
+- Text is UTF-8. Lengths are always in **bytes**, never characters. "Valid UTF-8" means RFC 3629: no overlong forms, no surrogate code points (U+D800 to U+DFFF), nothing above U+10FFFF, no truncated or stray continuation bytes. Noncharacters (such as U+FFFF) and U+FEFF are valid and are kept.
 - Protobuf schema: `proto/festy_mesh.proto`. Meshtastic schema: `proto/meshtastic/` pinned to release tag `v2.8.1`.
 
 ## 1. Layering (informative)
 
 | Layer | What it carries | Protection |
 | --- | --- | --- |
-| Meshtastic channel (the **crew channel**) | Everything below | Channel PSK = the crew key (AES-256-CTR, done by the node firmware) |
+| Meshtastic channel (the **crew channel**) | Everything below | Channel PSK = `channelPSK`, derived from the crew key (section 2); AES-256-CTR, done by the node firmware |
 | Native `POSITION_APP` packets | Locations, broadcast by the node itself | Channel PSK only; not part of this spec |
 | `PRIVATE_APP` (portnum 256) packets | One `FestyEnvelope` per packet: text, receipts, roster | Channel PSK, plus AES-256-GCM from this spec (end-to-end between phones) |
 
-Packet profile for `FestyEnvelope` packets (what a client sets on the Meshtastic `MeshPacket`): `portnum = 256`, `channel =` the crew channel index, `to = 0xFFFFFFFF` (broadcast), `hop_limit = 3`. `Data.payload` is the serialized `FestyEnvelope`, at most **233 bytes** (`Constants.DATA_PAYLOAD_LEN`, firmware limit). `want_ack` handling, retries and receipt timing are policy, not wire format, and are described in section 11.
+The node only ever holds `channelPSK`; the crew key itself stays on the phones. Native positions are therefore protected by the PSK alone: anyone holding the PSK (including a captured node) can read and forge positions, but cannot read or forge envelopes (section 12).
+
+Packet profile for `FestyEnvelope` packets (what a client sets on the Meshtastic `MeshPacket`): `portnum = 256`, `channel =` the crew channel index, `to = 0xFFFFFFFF` (broadcast), `hop_limit = 3`. `Data.payload` is the serialized `FestyEnvelope`, at most **233 bytes** (`Constants.DATA_PAYLOAD_LEN`, firmware limit; see the caveat in section 6). Clients set only `portnum` and `payload` in `Data`. Every write to the node (each text attempt and each `Receipts` envelope) carries a fresh, non-zero, phone-chosen random `MeshPacket.id`: Meshtastic nodes drop a repeated `(from, id)` as a duplicate, so a retry gets a new packet id and the same payload bytes. The node's `QueueStatus.mesh_packet_id` and `Routing.request_id` refer to that id, which is how a result is matched to one attempt. `want_ack` handling, retries and receipt timing are policy, not wire format, and are described in section 11.
+
+Receivers process every decoded `PRIVATE_APP` packet, whatever its channel index or `to`: the envelope's own `key_id` and authentication decide. (Conforming senders only use the crew channel, so this matters only for packets that would fail anyway.)
 
 ## 2. Crew key and derived values
 
-The **crew key** is 32 bytes from a cryptographically secure RNG, created by the member who creates the crew and shared by QR (section 8). It is used directly as the Meshtastic crew channel PSK (32 bytes selects AES-256 in Meshtastic). It is never used directly as an AES-GCM key; two values are derived with HKDF.
+The **crew key** is 32 bytes from a cryptographically secure RNG, created by the member who creates the crew and shared by QR (section 8). It is never used directly as a key for anything: every key is derived from it with HKDF, and the crew key MUST NOT be given to the node.
 
 HKDF is RFC 5869 HKDF-SHA256 with an **empty salt** (identical to a salt of 32 zero bytes) and `ikm = crew key`. `info` is the ASCII string shown:
 
 | Value | `info` | Output length | Use |
 | --- | --- | --- | --- |
+| `channelPSK` | `festy-mesh/v1/channel-psk` | 32 | Meshtastic crew channel PSK (`ChannelSettings.psk`; 32 bytes selects AES-256). The only key the node receives |
 | `envelopeKey` | `festy-mesh/v1/envelope-key` | 32 | AES-256-GCM key |
 | `keyId` bytes | `festy-mesh/v1/key-id` | 4 | `keyId = uint32` read **BE** from these 4 bytes |
 
 Crew channel name for the node (`ChannelSettings.name`, firmware limit 12 bytes including terminator, so at most 11 characters): `"fm"` followed by `keyId` as 8 lowercase hex digits, 10 ASCII characters in total. Example: keyId `a1b2c3d4` gives `fma1b2c3d4`.
 
-A `keyId` of 0 is legal (probability 2^-32). Its protobuf field is then omitted (proto3 default) and decoders MUST treat an absent `key_id` as 0.
+A `keyId` of 0 is legal (probability 2^-32; the vectors include such a key). Its protobuf field is then omitted (proto3 default) and decoders MUST treat an absent `key_id` as 0.
 
 ## 3. FestyEnvelope wire format
 
 Schema (`proto/festy_mesh.proto`):
 
-| Field | Number | Type | Encoding |
-| --- | --- | --- | --- |
-| `version` | 1 | `uint32` | varint; MUST be `1` |
-| `type` | 2 | `PayloadType` (enum) | varint; `1` text, `2` receipts, `3` roster announce |
-| `key_id` | 3 | `fixed32` | 4 bytes little-endian; omitted if 0 |
-| `nonce` | 4 | `bytes` | exactly 12 bytes |
-| `ciphertext` | 5 | `bytes` | AES-256-GCM output: encrypted body then the 16-byte tag |
+| Field | Number | Type | Wire type | Encoding |
+| --- | --- | --- | --- | --- |
+| `version` | 1 | `uint32` | 0 (varint) | MUST be `1` |
+| `type` | 2 | `PayloadType` (enum) | 0 (varint) | `1` text, `2` receipts, `3` roster announce |
+| `key_id` | 3 | `fixed32` | 5 (32-bit) | 4 bytes little-endian; omitted if 0 |
+| `nonce` | 4 | `bytes` | 2 (length-delimited) | exactly 12 bytes |
+| `ciphertext` | 5 | `bytes` | 2 (length-delimited) | AES-256-GCM output: encrypted body then the 16-byte tag |
 
 ### 3.1 Canonical encoding (encoders MUST produce exactly this)
 
@@ -64,26 +69,43 @@ Fields in ascending field-number order, no unknown fields, minimal varints, defa
 
 `<len varint>` is 1 byte when the ciphertext is under 128 bytes and 2 bytes (`lo|0x80`, `hi`) otherwise. So the fixed overhead of an envelope is 24 bytes plus the length varint plus the ciphertext (19 plus those when `key_id == 0`).
 
-### 3.2 Decoding (decoders MUST accept these)
+### 3.2 Decoding rules (normative)
 
-Standard protobuf parsing: any field order, repeated singular fields (last wins), non-minimal varints, and unknown fields (skipped by wire type, never an error). Decoders MUST NOT require canonical form; only encoders produce it. Edge cases, pinned so independent decoders agree:
+Decoders MUST implement exactly the rules below, for the envelope and for the bodies of section 5. They are a strict subset of what generic protobuf runtimes do: stock decoders differ on several of these points (varint overflow, field-number range, group handling, UTF-8 checking, repeated-field merging), so an implementation MUST NOT rely on a generic library's leniency or defaults. A small hand-written reader is the expected approach; a library MAY be used only behind explicit checks that make it follow these rules, and all vectors MUST pass. Decoders MUST NOT require canonical form; only encoders produce it.
 
-- Wire-type mismatch for a known field, truncation, or a length that runs past the end of the input is `malformed`.
-- Wire types 3 and 4 (groups), 6 and 7 (reserved), and field number 0 are `malformed`, even for unknown fields.
-- A varint longer than 10 bytes is `malformed`.
-- `version` and `type` are compared as the **full 64-bit** varint value, not truncated to 32 bits: a `version` of `2^32 + 1` is `unsupportedVersion`, not version 1; a `type` of `2^32 + 1` is `unknownType`.
-- An absent field has its proto3 default (0 or empty) and then fails the normal checks in section 7 (an empty input is `unsupportedVersion`; an absent `nonce` is `badNonceLength`; an absent `ciphertext` is `ciphertextTooShort`).
-- The same tolerance and the same edge cases apply to the plaintext bodies of section 5 (a failure there is `malformedBody`).
-- Open does not enforce the 233-byte limit on its input; that limit is a property of what is sent. Bytes that follow a version bump (section 3.3) are the way to make incompatible changes, not unknown fields.
+The input is read as a sequence of fields from the first byte to the last. A **violation** is any of the following; in the envelope a violation is `malformed` (subject to the version rule of section 3.3), in a body it is `malformedBody`.
 
-### 3.3 Version
+1. **Varint.** 1 to 10 bytes; every byte but the last has its high bit set. The value is the little-endian base-128 concatenation of the low 7 bits. A varint still unfinished after 10 bytes, or one whose value exceeds 2^64 - 1 (10 bytes with a 10th byte above `0x01`), is a violation. Non-minimal varints (redundant `0x80 ... 0x00` padding) are accepted, including for tags and lengths.
+2. **Tag.** Each field starts with a varint tag. `field number = tag >> 3`, `wire type = tag & 7`. The field number MUST be 1 to 2^29 - 1 (so a tag value of 2^32 or more is a violation, as is field number 0).
+3. **Wire types.** Only 0 (varint), 1 (8 bytes), 2 (length-delimited) and 5 (4 bytes) exist. Wire types 3 and 4 (groups) and 6 and 7 are violations, for known and unknown fields alike.
+4. **Values.** Wire type 0 is a varint (rule 1). Wire types 1 and 5 need 8 and 4 more bytes. Wire type 2 is a length varint `L` followed by `L` bytes, and `L` (compared as a full **unsigned** 64-bit value, never narrowed or read as signed first: in Kotlin, `ULong` or `java.lang.Long.compareUnsigned`) MUST NOT exceed the bytes left. Input that ends inside a tag or a value is a violation. Every varint value in this spec is unsigned 64-bit, and every comparison on one is unsigned.
+5. **Known fields** are exactly the fields of the message being decoded: `FestyEnvelope` (section 3), the body message selected by `type`, or `Receipt` inside a `receipts` entry (section 5). A field number that belongs only to another message is unknown here (so field 3 inside a `TextBody` is unknown, even though field 3 is `display_name` in a roster body). A known field with a wire type other than the one in its schema is a violation.
+6. **Unknown fields** (any other field number) are skipped after reading their value with rule 4; their content is never inspected (for example, an unknown length-delimited field may hold invalid UTF-8).
+7. **Order and repetition.** Fields may appear in any order. A singular known field that appears more than once takes the **last** value. The repeated field `receipts` collects every occurrence in order.
+8. **Absent fields** have their proto3 default (0 or empty) and then fail or pass the normal checks of section 7 (an absent `nonce` is `badNonceLength`; an absent `ciphertext` is `ciphertextTooShort`).
+9. **Integers.** `version` and `type` are compared as the **full 64-bit** varint value, never truncated: a `version` of 2^32 + 1 is `unsupportedVersion`, a `type` of 2^32 + 1 is `unknownType`. `sent_at_ms` is the 64-bit value read as unsigned; the limit of section 5 (`< 2^42`) applies to that value, so a negative `int64` (a 10-byte varint) fails it.
+10. **Strings** (`text`, `uid`, `display_name`): every occurrence of a known string field MUST be valid UTF-8 (section 0), including an occurrence that a later one replaces. Invalid UTF-8 is a violation (`malformedBody`).
+11. **Embedded messages.** Each `receipts` entry is a `Receipt` message parsed with these same rules; a violation inside an entry is a violation of the body.
+12. **Size.** Open does not enforce the 233-byte limit on its input; that limit is a property of what is sent.
 
-`version` MUST be 1 in this spec. A receiver seeing any other value stops with `unsupportedVersion` before touching the other fields.
+Bytes that follow a version bump (section 3.3) are the way to make incompatible changes, not unknown fields.
+
+### 3.3 Version (checked first)
+
+`version` MUST be 1 in this spec. The version is checked before any other property of the envelope, so that a future version with a different layout is reported as `unsupportedVersion` rather than `malformed`:
+
+1. Read fields with the rules of section 3.2 until the end of the input or the first violation, remembering the value of every `version` field read without a violation.
+2. If at least one `version` field was read and the last one read is not 1: `unsupportedVersion`, whether or not a violation followed.
+3. Otherwise, if a violation was found: `malformed`.
+4. Otherwise (the whole input parsed): if `version` is not 1, including when it is absent: `unsupportedVersion`. An empty input is therefore `unsupportedVersion`.
+
+So a version-2 envelope that is truncated, or that uses a field number or wire type this version rejects, is `unsupportedVersion`; garbage before any `version` field is `malformed`.
 
 ## 4. Message id, nonce, AAD and AES-GCM
 
 - **nonce**: 12 bytes from a CSPRNG, fresh for every envelope sealed under a key. (Tests inject fixed nonces; production code MUST NOT.)
 - **msgId**: `uint64` read **BE** from `nonce[0..8]`. It is not a separate field. Because the nonce is random, msgIds are random 64-bit values, unique per sender with overwhelming probability. A msgId is identified together with its sender node number: `(fromNode, msgId)`.
+- **fromNode**: the sender seals with its **own Meshtastic node number as learned from the node in the handshake** (`MyNodeInfo.my_node_num`), never 0 and never a placeholder. A client MUST NOT seal before it knows that number. Receivers use the `MeshPacket.from` of the packet carrying the envelope; the node firmware stamps its own number there, so the two agree. Seal itself (section 7) is a pure function and does not check `fromNode`; the rule is enforced by the client.
 - **AAD** (additional authenticated data), exactly 10 bytes, built from values, not from serialized bytes:
 
   | Offset | Size | Value |
@@ -91,28 +113,30 @@ Standard protobuf parsing: any field order, repeated singular fields (last wins)
   | 0 | 1 | `version` |
   | 1 | 1 | `type` |
   | 2 | 4 | `keyId`, BE |
-  | 6 | 4 | `fromNode`, BE (the Meshtastic `MeshPacket.from` of the packet carrying the envelope) |
+  | 6 | 4 | `fromNode`, BE |
 
   Binding `fromNode` means a captured envelope re-sent under another node number fails authentication.
 - **AES-256-GCM**: key `envelopeKey` (section 2), the 12-byte nonce, the AAD above, **128-bit tag**, tag appended to the ciphertext. Plaintext is the serialized body for `type` (section 5). Standard GCM, e.g. `CryptoKit.AES.GCM`, Android `AES/GCM/NoPadding` with `GCMParameterSpec(128, nonce)`, Python `cryptography` `AESGCM`.
 
 ## 5. Bodies (the plaintext)
 
-Every body begins with `sent_at_ms` so one freshness check covers all types. A body MUST satisfy its limits both when sealing (sender) and after decrypting (receiver); violating them is `invalidBody`.
+Every body begins with `sent_at_ms` so one freshness check covers all types. It is the sender's wall clock (Unix ms, UTC; not node or GPS time): for a text, when the user queued it, unchanged across retries (so the 12 h expiry of section 11 keeps it inside the 24 h replay window); for `Receipts` and roster bodies, when the envelope is sealed. A body MUST satisfy its limits both when sealing (sender) and after decrypting (receiver); violating them is `invalidBody`.
 
-Canonical encodings (same rules as section 3.1: field order, minimal varints, defaults omitted; for the body messages, a zero value is omitted):
+Canonical encodings (same rules as section 3.1: field order, minimal varints, defaults omitted; for the body messages, a zero value is omitted). Bodies are decoded with the rules of section 3.2.
 
-| `type` | Message | Fields (number, wire) | Limits |
+| `type` | Message | Fields (number, wire type) | Limits |
 | --- | --- | --- | --- |
-| 1 text | `TextBody` | `sent_at_ms` (1, varint), `text` (2, string) | `0 <= sent_at_ms < 2^42`; `text` valid UTF-8, **1 to 180 bytes** |
-| 2 receipts | `ReceiptsBody` | `sent_at_ms` (1, varint), `receipts` (2, repeated `Receipt`) | `0 <= sent_at_ms < 2^42`; **1 to 10** receipts |
-| 3 roster announce | `RosterAnnounceBody` | `sent_at_ms` (1, varint), `uid` (2, string), `display_name` (3, string), `node_num` (4, fixed32) | `0 <= sent_at_ms < 2^42`; `uid` 1 to 64 bytes; `display_name` 1 to 32 bytes; both valid UTF-8; `node_num != 0` |
+| 1 text | `TextBody` | `sent_at_ms` (1, 0), `text` (2, 2) | `0 <= sent_at_ms < 2^42`; `text` **1 to 180 bytes** |
+| 2 receipts | `ReceiptsBody` | `sent_at_ms` (1, 0), `receipts` (2, 2, repeated `Receipt`) | `0 <= sent_at_ms < 2^42`; **1 to 10** entries |
+| 3 roster announce | `RosterAnnounceBody` | `sent_at_ms` (1, 0), `uid` (2, 2), `display_name` (3, 2), `node_num` (4, 5) | `0 <= sent_at_ms < 2^42`; `uid` 1 to 64 bytes; `display_name` 1 to 32 bytes; `node_num != 0` |
 
-`Receipt` is `from_node` (1, fixed32) then `msg_id` (2, fixed64, little-endian on the wire like all protobuf fixed64; `msg_id` is the **numeric** msgId, i.e. the BE reading of `nonce[0..8]` of the acknowledged envelope). A zero field is omitted, so a receipt is at most 14 bytes of content, 16 with its own tag and length. Receipt entries are an unordered set to the receiver; senders SHOULD keep the order given by the caller. A receipt whose `from_node` or `msg_id` is 0 is valid (a fully zero receipt encodes as the empty entry `12 00`).
+`Receipt` is `from_node` (1, wire type 5, fixed32) then `msg_id` (2, wire type 1, fixed64, little-endian on the wire like all protobuf fixed64; `msg_id` is the **numeric** msgId, i.e. the BE reading of `nonce[0..8]` of the acknowledged envelope). A zero field is omitted, so a receipt is at most 14 bytes of content, 16 with its own tag and length. A receipt whose `from_node` or `msg_id` is 0 is valid (a fully zero receipt encodes as the empty entry `12 00`).
+
+**Receipt entries are a list on the wire and a set to the receiver.** Open returns the entries exactly as decoded, in wire order, duplicates included; the 1-to-10 limit counts entries as encoded, duplicates included. Duplicate entries are valid. A receiver applies the entries as a set: a duplicate has no further effect. Senders SHOULD NOT emit duplicates and SHOULD keep the order given by the caller.
 
 Wire tags for reference: `08` sent_at_ms; text `12`; receipts entries `12` (each followed by a length); roster `12` uid, `1a` display_name, `25` node_num; inside `Receipt` `0d` from_node, `11` msg_id.
 
-The `2^42` bound on `sent_at_ms` (year 2109) caps its varint at 6 bytes, which the size budget (section 6) depends on. Strings MUST be valid UTF-8 (a decoder that finds invalid UTF-8 reports `malformedBody`, because protobuf parsers reject it before limits are checked) and MUST NOT be normalised or trimmed by the protocol layer; UI may validate more.
+The `2^42` bound on `sent_at_ms` (year 2109) caps its varint at 6 bytes, which the size budget (section 6) depends on. Strings MUST be valid UTF-8 (rule 10 of section 3.2; invalid UTF-8 is `malformedBody`, never `invalidBody`) and MUST NOT be normalised or trimmed by the protocol layer; UI may validate more.
 
 ## 6. Size budget
 
@@ -126,30 +150,37 @@ The `2^42` bound on `sent_at_ms` (year 2109) caps its varint at 6 bytes, which t
 
 The text cap of 180 bytes leaves exactly **1 byte** of headroom. Senders MUST reject, before sealing, any body that exceeds its limits (`invalidBody`); there is no chunking. Sealing MUST also fail with `payloadTooLarge` if the serialized envelope would exceed 233 bytes (unreachable with valid bodies; it guards future edits).
 
+**Open question (UNVERIFIED on hardware).** 233 is the cap on the `payload` field itself. The firmware may also cap the whole encoded `Data` (255-byte LoRa frame minus the 16-byte header = 239 bytes). For portnum 256 that `Data` is 3 bytes of portnum, 3 bytes of payload tag and length, and the payload; if the firmware also adds a `bitfield` field (2 bytes) to packets it originates, the payload could be limited to about 231 bytes and the 232-byte worst-case text would not fit. This must be measured on a real node (Phase 0) before the 180-byte text cap is final; if it holds, the cap will drop in a later draft.
+
 ## 7. Seal and open
 
-**Seal(crewKey, fromNode, type, body, nonce) -> envelope bytes**
+**Seal(crewKey, fromNode, type, body, nonce) -> envelope bytes**. Steps, in order; the first failure is the result:
 
-1. Validate `body` against section 5, else `invalidBody`. (This check comes before the nonce-length check: an invalid body with a bad nonce reports `invalidBody`; a test nonce that is not 12 bytes reports `badNonceLength`.)
-2. Derive `envelopeKey`, `keyId` (section 2).
-3. Serialize body canonically; build AAD; AES-256-GCM encrypt with `nonce`.
-4. Serialize the envelope canonically (section 3.1). If longer than 233 bytes, `payloadTooLarge`.
+1. Validate `body` against the limits of section 5 (lengths in UTF-8 bytes, entry count, `sent_at_ms` range, `node_num != 0`), else `invalidBody`. A string that is not a sequence of Unicode scalar values (for example a Java/Kotlin `String` holding an unpaired surrogate), or byte input that is not valid UTF-8, is also `invalidBody`: Seal MUST NOT use a replacing encoder (Kotlin's `toByteArray(UTF_8)` silently turns an unpaired surrogate into `?`; use a `CharsetEncoder` set to `REPORT`). (This step comes before the nonce check: an invalid body with a bad nonce reports `invalidBody`.)
+2. If `nonce` is not exactly 12 bytes: `badNonceLength`.
+3. Derive `envelopeKey` and `keyId` (section 2). Serialize the body canonically (section 5), build the AAD (section 4), AES-256-GCM encrypt with `nonce`.
+4. Serialize the envelope canonically (section 3.1). If it is longer than 233 bytes: `payloadTooLarge`.
+
+Seal does not validate `fromNode` (section 4).
 
 **Open(crewKey, fromNode, envelope bytes) -> (type, msgId, body)**. Checks run in this order and stop at the first failure:
 
 | # | Check | Error |
 | --- | --- | --- |
-| 1 | Protobuf parse of the envelope fails | `malformed` |
-| 2 | `version != 1` | `unsupportedVersion` |
-| 3 | `type` not 1, 2 or 3 | `unknownType` |
-| 4 | `nonce` length is not 12 | `badNonceLength` |
-| 5 | `key_id` differs from this crew's `keyId` | `keyIdMismatch` |
-| 6 | `ciphertext` shorter than 17 bytes | `ciphertextTooShort` |
-| 7 | GCM authentication fails (wrong key, wrong `fromNode`, any tampered byte of nonce, ciphertext, version, type or key_id) | `authFailed` |
-| 8 | Body protobuf parse fails, including invalid UTF-8 in a string field (proto3 strings must be valid UTF-8) | `malformedBody` |
-| 9 | Body violates section 5 limits | `invalidBody` |
+| 1 | Version and envelope parse, exactly as in section 3.3 | `unsupportedVersion` or `malformed` |
+| 2 | `type` not 1, 2 or 3 | `unknownType` |
+| 3 | `nonce` length is not 12 | `badNonceLength` |
+| 4 | `key_id` differs from this crew's `keyId` | `keyIdMismatch` |
+| 5 | `ciphertext` shorter than 17 bytes | `ciphertextTooShort` |
+| 6 | GCM authentication fails: wrong key, wrong `fromNode`, or (once checks 1 to 5 pass) any changed value of the nonce, ciphertext, tag, `version`, `type` or `key_id` | `authFailed` |
+| 7 | The decrypted body violates section 3.2 (including invalid UTF-8 in a string field) | `malformedBody` |
+| 8 | The body violates the limits of section 5 | `invalidBody` |
 
-Open does **not** check freshness or duplicates; the caller then runs the replay window (section 9) with the returned `sent_at_ms` and `(fromNode, msgId)`, and only inserts into the window after Open succeeded. A message that fails to open MUST NOT touch the window.
+A ciphertext of exactly 16 bytes would be an empty body plus a tag; it is still `ciphertextTooShort`, because every valid body is at least 1 byte.
+
+Envelope bytes are malleable outside the authenticated values: anyone holding the channel PSK can add unknown fields or pad varints without any error. Identify an envelope only by `(fromNode, msgId)`, never by its bytes.
+
+Open does **not** check freshness or duplicates; the caller then runs the replay window (section 9) with the returned `sent_at_ms` and `(fromNode, msgId)`, and only inserts into the window after Open succeeded. Every envelope that opens, of every type (text, receipts, roster), goes through the window, and only an `accept` is acted on: a `duplicate`, `stale` or `future` receipt or roster envelope is ignored. A message that fails to open MUST NOT touch the window.
 
 Error identifiers are the exact strings above (they appear in vectors).
 
@@ -162,25 +193,27 @@ festymesh://join?v=1&id=<keyId, 8 lowercase hex>&k=<crew key, base64url>&n=<crew
 ```
 
 - `k`: RFC 4648 section 5 base64url **without padding**: exactly 43 characters for 32 bytes.
-- `n`: the crew name, UTF-8, **1 to 32 bytes**, no control characters (U+0000 to U+001F, U+007F). Encoders percent-encode every byte that is not an unreserved character (`A-Z a-z 0-9 - . _ ~`) as `%` plus two **uppercase** hex digits. Space is `%20`; `+` is `%2B`.
+- `n`: the crew name, UTF-8, **1 to 32 bytes**, no control characters (U+0000 to U+001F, U+007F). Encoders percent-encode every byte that is not an unreserved character (`A-Z a-z 0-9 - . _ ~`) as `%` plus two **uppercase** hex digits. Space is `%20`; `+` is `%2B`; `=` is `%3D`; `&` is `%26`.
 - Encoders MUST emit the parameters in the order `v`, `id`, `k`, `n`, with nothing before `festymesh://join?` and nothing after `n`'s value.
 
-Decoder rules (strict; no whitespace trimming, no fragment, no authority other than `join`). Checks run **in the order of the table**, and the first failure is the reported error:
+Decoder rules (strict everywhere: no whitespace trimming, no fragment, no authority other than `join`, nothing decoded except the value of `n`). Checks run **in the order of the table**, and the first failure is the reported error:
 
 | Step | Failure | Error |
 | --- | --- | --- |
 | Starts with exactly `festymesh://join?` | no | `badScheme` |
 | Contains `#` | yes | `malformed` |
-| Split everything after `?` on `&`; each item is `name=value` with a non-empty name (so an empty query, an empty item such as a trailing `&`, and an item without `=` are all violations); a parameter name appears twice, even an unknown one | violation | `malformed` |
+| Split everything after `?` on `&`. Each item MUST contain exactly one `=`, with a non-empty name before it: an empty query, an empty item (such as a trailing `&`), an item without `=`, an empty name, and an item with a second `=` (a raw `=` inside a value) are all violations. A parameter name that appears twice, even an unknown one, is a violation | violation | `malformed` |
 | `v`, `id`, `k`, `n` all present (other parameters are ignored) | missing | `missingField` |
 | `v == "1"` | no | `unsupportedVersion` |
 | `k` is valid unpadded base64url (alphabet `A-Za-z0-9-_`) decoding to exactly 32 bytes (decoders accept a final character whose unused low bits are non-zero; encoders always emit zero bits) | no | `badKey` |
-| `id` is exactly 8 hex digits (either case) and equals the derived `keyId` | no | `keyIdMismatch` (if not 8 hex digits: `malformed`) |
+| `id` is exactly 8 hex digits (ASCII `0-9 a-f A-F`) and equals the derived `keyId` | no | `keyIdMismatch` (if not 8 hex digits: `malformed`) |
 | `n` percent-decodes (`%XX`, either case; `+` is a literal `+`, never a space) to 1 to 32 valid UTF-8 bytes without control characters | no | `badName` (a bad `%` escape is `badName`) |
 
-Only `n` is percent-decoded; `v`, `id` and `k` are compared as written. In `n`, a raw (unescaped) space, `/` or non-ASCII character is accepted as is. Control characters means exactly U+0000 to U+001F and U+007F (C1 controls are allowed).
+Decoders work on the UTF-8 bytes of the scanned string and accept the parameters in any order. Parameter names are compared exactly as written, byte for byte and case-sensitively: they are never percent-decoded, so `%76=1` is an unknown parameter named `%76`, not `v`, and `V` is not `v`. The values of `v`, `id` and `k` are also used as written (never percent-decoded): `v` is compared as a string, `k` is decoded as base64url, and `id` is read as 8 hexadecimal digits in either case and compared numerically with `keyId` (so `A1B2C3D4` matches keyId `a1b2c3d4`). Only the value of `n` is percent-decoded; in it, a raw (unescaped) space, `/`, `?` or non-ASCII character is accepted as is, while a raw `=` is a violation of the split step. Control characters means exactly U+0000 to U+001F and U+007F (C1 controls are allowed).
 
-The QR carries the key in the clear: showing it is an invitation. Rotating the crew key means a new QR; there is no in-band rekey in version 1.
+An encoded payload is pure ASCII (every other byte is percent-encoded); put it in a byte-mode QR symbol without an ECI header, so scanners do not guess a character set. A raw non-ASCII character in a scanned `n` counts as its UTF-8 bytes.
+
+The QR carries the crew key in the clear: showing it is an invitation (section 12). Rotating the crew key means a new QR; there is no in-band rekey in version 1.
 
 ## 9. Replay and duplicate window
 
@@ -194,45 +227,75 @@ Radio links deliver duplicates (relays, retries) and an attacker can replay reco
 4. If `(fromNode, msgId)` is present: return `duplicate`.
 5. Insert the pair with its `sentAtMs` and an increasing insertion sequence number. While size exceeds `CAPACITY`, remove the entry with the smallest `(sentAtMs, insertion sequence)`. Return `accept`.
 
-Step 1 runs on every call, including calls that return `stale` or `future`. A new entry that is the oldest at capacity is inserted and then immediately evicted by step 5; the verdict is still `accept`, and a later copy is accepted again. Boundaries: a message exactly `MAX_AGE_MS` old is accepted; exactly `MAX_FUTURE_MS` ahead is accepted. Verdict strings are exact. The window SHOULD be persisted by the app so a restart does not reopen the replay hole; its serialization is not part of the wire contract.
+Step 1 runs on every call, including calls that return `stale` or `future`. A duplicate does not refresh the stored `sentAtMs` or sequence number. A new entry that is the oldest at capacity is inserted and then immediately evicted by step 5; the verdict is still `accept`, and a later copy is accepted again. Boundaries: a message exactly `MAX_AGE_MS` old is accepted; exactly `MAX_FUTURE_MS` ahead is accepted. Verdict strings are exact.
+
+The window MUST be persisted so a restart does not reopen the replay hole. Making an `accept` durable before acting on it (showing, receipting) is RECOMMENDED; an implementation that saves just after acting (MeshKit does) can show that one text a second time if it stops between the two. Its serialization is not part of the wire contract, but a stored window MUST be validated when loaded (entry count within capacity, no duplicate pairs); a stored window that fails validation is discarded and replaced by an empty one. What the window does not cover is listed in section 12.
 
 ## 10. Test vectors
 
-Files in `spec/vectors/`, all JSON, UTF-8. Top-level key `"format": 1`. Hex fields are lowercase. 32-bit values (`from_node`, `node_num`) are JSON integers; 64-bit msgIds are 16-digit hex strings (JSON numbers cannot hold them); `sent_at_ms` is a JSON integer (it is below 2^42). `key_id` is an 8-digit hex string.
+Files in `spec/vectors/`, all JSON, UTF-8. Top-level key `"format": 1`. Hex fields are lowercase. 32-bit values (`from_node`, `node_num`) are JSON integers; 64-bit msgIds are 16-digit hex strings (JSON numbers cannot hold them); `sent_at_ms` is a JSON integer (it is below 2^42; seal-error cases may hold a negative value). `key_id` is an 8-digit hex string. Case names are unique within a file. JSON strings may contain any Unicode scalar, including a leading U+FEFF; a checker MUST use a JSON parser that keeps it.
 
-**`crew_key.json`**: `{"format":1, "cases":[{"name", "crew_key", "key_id", "envelope_key", "channel_name"}]}`. A checker derives the last three from `crew_key` and compares.
+**`crew_key.json`**: `{"format":1, "cases":[{"name", "crew_key", "key_id", "channel_psk", "envelope_key", "channel_name"}]}`. A checker derives the last four from `crew_key` and compares, and asserts that `channel_psk`, `envelope_key` and `crew_key` are pairwise different.
 
 **`envelope.json`**: `{"format":1, "seal_open":[...], "open_ok":[...], "open_errors":[...], "seal_errors":[...]}`.
 
 - `seal_open` case: `{"name", "crew_key", "from_node", "nonce", "type", "body", "msg_id", "body_plaintext", "aad", "ciphertext", "envelope", "envelope_length"}`. `type` is `"text"`, `"receipts"` or `"roster_announce"`. `body` per type: text `{"sent_at_ms", "text"}`; receipts `{"sent_at_ms", "receipts":[{"from_node", "msg_id"}]}`; roster `{"sent_at_ms", "uid", "display_name", "node_num"}`. A checker MUST (1) seal with the given `nonce` and compare `body_plaintext`, `aad`, `ciphertext`, `envelope` byte for byte, (2) open `envelope` and compare `type`, `msg_id`, `body`, and (3) assert `envelope_length == len(envelope) <= 233`.
-- `open_ok` case: `{"name", "crew_key", "from_node", "envelope", "type", "msg_id", "body"}`. Envelopes (and authenticated bodies) in valid but non-canonical protobuf encodings (section 3.2); opening MUST succeed and return exactly `type`, `msg_id` and `body`. Only decoding is checked; there is no re-seal.
+- `open_ok` case: `{"name", "crew_key", "from_node", "envelope", "type", "msg_id", "body"}`. Envelopes (and authenticated bodies) in valid but non-canonical encodings (section 3.2); opening MUST succeed and return exactly `type`, `msg_id` and `body` (receipt entries in wire order, duplicates included). Only decoding is checked; there is no re-seal.
 - `open_errors` case: `{"name", "crew_key", "from_node", "envelope", "expect_error"}`; opening MUST fail with exactly `expect_error`.
 - `seal_errors` case: `{"name", "crew_key", "from_node", "nonce", "type", "body", "expect_error"}`; sealing MUST fail with exactly `expect_error`.
 
-**`qr.json`**: `{"format":1, "encode":[{"name","crew_key","crew_name","qr"}], "decode_ok":[{"name","qr","crew_key","key_id","crew_name"}], "decode_errors":[{"name","qr","expect_error"}]}`. Encoders must reproduce `qr` exactly; decoders must return the key, keyId and name, or the exact error.
+**`qr.json`**: `{"format":1, "encode":[{"name","crew_key","crew_name","qr"}], "decode_ok":[{"name","qr","crew_key","key_id","crew_name"}], "decode_errors":[{"name","qr","expect_error"}]}`. Encoders must reproduce `qr` exactly; decoders must return the key, keyId and name (compared as UTF-8 bytes), or the exact error.
 
 **`replay.json`**: `{"format":1, "max_age_ms", "max_future_ms", "scenarios":[{"name", "capacity", "steps":[{"now_ms", "from_node", "msg_id", "sent_at_ms", "expect", "expect_size"}]}]}`. Each scenario starts with an empty window of the given `capacity`; for each step the checker calls `check` and compares the verdict to `expect`, then compares the number of entries stored to `expect_size`.
 
-## 11. Delivery policy (reference behaviour of MeshKit 1a)
+## 11. Delivery policy (reference behaviour of MeshKit)
 
 Not wire format, so no vectors, but a client that wants to interoperate with tracked delivery MUST follow the rules marked MUST; the numbers are the reference defaults and SHOULD be matched so crews behave alike. Everything here is verified by software only (**UNVERIFIED** on real radios, in particular `want_ack` on a broadcast).
 
-**Text send.** A text goes out as one envelope on the crew channel, `to = 0xFFFFFFFF`, `hop_limit = 3`, `want_ack = true`. States, in order: `queued` (accepted by the app, persisted) → `handedToNode` (the node's queue accepted it) → `heardOnMesh` (a Meshtastic routing ack for the packet id: on a broadcast only that a neighbour was heard relaying it) → `delivered` (a `Receipts` envelope from another member lists `(our node, msgId)`). A state never goes back; `failed` is terminal except that a later receipt turns it into `delivered`.
+**Text send.** A text goes out as one envelope on the crew channel, `to = 0xFFFFFFFF`, `hop_limit = 3`, `want_ack = true`, sealed with the sender's node number (section 4). States, in order: `queued` (accepted by the app, persisted) → `handedToNode` (the node's queue accepted it) → `heardOnMesh` (a Meshtastic `Routing` reply with `error_reason = NONE` for the packet id: on a broadcast only that a neighbour was heard relaying it) → `delivered` (a `Receipts` envelope from another member lists `(our node, msgId)`). A state never goes back; `failed` is terminal except that a later receipt turns it into `delivered`.
 
 - A retry MUST re-send the identical envelope bytes (same nonce, so the same msgId): receivers dedupe on `(fromNode, msgId)`.
-- A nonce MUST NOT be reused under a different `fromNode` (the AAD binds `fromNode`; GCM nonce reuse is unsafe). If the node number changed before a queued text was first sealed for another node, the text fails instead of being re-sealed.
-- Retry schedule, from the last send: `delay(n) = min(300 s, 20 s x 2^(n-1))` with +-25% jitter, `n` = attempts so far; at most 5 attempts, then `failed(noReceipt)` once the last delay passes. A node refusal (`QueueStatus` res != 0) refunds the attempt and retries after 10 s (+-25%), at most 10 times. While the node link is down nothing is attempted and no attempt is counted. Texts still `queued` after 12 h fail (`expired`), safely inside the 24 h replay window of section 9.
-- The outbound queue (at most 200 unfinished texts) is persisted before the first send and after every transition; the replay window SHOULD be persisted (section 9).
+- A nonce MUST NOT be reused under a different `fromNode` (the AAD binds `fromNode`; GCM nonce reuse is unsafe). A text is sealed once, for the node number known at its first send, and that number is persisted before the envelope is first written to the node. If the node number later changes, the text fails instead of being re-sealed. While the node number is unknown, nothing is sealed.
+- **Retry schedule**, measured from the start of the last attempt (when it is sealed, before any wait for a free node slot): `delay(n) = min(300 s, 20 s x 2^(n-1)) x J`, where `n` = attempts so far and `J` is uniform in [0.75, 1.25]. The 300 s cap applies **before** the jitter, so a capped delay lies in [225 s, 375 s]. At most 5 attempts; once the delay after the 5th has passed with no receipt, the text is `failed(noReceipt)`. With `J = 1` the attempts are at 0, 20, 60, 140 and 300 s and the failure at 600 s.
+- **Node refusals.** A refusal (`QueueStatus.res != 0` for the packet) means it never left the node: the attempt is refunded (not counted) and the text is retried after `10 s x J`. The 10th refusal of the same text fails it (`failed(rejectedByNode)`); refusals are counted per text, over its whole life. A refusal that answers an older attempt of the text while a newer attempt is already in flight still refunds that older attempt and counts toward the 10, but does not reschedule anything: the newer attempt's timer stands. (A late refusal can arrive more than 15 s after its attempt.) A `Routing` reply with any other `error_reason` (such as `MAX_RETRANSMIT`, `TOO_LARGE` or `NO_CHANNEL`) changes nothing: the retry schedule continues.
+- There is no resend of a failed text: sending it again is a new text (fresh nonce, new msgId), which receivers show again.
+- While the node link is down nothing is attempted and no attempt is counted; a send that was due while the link was down goes out as soon as it is back.
+- Texts still `queued` (never handed to the node) after 12 h fail (`expired`), safely inside the 24 h replay window of section 9.
+- **Queue limit.** At most 200 unfinished (not `delivered`, not `failed`) texts. Queuing a 201st is rejected with an error to the caller; nothing already queued is dropped.
+- The outbound queue is persisted before the first send and after every transition. If it cannot be saved when a text is queued, queuing fails and the text is never sent. If the stored state cannot be read (as opposed to being corrupt), nothing is written until a read succeeds.
 
-**Receipts.** For every text received (including a duplicate, see below) the receiver records `(sender node, msgId)` and sends one batched `Receipts` envelope: flush 3 s after the last arrival, but no later than 10 s after the first pending one; at most 10 entries per envelope (several envelopes if more); `want_ack = false`; pending receipts older than 30 min are dropped. Receipts are not tracked or retried by their sender.
+**Receipts.** For every text accepted by the replay window the receiver records `(sender node, msgId)` and sends batched `Receipts` envelopes: a batch is flushed 3 s after the last arrival, but no later than 10 s after its first pending entry (an arrival is an accepted text, or a duplicate that queues a re-receipt or matches an entry already pending; a duplicate absorbed by the 60 s limit below is not an arrival); at most 10 entries per envelope (several envelopes if more); `want_ack = false`; pending receipts older than 30 min are dropped. A `Receipts` envelope is sealed when it is written to the node, and its entries stay pending until that write succeeds: a batch that could not be written (link down, no free slot) keeps its entries, not its bytes, and is sealed afresh later. Once written, a `Receipts` envelope is not tracked or retried, even if the node then refuses it: the sender's retry and the re-receipt below repair a lost one.
 
-- A receiver MUST send a receipt again when it sees a duplicate of a text it already accepted (without showing the text twice): the sender's retry means the earlier receipt was probably lost. A text rejected as `stale`, `future` or unauthentic gets no receipt.
-- A receipt only counts when its `from_node` equals the receiving sender's own node number. One receipt from any other member marks the text `delivered`; implementations MAY track the set of recipients.
+- **No receipt** for an envelope that fails Open, for any reason, including an authentic envelope whose body is `malformedBody` or `invalidBody`, nor for `stale` or `future` verdicts, nor for `Receipts` or roster envelopes. A sender of a text that keeps failing validation sees `failed(noReceipt)`.
+- **Re-receipts.** On a `duplicate` of a text it already accepted, the receiver MUST send a receipt again (without showing the text twice): the sender's retry means the earlier receipt was probably lost. To bound airtime, it MUST send **at most one re-receipt per `(sender node, msgId)` per 60 s**, measured from when the previous re-receipt was queued; the receipt for the first accepted copy does not count against this limit. Duplicates arriving inside that window are absorbed without a receipt. A duplicate that matches an entry already pending is not added twice, and it neither counts as a re-receipt nor starts the 60 s clock; the clock starts only when a duplicate adds a new pending entry.
+- A receipt entry counts only when its `from_node` is the node number of the phone reading it (the number its texts are sealed with). One receipt from any other member marks the text `delivered`; implementations MAY track the set of recipients.
+- An envelope of any type whose `MeshPacket.from` is the receiver's own node number (an echo, or another phone on the same node) is ignored after Open and does not touch the replay window.
 
-**Not wire, but part of the contract with the node.** The phone writes at most as many packets as the node reports free in `QueueStatus`; a node that never answers must not block sending for more than a few seconds.
+**Flow control with the node** (not wire, but part of the contract with the node). The phone writes at most as many packets as the node last reported free in `QueueStatus`; until the first `QueueStatus` of a session the count is unknown and writes are not limited. A write whose `QueueStatus` has not come back within **5 s** stops counting against the free slots, so a node that never answers blocks sending for at most 5 s per write. A send that finds no free slot waits at most **30 s**; if none frees up, that send fails without counting an attempt and is tried again after 5 s.
 
-## 12. Not yet specified (later revisions)
+## 12. Threat model
 
-- Roster conflict handling (one uid claiming several nodes, node reuse).
-- Native `POSITION_APP` settings pushed to the node (`NodeConfig`), and the BLE transport.
+The crew key is the trust boundary. Anyone who has seen the crew QR (section 8) holds the crew key and is an **insider** (a crew member). Everyone else is an **outsider**, including someone who has captured or bought a configured node.
+
+**In scope: outsiders without the crew key.** Version 1 is designed to hold against:
+
+- **Sniffing.** Envelope bodies are AES-256-GCM encrypted under `envelopeKey`, which an outsider cannot derive. Without the channel PSK an outsider sees only the Meshtastic packet header (sender node number, packet id, hop counts, channel hash).
+- **Replay.** A recorded envelope replayed within 24 h is a `duplicate` (section 9) as long as its entry is still in the window; older, it is `stale`. A replay that changes `MeshPacket.from` fails authentication (the AAD binds `fromNode`). Limit: the window holds `CAPACITY` (4096) entries and every accepted envelope of every type takes one, so a receiver that accepts more than 4096 envelopes within 24 h evicts entries younger than 24 h, and an outsider holding the channel PSK can then replay one of those envelopes and have it accepted (shown and receipted) again. Version 1 accepts this; crew traffic is expected to stay far below 4096 envelopes a day.
+- **Forgery and tampering.** Any change to the nonce, ciphertext, tag, `version`, `type`, `key_id` or the carrying node number fails GCM authentication.
+- **A captured node.** A node holds only `channelPSK` and the channel name, never the crew key, and HKDF is one-way, so the PSK does not reveal the crew key or `envelopeKey`. With a captured node an outsider can decrypt the Meshtastic layer, so they can see `FestyEnvelope` headers (`version`, `type`, `key_id`, nonce, sizes) and drop, delay or replay `PRIVATE_APP` packets (replays are caught as above). They cannot read or forge envelopes.
+
+**Residual risk inside scope: native positions.** `POSITION_APP` packets are protected by the channel PSK only. Anyone holding the PSK (a captured node, or someone who read it off a node) can read every member's position and forge positions. This is accepted for version 1, because positions must be broadcast by the node without the phone.
+
+**Out of scope, documented and accepted.** Version 1 has no per-member authentication: an insider can seal envelopes under any node number. In particular, an insider can:
+
+- flood or evict the replay window: 4096 fresh envelopes push older entries out, after which a recorded older envelope is accepted again;
+- suppress messages by msgId prefix: knowing the key, an insider can pre-empt or replay a `(fromNode, msgId)` pair before the real sender;
+- exploit forward clock jumps: a receiver whose clock jumps more than 24 h ahead empties its window, and if the clock is later corrected, recorded envelopes from before the jump are accepted again (an outsider can replay them too, but only with such a clock fault).
+
+Also out of scope: radio jamming and denial of service, traffic analysis of the Meshtastic headers, a compromised phone (it holds the crew key), and anyone who photographs the QR (they become an insider).
+
+## 13. Not yet specified (later revisions)
+
+- Roster behaviour as a whole: when and how often a client announces, `want_ack` for announces, whether `node_num` must equal the sealing `fromNode`, how `uid` is formed and compared, and conflict handling (one uid claiming several nodes, node reuse). Version 1 defines only the roster body's wire format; no client sends announces yet.
+- Node configuration (`NodeConfig`), native `POSITION_APP` settings and the BLE transport. `NodeConfig` writes `channelPSK` and the channel name of section 2, never the crew key. Still open, to be settled with real nodes in Phase 0: whether the crew channel MUST be the primary channel at index 0 (the firmware derives the frequency slot from the primary channel's name when `lora.channel_num` is 0, and the node broadcasts its positions on the primary channel), region and modem preset, `lora.channel_num`, MQTT `uplink_enabled`/`downlink_enabled`, and position precision. Until then version 1 makes no interoperability promise for nodes configured by different clients.
 - App-layer DM encryption (Meshtastic PKI is used for DMs first).

@@ -5,6 +5,7 @@
    "name": "key1",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "key_id": "4febea63",
+   "channel_psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
    "envelope_key": "2cfe0e28bdcdbd2d5c1403cba50bd9f7a67fede57d01c5dfefab1e61cf774e9b",
    "channel_name": "fm4febea63"
   },
@@ -12,6 +13,7 @@
    "name": "key2",
    "crew_key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
    "key_id": "010bbc67",
+   "channel_psk": "8cc52117fc32082e9853b1f320e17ac90ae32dda8ad6805df1bc294b652d7dfd",
    "envelope_key": "e16569a8c1c4b9f4d8abe4281f33a54a737277a19bfa61b1b0dc90166fef0813",
    "channel_name": "fm010bbc67"
   },
@@ -19,6 +21,7 @@
    "name": "key3",
    "crew_key": "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3",
    "key_id": "83453049",
+   "channel_psk": "17c0dbcedb43b1ed0b48089a108917a438abb86e69fad5e7e93bc9cd504423f8",
    "envelope_key": "ef5f0042efe6ac6a9c761c3298ee266ad32bec7ae5393bdbf192b100670baa8f",
    "channel_name": "fm83453049"
   },
@@ -26,6 +29,7 @@
    "name": "key4",
    "crew_key": "0000000000000000000000000000000000000000000000000000000000000000",
    "key_id": "22e0084a",
+   "channel_psk": "1a05ecf66320d8b47ed543b0f72ad752be2cffadba87c373999492440a3262aa",
    "envelope_key": "6e4048d412e6539e0bef36d93292dbf5676b58df34e5587645b71a7ec0819fda",
    "channel_name": "fm22e0084a"
   },
@@ -33,6 +37,7 @@
    "name": "random5",
    "crew_key": "7eb9f324d9339f78bd30a24ff39431645c37366a5112de608ab3e8aafaab0cd3",
    "key_id": "85ed887e",
+   "channel_psk": "c3f05dd2ea5c5515a0e219f1b2b781ceda1fc105d2f71ee795cb4b7a96175701",
    "envelope_key": "24b7ace0c458e53747ee07b621a7e30244364b08d25d40f32cd7b38a28a8225f",
    "channel_name": "fm85ed887e"
   },
@@ -40,6 +45,7 @@
    "name": "random6",
    "crew_key": "087254667e2834056c365322146570bc52ed4447728bbceddd8db33a02ef186f",
    "key_id": "3bd46481",
+   "channel_psk": "f5d0157a83590e292d894d49c9bd3732f22cb6918a4fe2ba666582a32cddbb9c",
    "envelope_key": "538bd5fa2e7be661ff98d138941a42d0e5069674d09c4897870ca98089580971",
    "channel_name": "fm3bd46481"
   },
@@ -47,6 +53,7 @@
    "name": "random7",
    "crew_key": "cbaecc89e69969609f5f185ec52a49583d714c3a5aa308bf68276997087939f1",
    "key_id": "7da03403",
+   "channel_psk": "55d550e92bfe80ab9bb3ad7ab12dc2c7cb50db3ba69dcc527d2c431470fe8618",
    "envelope_key": "ef2290259d6f6a886d7f5321d6144733db8377ff5b65acdfef3545ae30c7325f",
    "channel_name": "fm7da03403"
   },
@@ -54,8 +61,33 @@
    "name": "random8",
    "crew_key": "6b6b47382b1b51726c29c5830d88cf175532625ed2a66492f6c94af5f08ed64f",
    "key_id": "4b193cce",
+   "channel_psk": "fa4bd0d4d17fe46c6c47d14e0d69df675461c7c1a877eca634992bf97ec6a821",
    "envelope_key": "4421478626fb7d5b590849d2e5aa4c2cd640aea513e3d5b6b69d5959adf025a1",
    "channel_name": "fm4b193cce"
+  },
+  {
+   "name": "key_id_zero",
+   "crew_key": "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+   "key_id": "00000000",
+   "channel_psk": "0cd25b7817d79e780dcad64207c1fa99fe9f2c4b4c7685622e37f542f6c671de",
+   "envelope_key": "8c18f3dbf96b8ac38928c3bdd8d192eabd3c5037f0bba15e558f67d6c20adf7c",
+   "channel_name": "fm00000000"
+  },
+  {
+   "name": "key_id_two_leading_zero_bytes",
+   "crew_key": "d6cd8f11a4e6d004281dc63d0860d7ebf9342f347847e784363d9421e5238072",
+   "key_id": "00003fa3",
+   "channel_psk": "611651150091569060cffbeee290d8a29b9874fd1056ebdbab349fee5620281a",
+   "envelope_key": "50a2410812cdaacd1143de633317c4c4dc2779748ec5ca2cf4ba6dd57a07f73e",
+   "channel_name": "fm00003fa3"
+  },
+  {
+   "name": "key_id_one_leading_zero_byte",
+   "crew_key": "0bcd94260265a05c2614fa8b4cac4bdc4f70309b8a9de5626392ec2940e1db58",
+   "key_id": "0040da74",
+   "channel_psk": "d933598b05a8349d43b3269b9b9420f696f05bccc26130b2a154c29e97e43b60",
+   "envelope_key": "b1a0da5a0440dadc67b4cbdcd64a49359dcd839fe86827b2379026520091d8e1",
+   "channel_name": "fm0040da74"
   }
  ]
 }

@@ -5,8 +5,7 @@
 
 Run from anywhere inside the repo. Exit code 0 when nothing is found. Published
 test material is allowed: every 32-byte value that appears in `spec/vectors/`
-or `tools/validation_proposals/` JSON (crew keys and their derived keys), in hex
-and base64url form. A line that
+(crew keys and their derived keys), in hex and base64url form. A line that
 contains `check-secrets: allow` is skipped, so an intentional public value
 (for example a documented firmware default) needs a visible marker.
 """
@@ -65,11 +64,7 @@ def _allowed_values(root: Path) -> set[bytes]:
                 if raw is not None:
                     allowed.add(raw)
 
-    sources = sorted((root / "spec" / "vectors").glob("*.json"))
-    # Review proposals carry test keys of their own (SHA-256 of a public label);
-    # the folder is still scanned, it only adds to the allowlist.
-    sources += sorted((root / "tools" / "validation_proposals").rglob("*.json"))
-    for path in sources:
+    for path in sorted((root / "spec" / "vectors").glob("*.json")):
         walk(json.loads(path.read_text(encoding="utf-8")))
     return allowed
 

@@ -473,7 +473,7 @@ final class IntegrationMesh: @unchecked Sendable {
             endpoint.node.longName = "Node \(names[i])"
             endpoint.node.shortName = "N\(names[i])"
             endpoint.node.ackPolicy = ack
-            endpoint.node.crewPsk = key.psk
+            endpoint.node.crewPsk = key.channelPSK
             nodeSetup?(i, endpoint.node)
             endpoints.append(endpoint)
         }

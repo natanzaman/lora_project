@@ -83,8 +83,12 @@ def decode_invite(s: str) -> tuple[CrewKey, str]:
         raise InviteError("malformed")
     params: dict[str, str] = {}
     for item in s[len(PREFIX):].split("&"):
-        name, eq, value = item.partition("=")
-        if not eq or not name or name in params:
+        # exactly one '=' per item (a raw '=' in a value is malformed); names are
+        # compared as written, never percent-decoded
+        if item.count("=") != 1:
+            raise InviteError("malformed")
+        name, _, value = item.partition("=")
+        if not name or name in params:
             raise InviteError("malformed")
         params[name] = value
     if not all(p in params for p in ("v", "id", "k", "n")):

@@ -1,4 +1,10 @@
-"""Crew key and the values derived from it (spec section 2)."""
+"""Crew key and the values derived from it (spec section 2).
+
+The crew key itself is never a key for anything: the node gets only channel_psk,
+the phones encrypt envelopes with envelope_key.
+
+    python -c "from festy_mesh.crew import channel_psk; print(channel_psk(bytes.fromhex('<64 hex>')).hex())"
+"""
 
 from __future__ import annotations
 
@@ -6,8 +12,10 @@ import hashlib
 import hmac
 import os
 
+INFO_CHANNEL_PSK = b"festy-mesh/v1/channel-psk"
 INFO_ENVELOPE_KEY = b"festy-mesh/v1/envelope-key"
 INFO_KEY_ID = b"festy-mesh/v1/key-id"
+CREW_KEY_LEN = 32
 
 
 def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int) -> bytes:
@@ -29,31 +37,50 @@ def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int) -> bytes:
     return okm[:length]
 
 
+def _check_key(crew_key_bytes: bytes) -> bytes:
+    if not isinstance(crew_key_bytes, (bytes, bytearray)) or len(crew_key_bytes) != CREW_KEY_LEN:
+        raise ValueError("crew key must be exactly 32 bytes")
+    return bytes(crew_key_bytes)
+
+
+def channel_psk(crew_key_bytes: bytes) -> bytes:
+    """32-byte Meshtastic crew channel PSK (ChannelSettings.psk): the only key a node receives."""
+    return hkdf_sha256(_check_key(crew_key_bytes), b"", INFO_CHANNEL_PSK, 32)
+
+
+def envelope_key(crew_key_bytes: bytes) -> bytes:
+    """32-byte AES-256-GCM key for envelopes."""
+    return hkdf_sha256(_check_key(crew_key_bytes), b"", INFO_ENVELOPE_KEY, 32)
+
+
+def key_id(crew_key_bytes: bytes) -> int:
+    """uint32 read big-endian from 4 HKDF bytes."""
+    return int.from_bytes(hkdf_sha256(_check_key(crew_key_bytes), b"", INFO_KEY_ID, 4), "big")
+
+
 class CrewKey:
     """32-byte crew key plus everything derived from it."""
 
-    __slots__ = ("_key", "_envelope_key", "_key_id")
+    __slots__ = ("_key", "_channel_psk", "_envelope_key", "_key_id")
 
     def __init__(self, key_bytes: bytes) -> None:
-        if not isinstance(key_bytes, (bytes, bytearray)) or len(key_bytes) != 32:
-            raise ValueError("crew key must be exactly 32 bytes")
-        self._key = bytes(key_bytes)
-        self._envelope_key = hkdf_sha256(self._key, b"", INFO_ENVELOPE_KEY, 32)
-        # keyId = uint32 read big-endian from the first HKDF output
-        self._key_id = int.from_bytes(hkdf_sha256(self._key, b"", INFO_KEY_ID, 4), "big")
+        self._key = _check_key(key_bytes)
+        self._channel_psk = channel_psk(self._key)
+        self._envelope_key = envelope_key(self._key)
+        self._key_id = key_id(self._key)
 
     @classmethod
     def generate(cls) -> "CrewKey":
-        return cls(os.urandom(32))
+        return cls(os.urandom(CREW_KEY_LEN))
 
     @property
     def key_bytes(self) -> bytes:
+        """The raw crew key: for the QR only, never for the node (spec 2, 12)."""
         return self._key
 
     @property
-    def psk(self) -> bytes:
-        """Meshtastic channel PSK: the crew key itself."""
-        return self._key
+    def channel_psk(self) -> bytes:
+        return self._channel_psk
 
     @property
     def envelope_key(self) -> bytes:

@@ -28,8 +28,8 @@ final class CLIProcess: @unchecked Sendable {
     }
 
     /// `MESHCTL_AUTO_PORTS` is always set (empty by default) so a test can never scan, let
-    /// alone open, a real `/dev/cu.*` device.
-    init(_ arguments: [String], env: [String: String] = [:]) throws {
+    /// alone open, a real `/dev/cu.*` device. `stdin` is written and closed (default: /dev/null).
+    init(_ arguments: [String], env: [String: String] = [:], stdin: Data? = nil) throws {
         process.executableURL = try Self.requireBinary()
         process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("MESHCTL_") }
@@ -38,7 +38,8 @@ final class CLIProcess: @unchecked Sendable {
         process.environment = environment
         process.standardOutput = outPipe
         process.standardError = errPipe
-        process.standardInput = FileHandle.nullDevice
+        let inPipe = stdin.map { _ in Pipe() }
+        process.standardInput = inPipe ?? FileHandle.nullDevice
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             self?.append(data, toErr: false)
@@ -46,6 +47,12 @@ final class CLIProcess: @unchecked Sendable {
         errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             self?.append(data, toErr: true)
+        }
+        if let inPipe, let stdin {
+            // Written before launch (small inputs fit the pipe buffer): a child that exits
+            // without reading can then never SIGPIPE the test process.
+            try inPipe.fileHandleForWriting.write(contentsOf: stdin)
+            try inPipe.fileHandleForWriting.close()
         }
         try process.run()
         started = true
@@ -127,8 +134,10 @@ struct CLIRunResult {
 }
 
 /// Runs to completion (at most `timeout`).
-func cliRun(_ arguments: [String], env: [String: String] = [:], timeout: TimeInterval = 20) async throws -> CLIRunResult {
-    let process = try CLIProcess(arguments, env: env)
+func cliRun(
+    _ arguments: [String], env: [String: String] = [:], stdin: Data? = nil, timeout: TimeInterval = 20
+) async throws -> CLIRunResult {
+    let process = try CLIProcess(arguments, env: env, stdin: stdin)
     let status = await process.waitForExit(timeout: timeout)
     return CLIRunResult(status: status, stdout: process.stdout, stderr: process.stderr)
 }
