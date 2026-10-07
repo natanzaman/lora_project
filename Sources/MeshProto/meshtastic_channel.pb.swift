@@ -109,14 +109,6 @@ public nonisolated struct ChannelSettings: Sendable {
   /// Clears the value of `moduleSettings`. Subsequent reads from it will return its default value.
   public mutating func clearModuleSettings() {self._moduleSettings = nil}
 
-  ///
-  /// Enable authenticated encryption (AES-CCM) for this channel.
-  /// When true, messages include a 12-byte authentication tag that prevents
-  /// forgery and bit-flipping attacks. All nodes on the channel must have
-  /// this enabled - unauthenticated (AES-CTR) packets are rejected.
-  /// Experimental. Default: false (standard AES-CTR encryption).
-  public var useAead: Bool = false
-
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -244,7 +236,7 @@ fileprivate nonisolated let _protobuf_package = "meshtastic"
 
 nonisolated extension ChannelSettings: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ChannelSettings"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}channel_num\0\u{1}psk\0\u{1}name\0\u{1}id\0\u{3}uplink_enabled\0\u{3}downlink_enabled\0\u{3}module_settings\0\u{3}use_aead\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}channel_num\0\u{1}psk\0\u{1}name\0\u{1}id\0\u{3}uplink_enabled\0\u{3}downlink_enabled\0\u{3}module_settings\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -259,7 +251,6 @@ nonisolated extension ChannelSettings: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case 5: try { try decoder.decodeSingularBoolField(value: &self.uplinkEnabled) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self.downlinkEnabled) }()
       case 7: try { try decoder.decodeSingularMessageField(value: &self._moduleSettings) }()
-      case 8: try { try decoder.decodeSingularBoolField(value: &self.useAead) }()
       default: break
       }
     }
@@ -291,9 +282,6 @@ nonisolated extension ChannelSettings: SwiftProtobuf.Message, SwiftProtobuf._Mes
     try { if let v = self._moduleSettings {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
     } }()
-    if self.useAead != false {
-      try visitor.visitSingularBoolField(value: self.useAead, fieldNumber: 8)
-    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -305,7 +293,6 @@ nonisolated extension ChannelSettings: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if lhs.uplinkEnabled != rhs.uplinkEnabled {return false}
     if lhs.downlinkEnabled != rhs.downlinkEnabled {return false}
     if lhs._moduleSettings != rhs._moduleSettings {return false}
-    if lhs.useAead != rhs.useAead {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

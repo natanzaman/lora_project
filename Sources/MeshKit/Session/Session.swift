@@ -709,7 +709,7 @@ public actor Session: PacketSender {
         }
 
         let updated = updateNode(p.from) { node in
-            node.lastHeardMs = p.hasRxTime && p.rxTime != 0 ? Int64(p.rxTime) * 1000 : now
+            node.lastHeardMs = p.rxTime != 0 ? Int64(p.rxTime) * 1000 : now
             // Locally generated packets carry no radio metrics: do not record 0 dB.
             if p.rxSnr != 0 || p.rxRssi != 0 { node.snr = p.rxSnr }
             if let hops = received.hopsAway { node.hopsAway = hops }

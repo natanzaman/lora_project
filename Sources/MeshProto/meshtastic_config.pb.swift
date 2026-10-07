@@ -980,6 +980,7 @@ public nonisolated struct Config: Sendable {
     public var screenOnSecs: UInt32 = 0
 
     ///
+    /// Deprecated in 2.7.4: Unused
     /// How the GPS coordinates are formatted on the OLED screen.
     ///
     /// NOTE: This field was marked as deprecated in the .proto file.
@@ -1042,8 +1043,7 @@ public nonisolated struct Config: Sendable {
     public var unknownFields = SwiftProtobuf.UnknownStorage()
 
     ///
-    /// Unused. Kept so the deprecated gps_format field still has a type; when
-    /// firmware stopped reading that field is recorded on the field itself.
+    /// Deprecated in 2.7.4: Unused
     public nonisolated enum DeprecatedGpsCoordinateFormat: SwiftProtobuf.Enum, Swift.CaseIterable {
       public typealias RawValue = Int
       case unused // = 0
@@ -1333,10 +1333,8 @@ public nonisolated struct Config: Sendable {
     // methods supported on all messages.
 
     ///
-    /// When enabled, the `modem_preset` sets the bandwidth and spread factor, and the
-    /// `bandwidth`/`spread_factor` fields are ignored. `coding_rate` is the exception:
-    /// see that field. When disabled, all three are taken from their respective
-    /// manually defined fields.
+    /// When enabled, the `modem_preset` fields will be adhered to, else the `bandwidth`/`spread_factor`/`coding_rate`
+    /// will be taked from their respective manually defined fields
     public var usePreset: Bool {
       get {_storage._usePreset}
       set {_uniqueStorage()._usePreset = newValue}
@@ -1347,8 +1345,6 @@ public nonisolated struct Config: Sendable {
     /// As a heuristic: If bandwidth is specified, do not use modem_config.
     /// Because protobufs take ZERO space when the value is zero this works out nicely.
     /// This value is replaced by bandwidth/spread_factor/coding_rate.
-    /// The one exception is `coding_rate`, which can raise the preset's coding rate
-    /// without moving off the preset; see that field.
     /// If you'd like to experiment with other options add them to MeshRadio.cpp in the device code.
     public var modemPreset: Config.LoRaConfig.ModemPreset {
       get {_storage._modemPreset}
@@ -1356,19 +1352,17 @@ public nonisolated struct Config: Sendable {
     }
 
     ///
-    /// Bandwidth in kHz
+    /// Bandwidth in MHz
     /// Certain bandwidth numbers are 'special' and will be converted to the
-    /// appropriate floating point value: 31 -> 31.25kHz
+    /// appropriate floating point value: 31 -> 31.25MHz
     public var bandwidth: UInt32 {
       get {_storage._bandwidth}
       set {_uniqueStorage()._bandwidth = newValue}
     }
 
     ///
-    /// A number from 5 to 12, which the firmware clamps to that range.
+    /// A number from 7 to 12.
     /// Indicates number of chirps per symbol as 1<<spread_factor.
-    /// RF95 radios additionally reject 5 and 6; that exclusion is per hardware
-    /// and so is not expressible as a bound here.
     public var spreadFactor: UInt32 {
       get {_storage._spreadFactor}
       set {_uniqueStorage()._spreadFactor = newValue}
@@ -1377,19 +1371,6 @@ public nonisolated struct Config: Sendable {
     ///
     /// The denominator of the coding rate.
     /// ie for 4/5, the value is 5. 4/8 the value is 8.
-    ///
-    /// With `use_preset` disabled this is the coding rate, clamped to 5 through 8.
-    ///
-    /// With `use_preset` enabled, since 2.7.18 this raises the preset's coding rate
-    /// when it is 5 through 8 AND higher than the preset's. A lower value, a value
-    /// out of range, and 0 all leave the preset's coding rate in place, so 0 is how
-    /// a client says "use the preset's". Bandwidth and spread factor still come from
-    /// the preset, and the coding rate travels in the explicit LoRa header, so nodes
-    /// on the same preset still hear each other either way.
-    ///
-    /// No bound is stated here because the valid set differs between the two cases:
-    /// 5 through 8 with `use_preset` off, and 0 plus anything from above the preset's
-    /// own coding rate up to 8 with it on.
     public var codingRate: UInt32 {
       get {_storage._codingRate}
       set {_uniqueStorage()._codingRate = newValue}
@@ -1589,8 +1570,6 @@ public nonisolated struct Config: Sendable {
 
       ///
       /// Ukraine 868mhz
-      ///
-      /// NOTE: This enum value was marked as deprecated in the .proto file
       case ua868 // = 15
 
       ///
@@ -1661,27 +1640,6 @@ public nonisolated struct Config: Sendable {
       ///
       /// ITU Region 3 Amateur Radio 2m band (144-148 MHz)
       case itu32M // = 33
-
-      ///
-      /// ITU Region 1 Amateur Radio 70cm band (430-440 MHz)
-      case itu170Cm // = 34
-
-      ///
-      /// ITU Region 2 Amateur Radio 70cm band (420-450 MHz)
-      /// Note: Some countries do not allocate 420-430 MHz or 440-450 MHz.
-      /// Check local law!
-      case itu270Cm // = 35
-
-      ///
-      /// ITU Region 3 Amateur Radio 70cm band (430-450 MHz)
-      /// Note: Some countries do not allocate 440-450 MHz. Check local law!
-      case itu370Cm // = 36
-
-      ///
-      /// ITU Region 2 Amateur Radio 1.25m '125cm' band (220-225 MHz)
-      /// Note: Some countries do not allocate 220-222 MHz (Ex: USA/Canada).
-      /// Check local law!
-      case itu2125Cm // = 37
       case UNRECOGNIZED(Int)
 
       public init() {
@@ -1724,10 +1682,6 @@ public nonisolated struct Config: Sendable {
         case 31: self = .eu917
         case 32: self = .euN868
         case 33: self = .itu32M
-        case 34: self = .itu170Cm
-        case 35: self = .itu270Cm
-        case 36: self = .itu370Cm
-        case 37: self = .itu2125Cm
         default: self = .UNRECOGNIZED(rawValue)
         }
       }
@@ -1768,10 +1722,6 @@ public nonisolated struct Config: Sendable {
         case .eu917: return 31
         case .euN868: return 32
         case .itu32M: return 33
-        case .itu170Cm: return 34
-        case .itu270Cm: return 35
-        case .itu370Cm: return 36
-        case .itu2125Cm: return 37
         case .UNRECOGNIZED(let i): return i
         }
       }
@@ -1812,10 +1762,6 @@ public nonisolated struct Config: Sendable {
         .eu917,
         .euN868,
         .itu32M,
-        .itu170Cm,
-        .itu270Cm,
-        .itu370Cm,
-        .itu2125Cm,
       ]
 
     }
@@ -1899,30 +1845,6 @@ public nonisolated struct Config: Sendable {
       /// Moderate range preset optimized for EU 868MHz band with 62.5kHz bandwidth.
       /// Comparable link budget and data rate to LONG_FAST.
       case narrowSlow // = 13
-
-      ///
-      /// Tiny Fast
-      /// Preset optimized for compliance with Amateur Radio restrictions with 20kHz bandwidth.
-      /// Many regions limit data transmission bandwidth in lower amateur bands (2 Meter).
-      /// Note: TCXO with tight tolerances (±5 ppm or better) is *absolutely required* at these narrow bandwidths.
-      /// Only compatible with SX127x and SX126x chipsets.
-      /// Comparable link budget and data rate to LONG_FAST.
-      case tinyFast // = 14
-
-      ///
-      /// Tiny Slow
-      /// Preset optimized for compliance with Amateur Radio restrictions with 20kHz bandwidth.
-      /// Many regions limit data transmission bandwidth in lower amateur bands (2 Meter).
-      /// Note: TCXO with tight tolerances (±5 ppm or better) is *absolutely required* at these narrow bandwidths.
-      /// Only compatible with SX127x and SX126x chipsets.
-      /// Comparable link budget and data rate to LONG_MODERATE.
-      case tinySlow // = 15
-
-      ///
-      /// Medium Range - Turbo
-      /// This preset performs similarly to MEDIUM_FAST, but with 500kHz bandwidth.
-      /// It is not legal to use in all regions due to this wider bandwidth.
-      case mediumTurbo // = 16
       case UNRECOGNIZED(Int)
 
       public init() {
@@ -1945,9 +1867,6 @@ public nonisolated struct Config: Sendable {
         case 11: self = .liteSlow
         case 12: self = .narrowFast
         case 13: self = .narrowSlow
-        case 14: self = .tinyFast
-        case 15: self = .tinySlow
-        case 16: self = .mediumTurbo
         default: self = .UNRECOGNIZED(rawValue)
         }
       }
@@ -1968,9 +1887,6 @@ public nonisolated struct Config: Sendable {
         case .liteSlow: return 11
         case .narrowFast: return 12
         case .narrowSlow: return 13
-        case .tinyFast: return 14
-        case .tinySlow: return 15
-        case .mediumTurbo: return 16
         case .UNRECOGNIZED(let i): return i
         }
       }
@@ -1991,9 +1907,6 @@ public nonisolated struct Config: Sendable {
         .liteSlow,
         .narrowFast,
         .narrowSlow,
-        .tinyFast,
-        .tinySlow,
-        .mediumTurbo,
       ]
 
     }
@@ -2156,63 +2069,7 @@ public nonisolated struct Config: Sendable {
     /// Allow incoming device control over the insecure legacy admin channel.
     public var adminChannelEnabled: Bool = false
 
-    ///
-    /// Determines the packet signature policy applied to remotely received mesh packets.
-    public var packetSignaturePolicy: Config.SecurityConfig.PacketSignaturePolicy = .compatible
-
     public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-    ///
-    /// Controls how the device authenticates remotely received mesh packets.
-    public nonisolated enum PacketSignaturePolicy: SwiftProtobuf.Enum, Swift.CaseIterable {
-      public typealias RawValue = Int
-
-      ///
-      /// Accept unsigned packets for maximum compatibility while still rejecting malformed or invalid signatures.
-      /// This is the default to avoid legacy nodes dropping signed packets during rebroadcast.
-      case compatible // = 0
-
-      ///
-      /// Prefer authenticated packets while retaining compatibility with unsigned packets from nodes not known to sign.
-      /// Rejects unsigned, signable broadcasts from nodes that have previously signed.
-      case balanced // = 1
-
-      ///
-      /// Accept only packets authenticated by a verified XEdDSA signature or successful PKI decryption.
-      /// Unsigned, malformed, invalid, or unverifiable packets are ignored.
-      case strict // = 2
-      case UNRECOGNIZED(Int)
-
-      public init() {
-        self = .compatible
-      }
-
-      public init?(rawValue: Int) {
-        switch rawValue {
-        case 0: self = .compatible
-        case 1: self = .balanced
-        case 2: self = .strict
-        default: self = .UNRECOGNIZED(rawValue)
-        }
-      }
-
-      public var rawValue: Int {
-        switch self {
-        case .compatible: return 0
-        case .balanced: return 1
-        case .strict: return 2
-        case .UNRECOGNIZED(let i): return i
-        }
-      }
-
-      // The compiler won't synthesize support with the UNRECOGNIZED case.
-      public static let allCases: [Config.SecurityConfig.PacketSignaturePolicy] = [
-        .compatible,
-        .balanced,
-        .strict,
-      ]
-
-    }
 
     public init() {}
   }
@@ -3151,11 +3008,11 @@ nonisolated extension Config.LoRaConfig: SwiftProtobuf.Message, SwiftProtobuf._M
 }
 
 nonisolated extension Config.LoRaConfig.RegionCode: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0UNSET\0\u{1}US\0\u{1}EU_433\0\u{1}EU_868\0\u{1}CN\0\u{1}JP\0\u{1}ANZ\0\u{1}KR\0\u{1}TW\0\u{1}RU\0\u{1}IN\0\u{1}NZ_865\0\u{1}TH\0\u{1}LORA_24\0\u{1}UA_433\0\u{1}UA_868\0\u{1}MY_433\0\u{1}MY_919\0\u{1}SG_923\0\u{1}PH_433\0\u{1}PH_868\0\u{1}PH_915\0\u{1}ANZ_433\0\u{1}KZ_433\0\u{1}KZ_863\0\u{1}NP_865\0\u{1}BR_902\0\u{1}ITU1_2M\0\u{1}ITU2_2M\0\u{1}EU_866\0\u{1}EU_874\0\u{1}EU_917\0\u{1}EU_N_868\0\u{1}ITU3_2M\0\u{1}ITU1_70CM\0\u{1}ITU2_70CM\0\u{1}ITU3_70CM\0\u{1}ITU2_125CM\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0UNSET\0\u{1}US\0\u{1}EU_433\0\u{1}EU_868\0\u{1}CN\0\u{1}JP\0\u{1}ANZ\0\u{1}KR\0\u{1}TW\0\u{1}RU\0\u{1}IN\0\u{1}NZ_865\0\u{1}TH\0\u{1}LORA_24\0\u{1}UA_433\0\u{1}UA_868\0\u{1}MY_433\0\u{1}MY_919\0\u{1}SG_923\0\u{1}PH_433\0\u{1}PH_868\0\u{1}PH_915\0\u{1}ANZ_433\0\u{1}KZ_433\0\u{1}KZ_863\0\u{1}NP_865\0\u{1}BR_902\0\u{1}ITU1_2M\0\u{1}ITU2_2M\0\u{1}EU_866\0\u{1}EU_874\0\u{1}EU_917\0\u{1}EU_N_868\0\u{1}ITU3_2M\0")
 }
 
 nonisolated extension Config.LoRaConfig.ModemPreset: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LONG_FAST\0\u{1}LONG_SLOW\0\u{1}VERY_LONG_SLOW\0\u{1}MEDIUM_SLOW\0\u{1}MEDIUM_FAST\0\u{1}SHORT_SLOW\0\u{1}SHORT_FAST\0\u{1}LONG_MODERATE\0\u{1}SHORT_TURBO\0\u{1}LONG_TURBO\0\u{1}LITE_FAST\0\u{1}LITE_SLOW\0\u{1}NARROW_FAST\0\u{1}NARROW_SLOW\0\u{1}TINY_FAST\0\u{1}TINY_SLOW\0\u{1}MEDIUM_TURBO\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LONG_FAST\0\u{1}LONG_SLOW\0\u{1}VERY_LONG_SLOW\0\u{1}MEDIUM_SLOW\0\u{1}MEDIUM_FAST\0\u{1}SHORT_SLOW\0\u{1}SHORT_FAST\0\u{1}LONG_MODERATE\0\u{1}SHORT_TURBO\0\u{1}LONG_TURBO\0\u{1}LITE_FAST\0\u{1}LITE_SLOW\0\u{1}NARROW_FAST\0\u{1}NARROW_SLOW\0")
 }
 
 nonisolated extension Config.LoRaConfig.FEM_LNA_Mode: SwiftProtobuf._ProtoNameProviding {
@@ -3208,7 +3065,7 @@ nonisolated extension Config.BluetoothConfig.PairingMode: SwiftProtobuf._ProtoNa
 
 nonisolated extension Config.SecurityConfig: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = Config.protoMessageName + ".SecurityConfig"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}public_key\0\u{3}private_key\0\u{3}admin_key\0\u{3}is_managed\0\u{3}serial_enabled\0\u{3}debug_log_api_enabled\0\u{4}\u{2}admin_channel_enabled\0\u{3}packet_signature_policy\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}public_key\0\u{3}private_key\0\u{3}admin_key\0\u{3}is_managed\0\u{3}serial_enabled\0\u{3}debug_log_api_enabled\0\u{4}\u{2}admin_channel_enabled\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3223,7 +3080,6 @@ nonisolated extension Config.SecurityConfig: SwiftProtobuf.Message, SwiftProtobu
       case 5: try { try decoder.decodeSingularBoolField(value: &self.serialEnabled) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self.debugLogApiEnabled) }()
       case 8: try { try decoder.decodeSingularBoolField(value: &self.adminChannelEnabled) }()
-      case 9: try { try decoder.decodeSingularEnumField(value: &self.packetSignaturePolicy) }()
       default: break
       }
     }
@@ -3251,9 +3107,6 @@ nonisolated extension Config.SecurityConfig: SwiftProtobuf.Message, SwiftProtobu
     if self.adminChannelEnabled != false {
       try visitor.visitSingularBoolField(value: self.adminChannelEnabled, fieldNumber: 8)
     }
-    if self.packetSignaturePolicy != .compatible {
-      try visitor.visitSingularEnumField(value: self.packetSignaturePolicy, fieldNumber: 9)
-    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3265,14 +3118,9 @@ nonisolated extension Config.SecurityConfig: SwiftProtobuf.Message, SwiftProtobu
     if lhs.serialEnabled != rhs.serialEnabled {return false}
     if lhs.debugLogApiEnabled != rhs.debugLogApiEnabled {return false}
     if lhs.adminChannelEnabled != rhs.adminChannelEnabled {return false}
-    if lhs.packetSignaturePolicy != rhs.packetSignaturePolicy {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
-}
-
-nonisolated extension Config.SecurityConfig.PacketSignaturePolicy: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PACKET_SIGNATURE_POLICY_COMPATIBLE\0\u{1}PACKET_SIGNATURE_POLICY_BALANCED\0\u{1}PACKET_SIGNATURE_POLICY_STRICT\0")
 }
 
 nonisolated extension Config.SessionkeyConfig: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

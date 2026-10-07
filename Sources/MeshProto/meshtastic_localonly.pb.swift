@@ -311,17 +311,6 @@ public nonisolated struct LocalModuleConfig: @unchecked Sendable {
   public mutating func clearTak() {_uniqueStorage()._tak = nil}
 
   ///
-  /// MeshBeacon Config
-  public var meshBeacon: ModuleConfig.MeshBeaconConfig {
-    get {_storage._meshBeacon ?? ModuleConfig.MeshBeaconConfig()}
-    set {_uniqueStorage()._meshBeacon = newValue}
-  }
-  /// Returns true if `meshBeacon` has been explicitly set.
-  public var hasMeshBeacon: Bool {_storage._meshBeacon != nil}
-  /// Clears the value of `meshBeacon`. Subsequent reads from it will return its default value.
-  public mutating func clearMeshBeacon() {_uniqueStorage()._meshBeacon = nil}
-
-  ///
   /// A version integer used to invalidate old save files when we make
   /// incompatible changes This integer is set at build time and is private to
   /// NodeDB.cpp in the device code.
@@ -469,7 +458,7 @@ nonisolated extension LocalConfig: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension LocalModuleConfig: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".LocalModuleConfig"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mqtt\0\u{1}serial\0\u{3}external_notification\0\u{3}store_forward\0\u{3}range_test\0\u{1}telemetry\0\u{3}canned_message\0\u{1}version\0\u{1}audio\0\u{3}remote_hardware\0\u{3}neighbor_info\0\u{3}ambient_lighting\0\u{3}detection_sensor\0\u{1}paxcounter\0\u{1}statusmessage\0\u{3}traffic_management\0\u{1}tak\0\u{3}mesh_beacon\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mqtt\0\u{1}serial\0\u{3}external_notification\0\u{3}store_forward\0\u{3}range_test\0\u{1}telemetry\0\u{3}canned_message\0\u{1}version\0\u{1}audio\0\u{3}remote_hardware\0\u{3}neighbor_info\0\u{3}ambient_lighting\0\u{3}detection_sensor\0\u{1}paxcounter\0\u{1}statusmessage\0\u{3}traffic_management\0\u{1}tak\0")
 
   fileprivate class _StorageClass {
     var _mqtt: ModuleConfig.MQTTConfig? = nil
@@ -488,7 +477,6 @@ nonisolated extension LocalModuleConfig: SwiftProtobuf.Message, SwiftProtobuf._M
     var _statusmessage: ModuleConfig.StatusMessageConfig? = nil
     var _trafficManagement: ModuleConfig.TrafficManagementConfig? = nil
     var _tak: ModuleConfig.TAKConfig? = nil
-    var _meshBeacon: ModuleConfig.MeshBeaconConfig? = nil
     var _version: UInt32 = 0
 
       // This property is used as the initial default value for new instances of the type.
@@ -516,7 +504,6 @@ nonisolated extension LocalModuleConfig: SwiftProtobuf.Message, SwiftProtobuf._M
       _statusmessage = source._statusmessage
       _trafficManagement = source._trafficManagement
       _tak = source._tak
-      _meshBeacon = source._meshBeacon
       _version = source._version
     }
   }
@@ -553,7 +540,6 @@ nonisolated extension LocalModuleConfig: SwiftProtobuf.Message, SwiftProtobuf._M
         case 15: try { try decoder.decodeSingularMessageField(value: &_storage._statusmessage) }()
         case 16: try { try decoder.decodeSingularMessageField(value: &_storage._trafficManagement) }()
         case 17: try { try decoder.decodeSingularMessageField(value: &_storage._tak) }()
-        case 18: try { try decoder.decodeSingularMessageField(value: &_storage._meshBeacon) }()
         default: break
         }
       }
@@ -617,9 +603,6 @@ nonisolated extension LocalModuleConfig: SwiftProtobuf.Message, SwiftProtobuf._M
       try { if let v = _storage._tak {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
       } }()
-      try { if let v = _storage._meshBeacon {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
-      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -645,7 +628,6 @@ nonisolated extension LocalModuleConfig: SwiftProtobuf.Message, SwiftProtobuf._M
         if _storage._statusmessage != rhs_storage._statusmessage {return false}
         if _storage._trafficManagement != rhs_storage._trafficManagement {return false}
         if _storage._tak != rhs_storage._tak {return false}
-        if _storage._meshBeacon != rhs_storage._meshBeacon {return false}
         if _storage._version != rhs_storage._version {return false}
         return true
       }
