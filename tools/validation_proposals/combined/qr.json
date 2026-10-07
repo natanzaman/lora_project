@@ -1,0 +1,780 @@
+{
+ "format": 1,
+ "encode": [
+  {
+   "name": "simple",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "crew_name": "Festy Crew",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Festy%20Crew"
+  },
+  {
+   "name": "one_char",
+   "crew_key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+   "crew_name": "A",
+   "qr": "festymesh://join?v=1&id=010bbc67&k=__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA&n=A"
+  },
+  {
+   "name": "unicode",
+   "crew_key": "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3",
+   "crew_name": "Caf\u00e9 \u2615 \u65e5\u672c",
+   "qr": "festymesh://join?v=1&id=83453049&k=lSZOLK4TDB7p-e-n_beo4UhKuPuQYLEIH6uXmv-wmcM&n=Caf%C3%A9%20%E2%98%95%20%E6%97%A5%E6%9C%AC"
+  },
+  {
+   "name": "reserved_chars",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "crew_name": "a+b%c&d=e#f/g?h",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%2Bb%25c%26d%3De%23f%2Fg%3Fh"
+  },
+  {
+   "name": "tilde_dot_dash_underscore",
+   "crew_key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+   "crew_name": "keep-._~ok",
+   "qr": "festymesh://join?v=1&id=010bbc67&k=__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA&n=keep-._~ok"
+  },
+  {
+   "name": "exactly_32_bytes",
+   "crew_key": "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3",
+   "crew_name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "qr": "festymesh://join?v=1&id=83453049&k=lSZOLK4TDB7p-e-n_beo4UhKuPuQYLEIH6uXmv-wmcM&n=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "name": "exactly_32_bytes_multibyte",
+   "crew_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+   "qr": "festymesh://join?v=1&id=22e0084a&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9"
+  },
+  {
+   "name": "emoji",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "crew_name": "\ud83c\udf89 party",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%F0%9F%8E%89%20party"
+  },
+  {
+   "name": "all_zero_key",
+   "crew_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_name": "Zero",
+   "qr": "festymesh://join?v=1&id=22e0084a&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Zero"
+  },
+  {
+   "name": "proposal-encode_space_only_name",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "crew_name": " ",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%20"
+  },
+  {
+   "name": "proposal-encode_nfd_name_not_normalised",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "crew_name": "Cafe\u0301",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Cafe%CC%81"
+  },
+  {
+   "name": "proposal-encode_sub_delims_always_escaped",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "crew_name": "a!*'()b",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%21%2A%27%28%29b"
+  },
+  {
+   "name": "proposal-encode_c1_control_escaped",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "crew_name": "a\u0085b",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%C2%85b"
+  },
+  {
+   "name": "proposal-encode_eight_emoji_32_bytes",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "crew_name": "\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%F0%9F%8E%89%F0%9F%8E%89%F0%9F%8E%89%F0%9F%8E%89%F0%9F%8E%89%F0%9F%8E%89%F0%9F%8E%89%F0%9F%8E%89"
+  },
+  {
+   "name": "proposal-encode_key_id_zero_padded",
+   "crew_key": "d6cd8f11a4e6d004281dc63d0860d7ebf9342f347847e784363d9421e5238072",
+   "crew_name": "Z",
+   "qr": "festymesh://join?v=1&id=00003fa3&k=1s2PEaTm0AQoHcY9CGDX6_k0LzR4R-eENj2UIeUjgHI&n=Z"
+  }
+ ],
+ "decode_ok": [
+  {
+   "name": "simple",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Festy%20Crew",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Festy Crew"
+  },
+  {
+   "name": "one_char",
+   "qr": "festymesh://join?v=1&id=010bbc67&k=__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA&n=A",
+   "crew_key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+   "key_id": "010bbc67",
+   "crew_name": "A"
+  },
+  {
+   "name": "unicode",
+   "qr": "festymesh://join?v=1&id=83453049&k=lSZOLK4TDB7p-e-n_beo4UhKuPuQYLEIH6uXmv-wmcM&n=Caf%C3%A9%20%E2%98%95%20%E6%97%A5%E6%9C%AC",
+   "crew_key": "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3",
+   "key_id": "83453049",
+   "crew_name": "Caf\u00e9 \u2615 \u65e5\u672c"
+  },
+  {
+   "name": "reserved_chars",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%2Bb%25c%26d%3De%23f%2Fg%3Fh",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "a+b%c&d=e#f/g?h"
+  },
+  {
+   "name": "tilde_dot_dash_underscore",
+   "qr": "festymesh://join?v=1&id=010bbc67&k=__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA&n=keep-._~ok",
+   "crew_key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+   "key_id": "010bbc67",
+   "crew_name": "keep-._~ok"
+  },
+  {
+   "name": "exactly_32_bytes",
+   "qr": "festymesh://join?v=1&id=83453049&k=lSZOLK4TDB7p-e-n_beo4UhKuPuQYLEIH6uXmv-wmcM&n=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "crew_key": "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3",
+   "key_id": "83453049",
+   "crew_name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "name": "exactly_32_bytes_multibyte",
+   "qr": "festymesh://join?v=1&id=22e0084a&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9",
+   "crew_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "key_id": "22e0084a",
+   "crew_name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+  },
+  {
+   "name": "emoji",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%F0%9F%8E%89%20party",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "\ud83c\udf89 party"
+  },
+  {
+   "name": "all_zero_key",
+   "qr": "festymesh://join?v=1&id=22e0084a&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=Zero",
+   "crew_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "key_id": "22e0084a",
+   "crew_name": "Zero"
+  },
+  {
+   "name": "params_reordered",
+   "qr": "festymesh://join?n=Crew&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&id=4febea63&v=1",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Crew"
+  },
+  {
+   "name": "uppercase_key_id",
+   "qr": "festymesh://join?v=1&id=4FEBEA63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Crew"
+  },
+  {
+   "name": "unknown_extra_param_ignored",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew&x=1",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Crew"
+  },
+  {
+   "name": "unknown_extra_param_first",
+   "qr": "festymesh://join?utm=zz&v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Crew"
+  },
+  {
+   "name": "lowercase_percent_escapes",
+   "qr": "festymesh://join?v=1&id=83453049&k=lSZOLK4TDB7p-e-n_beo4UhKuPuQYLEIH6uXmv-wmcM&n=%c3%a9",
+   "crew_key": "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3",
+   "key_id": "83453049",
+   "crew_name": "\u00e9"
+  },
+  {
+   "name": "plus_is_literal_plus",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a+b",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "a+b"
+  },
+  {
+   "name": "raw_space_in_name",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=my crew",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "my crew"
+  },
+  {
+   "name": "raw_non_ascii_in_name",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Caf\u00e9",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Caf\u00e9"
+  },
+  {
+   "name": "raw_slash_in_name",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a/b",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "a/b"
+  },
+  {
+   "name": "c1_control_allowed",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%C2%85b",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "a\u0085b"
+  },
+  {
+   "name": "k_nonzero_trailing_bits_accepted",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh_&n=Crew",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Crew"
+  },
+  {
+   "name": "proposal-id_mixed_case",
+   "qr": "festymesh://join?v=1&id=4FebEa63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Crew"
+  },
+  {
+   "name": "proposal-id_zero_padded",
+   "qr": "festymesh://join?v=1&id=00003fa3&k=1s2PEaTm0AQoHcY9CGDX6_k0LzR4R-eENj2UIeUjgHI&n=Z",
+   "crew_key": "d6cd8f11a4e6d004281dc63d0860d7ebf9342f347847e784363d9421e5238072",
+   "key_id": "00003fa3",
+   "crew_name": "Z"
+  },
+  {
+   "name": "proposal-unknown_param_empty_value",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew&x=",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Crew"
+  },
+  {
+   "name": "proposal-name_single_space",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%20",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": " "
+  },
+  {
+   "name": "proposal-name_trailing_raw_space_not_trimmed",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew ",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Crew "
+  },
+  {
+   "name": "proposal-name_percent_25_not_double_decoded",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%2541",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "%41"
+  },
+  {
+   "name": "proposal-name_raw_question_mark",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a?b",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "a?b"
+  },
+  {
+   "name": "proposal-name_escaped_unreserved",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%41%62",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Ab"
+  },
+  {
+   "name": "proposal-name_mixed_case_escape_digits",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%c3%A9%C3%a9",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "\u00e9\u00e9"
+  },
+  {
+   "name": "proposal-name_16_raw_two_byte_chars_32_bytes",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+  },
+  {
+   "name": "proposal-name_raw_c1_control_allowed",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a\u0085b",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "a\u0085b"
+  },
+  {
+   "name": "proposal-name_nfd_preserved",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Cafe%CC%81",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "Cafe\u0301"
+  },
+  {
+   "name": "proposal-name_noncharacter_and_bom_allowed",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%EF%BB%BF%EF%BF%BF",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "crew_name": "\ufeff\uffff"
+  }
+ ],
+ "decode_errors": [
+  {
+   "name": "scheme_http",
+   "qr": "https://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "scheme_uppercase",
+   "qr": "FESTYMESH://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "host_other",
+   "qr": "festymesh://invite?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "leading_space",
+   "qr": " festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "no_question_mark",
+   "qr": "festymesh://join",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "empty_string",
+   "qr": "",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "path_after_join",
+   "qr": "festymesh://join/?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "fragment",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew#frag",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "empty_query",
+   "qr": "festymesh://join?",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "trailing_ampersand",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew&",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "leading_ampersand",
+   "qr": "festymesh://join?&v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "item_without_equals",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew&flag",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "empty_param_name",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew&=1",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "duplicate_known_param",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew&v=1",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "duplicate_unknown_param",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew&x=1&x=2",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "fragment_beats_missing_field",
+   "qr": "festymesh://join?v=1#x",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "missing_v",
+   "qr": "festymesh://join?id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "missingField"
+  },
+  {
+   "name": "missing_id",
+   "qr": "festymesh://join?v=1&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "missingField"
+  },
+  {
+   "name": "missing_k",
+   "qr": "festymesh://join?v=1&id=4febea63&n=Crew",
+   "expect_error": "missingField"
+  },
+  {
+   "name": "missing_n",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "expect_error": "missingField"
+  },
+  {
+   "name": "missing_n_beats_bad_k",
+   "qr": "festymesh://join?v=1&id=4febea63&k=short",
+   "expect_error": "missingField"
+  },
+  {
+   "name": "version_2",
+   "qr": "festymesh://join?v=2&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "unsupportedVersion"
+  },
+  {
+   "name": "version_leading_zero",
+   "qr": "festymesh://join?v=01&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "unsupportedVersion"
+  },
+  {
+   "name": "version_empty",
+   "qr": "festymesh://join?v=&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "unsupportedVersion"
+  },
+  {
+   "name": "version_percent_encoded_not_decoded",
+   "qr": "festymesh://join?v=%31&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "unsupportedVersion"
+  },
+  {
+   "name": "version_beats_bad_key",
+   "qr": "festymesh://join?v=2&id=4febea63&k=short&n=Crew",
+   "expect_error": "unsupportedVersion"
+  },
+  {
+   "name": "key_padded",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "key_standard_alphabet_plus",
+   "qr": "festymesh://join?v=1&id=4febea63&k=+AECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "key_standard_alphabet_slash",
+   "qr": "festymesh://join?v=1&id=4febea63&k=/AECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "key_42_chars",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "key_44_chars",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8A&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "key_empty",
+   "qr": "festymesh://join?v=1&id=4febea63&k=&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "key_invalid_char",
+   "qr": "festymesh://join?v=1&id=4febea63&k=!AECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "key_31_bytes",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "key_33_bytes",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh94&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "bad_key_beats_bad_id",
+   "qr": "festymesh://join?v=1&id=zz&k=short&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "id_wrong",
+   "qr": "festymesh://join?v=1&id=4febea62&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "keyIdMismatch"
+  },
+  {
+   "name": "id_7_digits",
+   "qr": "festymesh://join?v=1&id=4febea6&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "id_9_digits",
+   "qr": "festymesh://join?v=1&id=4febea630&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "id_not_hex",
+   "qr": "festymesh://join?v=1&id=zzzzzzzz&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "id_empty",
+   "qr": "festymesh://join?v=1&id=&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "id_beats_bad_name",
+   "qr": "festymesh://join?v=1&id=4febea62&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=",
+   "expect_error": "keyIdMismatch"
+  },
+  {
+   "name": "name_empty",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_33_bytes",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_17_two_byte_chars_34_bytes",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_nul",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%00b",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_unit_separator",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%1Fb",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_delete",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%7Fb",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_newline",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%0Ab",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_bad_escape_zz",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%zzb",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_truncated_escape",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=abc%4",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_lone_percent_end",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=abc%",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_invalid_utf8_ff",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%FFb",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_invalid_utf8_truncated_sequence",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%C3",
+   "expect_error": "badName"
+  },
+  {
+   "name": "name_overlong_encoding",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%C0%AF",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-host_uppercase",
+   "qr": "festymesh://JOIN?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "proposal-hash_before_question_mark",
+   "qr": "festymesh://join#?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "proposal-scheme_mixed_case",
+   "qr": "Festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badScheme"
+  },
+  {
+   "name": "proposal-double_question_mark",
+   "qr": "festymesh://join??v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "missingField"
+  },
+  {
+   "name": "proposal-param_name_uppercase_V",
+   "qr": "festymesh://join?V=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "missingField"
+  },
+  {
+   "name": "proposal-duplicate_unknown_beats_missing_field",
+   "qr": "festymesh://join?x=1&x=2",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "proposal-hash_beats_empty_items",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Cr#ew&&",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "proposal-missing_field_beats_bad_version",
+   "qr": "festymesh://join?v=2&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "expect_error": "missingField"
+  },
+  {
+   "name": "proposal-version_1_0",
+   "qr": "festymesh://join?v=1.0&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "unsupportedVersion"
+  },
+  {
+   "name": "proposal-version_plus_1",
+   "qr": "festymesh://join?v=+1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "unsupportedVersion"
+  },
+  {
+   "name": "proposal-version_trailing_space",
+   "qr": "festymesh://join?v=1 &id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "unsupportedVersion"
+  },
+  {
+   "name": "proposal-key_percent_escaped_char",
+   "qr": "festymesh://join?v=1&id=4febea63&k=%41AECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "proposal-key_trailing_space",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8 &n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "proposal-key_45_chars",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8AA&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "proposal-bad_key_beats_key_id_mismatch",
+   "qr": "festymesh://join?v=1&id=4febea62&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh&n=Crew",
+   "expect_error": "badKey"
+  },
+  {
+   "name": "proposal-id_plus_sign",
+   "qr": "festymesh://join?v=1&id=+febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "proposal-id_0x_prefix",
+   "qr": "festymesh://join?v=1&id=0x4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "proposal-id_fullwidth_digit",
+   "qr": "festymesh://join?v=1&id=4febea6\uff13&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "proposal-id_arabic_indic_digit",
+   "qr": "festymesh://join?v=1&id=4febea6\u0663&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "proposal-id_malformed_beats_bad_name",
+   "qr": "festymesh://join?v=1&id=zz&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=",
+   "expect_error": "malformed"
+  },
+  {
+   "name": "proposal-name_raw_tab",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a\tb",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_raw_nul",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a\u0000b",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_raw_delete",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a\u007fb",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_trailing_newline_from_scanner",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew\n",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_trailing_crlf",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Crew\r\n",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_escaped_cr",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%0Db",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_surrogate_escape",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%ED%A0%80",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_cesu8_surrogate_pair",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%ED%A0%BD%ED%B8%80",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_code_point_above_10ffff",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%F4%90%80%80",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_overlong_three_byte",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=%E0%80%AF",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_33_bytes_multibyte_tail",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx%C3%A9",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_17_raw_two_byte_chars_34_bytes",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_escape_with_plus_sign",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%+1b",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_escape_with_space",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a% 1b",
+   "expect_error": "badName"
+  },
+  {
+   "name": "proposal-name_escape_non_ascii_hex_digit",
+   "qr": "festymesh://join?v=1&id=4febea63&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=a%4\uff11b",
+   "expect_error": "badName"
+  }
+ ]
+}

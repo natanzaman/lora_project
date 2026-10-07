@@ -1,0 +1,19 @@
+{
+ "format": 1,
+ "cases": [
+  {
+   "name": "proposal-key_id_two_leading_zero_bytes",
+   "crew_key": "d6cd8f11a4e6d004281dc63d0860d7ebf9342f347847e784363d9421e5238072",
+   "key_id": "00003fa3",
+   "envelope_key": "50a2410812cdaacd1143de633317c4c4dc2779748ec5ca2cf4ba6dd57a07f73e",
+   "channel_name": "fm00003fa3"
+  },
+  {
+   "name": "proposal-key_id_one_leading_zero_byte",
+   "crew_key": "0bcd94260265a05c2614fa8b4cac4bdc4f70309b8a9de5626392ec2940e1db58",
+   "key_id": "0040da74",
+   "envelope_key": "b1a0da5a0440dadc67b4cbdcd64a49359dcd839fe86827b2379026520091d8e1",
+   "channel_name": "fm0040da74"
+  }
+ ]
+}

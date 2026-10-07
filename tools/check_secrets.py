@@ -5,7 +5,8 @@
 
 Run from anywhere inside the repo. Exit code 0 when nothing is found. Published
 test material is allowed: every 32-byte value that appears in `spec/vectors/`
-(crew keys and their derived keys), in hex and base64url form. A line that
+or `tools/validation_proposals/` JSON (crew keys and their derived keys), in hex
+and base64url form. A line that
 contains `check-secrets: allow` is skipped, so an intentional public value
 (for example a documented firmware default) needs a visible marker.
 """
@@ -28,7 +29,7 @@ _HEX64 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 _B64_32 = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{43}={0,1}(?![A-Za-z0-9+/_=-])")
 _KEY_CONTEXT = re.compile(r"key|psk|secret|crew", re.IGNORECASE)
 _INVITE = re.compile(r"festymesh://join\?[^\s\"'<>)]*")
-_INVITE_K = re.compile(r"[?&]k=([A-Za-z0-9_-]+)")
+_INVITE_K = re.compile(r"[?&]k=([A-Za-z0-9_+/-]+)")
 _CHANNEL_URL = re.compile(r"meshtastic\.org/e/[^\s\"'<>)]*#[A-Za-z0-9_-]{16,}", re.IGNORECASE)
 _PSK_VALUE = re.compile(
     r"psk[\"'\s]*[:=\s][\s\"']*(base64:[A-Za-z0-9+/_=-]{16,}|0x[0-9A-Fa-f]{32,})", re.IGNORECASE)
@@ -64,7 +65,11 @@ def _allowed_values(root: Path) -> set[bytes]:
                 if raw is not None:
                     allowed.add(raw)
 
-    for path in sorted((root / "spec" / "vectors").glob("*.json")):
+    sources = sorted((root / "spec" / "vectors").glob("*.json"))
+    # Review proposals carry test keys of their own (SHA-256 of a public label);
+    # the folder is still scanned, it only adds to the allowlist.
+    sources += sorted((root / "tools" / "validation_proposals").rglob("*.json"))
+    for path in sources:
         walk(json.loads(path.read_text(encoding="utf-8")))
     return allowed
 
@@ -92,7 +97,7 @@ def scan_text(text: str, allowed: set[bytes]) -> list[tuple[int, str]]:
                     hits.append((lineno, "32-byte hex value next to a key word"))
             for m in _B64_32.finditer(line):
                 # Random 32 bytes almost always contain a digit or symbol; identifiers do not.
-                if m.group(0).isalpha():
+                if re.fullmatch(r"[A-Za-z_-]+", m.group(0)):
                     continue
                 raw = _b64_bytes(m.group(0))
                 if raw is not None and len(raw) == 32 and raw not in allowed:
@@ -239,6 +244,7 @@ def self_test() -> int:
         "hash without key word": f'"originHash" : "{other.hex()}"',
         "prose": "BLE PIN pairing; crew key from QR",
         "long identifier": "func testWatchCrewPeerReadsTextsAndSendsReceipts() async throws {",
+        "snake identifier": '"name": "key_id_with_two_leading_zero_bytes_aaaaaaaa",',
     }
     failures = [f"missed: {n}" for n, t in must_hit.items() if not scan_text(t, allowed)]
     failures += [f"false positive: {n}" for n, t in must_pass.items() if scan_text(t, allowed)]
