@@ -6,10 +6,12 @@ final class SizeBudgetTests: XCTestCase {
     let node: UInt32 = 0xFFFF_FFFF
     /// Largest legal timestamp: forces the 6-byte varint the budget assumes.
     let maxSentAt: Int64 = (1 << 42) - 1
+    /// Spec 6.2: the largest valid envelope (a 160-byte text).
+    let maxValidEnvelope = 212
 
     private func seal(_ body: EnvelopeBody) throws -> Data {
         let sealed = try cipher.seal(body, fromNode: node)
-        XCTAssertLessThanOrEqual(sealed.count, CrewCipher.maxPayloadBytes)
+        XCTAssertLessThanOrEqual(sealed.count, maxValidEnvelope)
         let opened = try cipher.open(sealed, fromNode: node)
         XCTAssertEqual(opened.body, body)
         XCTAssertEqual(try CrewCipher.serialize(opened.body), try CrewCipher.serialize(body), "byte-identical round trip")
@@ -18,11 +20,20 @@ final class SizeBudgetTests: XCTestCase {
 
     // MARK: spec section 6 worst cases
 
+    func testConstantsMatchSpec() {
+        XCTAssertEqual(CrewCipher.maxTextBytes, 160)
+        XCTAssertEqual(CrewCipher.maxEnvelopeBytes, 219)
+        XCTAssertEqual(MeshKit.maxBroadcastPayloadBytes, 231)
+        XCTAssertEqual(MeshKit.maxDirectPayloadBytes, 219)
+        XCTAssertEqual(MeshKit.maxToRadioPayloadBytes, 233)
+    }
+
     func testWorstCaseSizesMatchSpecTable() throws {
         XCTAssertNotEqual(testCrewKey().keyId, 0, "table assumes key_id != 0")
 
-        let text = try seal(.text(TextMessage(sentAtMs: maxSentAt, text: String(repeating: "a", count: 180))))
-        XCTAssertEqual(text.count, 232)
+        let text = try seal(.text(TextMessage(
+            sentAtMs: maxSentAt, text: String(repeating: "a", count: CrewCipher.maxTextBytes))))
+        XCTAssertEqual(text.count, 212)
 
         let receipts = try seal(.receipts(ReceiptBatch(
             sentAtMs: maxSentAt,
@@ -35,39 +46,45 @@ final class SizeBudgetTests: XCTestCase {
         XCTAssertEqual(roster.count, 154)
     }
 
-    func testTextHasExactlyOneByteOfHeadroom() throws {
-        XCTAssertEqual(CrewCipher.maxPayloadBytes - 232, 1)
+    func testHeadroomUnderBothNodeCeilings() {
+        XCTAssertEqual(MeshKit.maxBroadcastPayloadBytes - maxValidEnvelope, 19)
+        XCTAssertEqual(MeshKit.maxDirectPayloadBytes - maxValidEnvelope, 7)
+        XCTAssertLessThanOrEqual(maxValidEnvelope, CrewCipher.maxEnvelopeBytes)
     }
 
     func testSmallTimestampsAreNeverLarger() throws {
-        let small = try seal(.text(TextMessage(sentAtMs: 1, text: String(repeating: "a", count: 180))))
-        XCTAssertEqual(small.count, 232 - 5)
+        let small = try seal(.text(TextMessage(sentAtMs: 1, text: String(repeating: "a", count: 160))))
+        XCTAssertEqual(small.count, 212 - 5)
     }
 
     // MARK: multi-byte UTF-8
 
     func testMultiByteTextAtTheByteLimit() throws {
-        let twoByte = String(repeating: "\u{00E9}", count: 90)
-        let threeByte = String(repeating: "\u{20AC}", count: 60)
-        let fourByte = String(repeating: "\u{1F600}", count: 45)
+        let twoByte = String(repeating: "\u{00E9}", count: 80)
+        let threeByte = String(repeating: "\u{20AC}", count: 53) + "a"
+        let fourByte = String(repeating: "\u{1F600}", count: 40)
         for s in [twoByte, threeByte, fourByte] {
-            XCTAssertEqual(s.utf8.count, 180)
+            XCTAssertEqual(s.utf8.count, 160)
             let sealed = try seal(.text(TextMessage(sentAtMs: maxSentAt, text: s)))
-            XCTAssertEqual(sealed.count, 232)
+            XCTAssertEqual(sealed.count, 212)
         }
     }
 
-    func testOver180BytesIsRejectedBySeal() {
+    /// One byte over the cap would give a 213-byte envelope (spec 6.2); it never gets that far.
+    func testOver160BytesIsRejectedByValidateAndSeal() {
         let cases = [
-            String(repeating: "a", count: 181),
-            String(repeating: "\u{00E9}", count: 91),  // 182 bytes
-            String(repeating: "\u{20AC}", count: 61),  // 183 bytes
-            String(repeating: "\u{1F600}", count: 46),  // 184 bytes
-            String(repeating: "\u{1F600}", count: 45) + "a",  // 181 bytes
+            String(repeating: "a", count: 161),
+            String(repeating: "\u{00E9}", count: 80) + "a",  // 161 bytes
+            String(repeating: "\u{20AC}", count: 53) + "ab",  // 161 bytes
+            String(repeating: "\u{1F600}", count: 40) + "a",  // 161 bytes
+            String(repeating: "\u{1F600}", count: 41),  // 164 bytes
+            String(repeating: "a", count: 180),  // the Draft 3 cap
         ]
         for s in cases {
-            XCTAssertGreaterThan(s.utf8.count, 180)
-            XCTAssertThrowsError(try cipher.seal(.text(TextMessage(sentAtMs: 1, text: s)), fromNode: node)) {
+            XCTAssertGreaterThan(s.utf8.count, 160)
+            let body = EnvelopeBody.text(TextMessage(sentAtMs: 1, text: s))
+            XCTAssertThrowsError(try body.validate()) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+            XCTAssertThrowsError(try cipher.seal(body, fromNode: node)) {
                 XCTAssertEqual($0 as? EnvelopeError, .invalidBody)
             }
         }
@@ -114,7 +131,8 @@ final class SizeBudgetTests: XCTestCase {
             let body: EnvelopeBody
             switch i % 3 {
             case 0:
-                body = .text(TextMessage(sentAtMs: randomSentAt(&rng), text: randomString(&rng, maxBytes: 180)))
+                body = .text(TextMessage(
+                    sentAtMs: randomSentAt(&rng), text: randomString(&rng, maxBytes: CrewCipher.maxTextBytes)))
             case 1:
                 let n = Int.random(in: 1...10, using: &rng)
                 body = .receipts(ReceiptBatch(sentAtMs: randomSentAt(&rng), receipts: (0..<n).map { _ in
@@ -128,17 +146,17 @@ final class SizeBudgetTests: XCTestCase {
             let from = UInt32.random(in: 0...UInt32.max, using: &rng)
             let sealed = try cipher.seal(body, fromNode: from)
             biggest = max(biggest, sealed.count)
-            XCTAssertLessThanOrEqual(sealed.count, 233, "iteration \(i)")
+            XCTAssertLessThanOrEqual(sealed.count, maxValidEnvelope, "iteration \(i)")
             let opened = try cipher.open(sealed, fromNode: from)
             XCTAssertEqual(opened.body, body, "iteration \(i)")
             XCTAssertEqual(try CrewCipher.serialize(opened.body), try CrewCipher.serialize(body), "iteration \(i)")
         }
-        XCTAssertLessThanOrEqual(biggest, 233)
+        XCTAssertLessThanOrEqual(biggest, maxValidEnvelope)
     }
 
     func testRandomBodiesAreDeterministicForASeed() {
         var a = SplitMix64(seed: 7), b = SplitMix64(seed: 7)
-        XCTAssertEqual(randomString(&a, maxBytes: 180), randomString(&b, maxBytes: 180))
+        XCTAssertEqual(randomString(&a, maxBytes: 160), randomString(&b, maxBytes: 160))
         // Known SplitMix64 first output for seed 0 (reference constant from the algorithm's author).
         var z = SplitMix64(seed: 0)
         XCTAssertEqual(z.next(), 0xE220_A839_7B1D_CDAF)

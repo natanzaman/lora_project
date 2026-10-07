@@ -5,7 +5,9 @@ import XCTest
 @testable import MeshKit
 
 /// Checks `spec/vectors/node_config.json` as spec section 10 describes: plans,
-/// input errors, diffs (with a readback) and the two SOS operations.
+/// input errors, diffs (with a readback), the connect cleanup, the transaction abort
+/// and the two SOS operations. `connect` and `transaction_abort` run twice: on the
+/// pure plan, and through `NodeConfigExecutor` against `MockFirmware`.
 final class NodeConfigVectorTests: XCTestCase {
     typealias J = VectorJSON
     struct Failure: Error, CustomStringConvertible {
@@ -26,17 +28,17 @@ final class NodeConfigVectorTests: XCTestCase {
 
     func testPlans() throws {
         let cases = try Self.objects(try loadDoc(), "plan")
-        XCTAssertGreaterThanOrEqual(cases.count, 20)
+        XCTAssertGreaterThanOrEqual(cases.count, 23)
         for c in cases {
             let name = try Self.string(c, "name")
             let plan = try NodeConfigPlan(crewKey: try Self.key(c), options: try Self.options(c))
-            try Self.compare(plan.steps, try Self.array(c, "steps"), plan: plan, case: name)
+            try Self.compare(plan.steps, try Self.array(c, "steps"), case: name)
         }
     }
 
     func testPlanErrors() throws {
         let cases = try Self.objects(try loadDoc(), "plan_errors")
-        XCTAssertGreaterThanOrEqual(cases.count, 29)
+        XCTAssertGreaterThanOrEqual(cases.count, 44)
         for c in cases {
             let name = try Self.string(c, "name")
             let expected = try Self.string(c, "expect_error")
@@ -51,7 +53,7 @@ final class NodeConfigVectorTests: XCTestCase {
 
     func testDiffsAndReadback() throws {
         let cases = try Self.objects(try loadDoc(), "diff")
-        XCTAssertGreaterThanOrEqual(cases.count, 54)
+        XCTAssertGreaterThanOrEqual(cases.count, 60)
         for c in cases {
             let name = try Self.string(c, "name")
             let plan = try NodeConfigPlan(crewKey: try Self.key(c), options: try Self.options(c))
@@ -63,7 +65,7 @@ final class NodeConfigVectorTests: XCTestCase {
                 return s
             }
             XCTAssertEqual(diff.differs, differs, name)
-            try Self.compare(diff.writes, try Self.array(c, "writes"), plan: plan, case: name)
+            try Self.compare(diff.writes, try Self.array(c, "writes"), case: name)
             XCTAssertEqual(diff.differs.isEmpty, diff.writes.isEmpty, name)
 
             let after = diff.writes.reduce(state) { $1.applied(to: $0) }
@@ -71,16 +73,108 @@ final class NodeConfigVectorTests: XCTestCase {
         }
     }
 
+    func testConnect() throws {
+        let cases = try Self.objects(try loadDoc(), "connect")
+        XCTAssertGreaterThanOrEqual(cases.count, 24)
+        for c in cases {
+            let name = try Self.string(c, "name")
+            let key = try Self.key(c)
+            let state = try Self.state(try Self.object(c, "node"), case: name)
+            let match = try Self.bool(c, "crew_match")
+            XCTAssertEqual(state.matchesCrew(key), match, name)
+            let writes = state.connectRemovals(crewKey: key)
+            XCTAssertEqual(writes != nil, match, name)
+            try Self.compare(writes ?? [], try Self.array(c, "writes"), case: name)
+        }
+    }
+
+    func testConnectThroughTheExecutor() async throws {
+        let cases = try Self.objects(try loadDoc(), "connect")
+        for c in cases {
+            let name = try Self.string(c, "name")
+            let key = try Self.key(c)
+            let state = try Self.state(try Self.object(c, "node"), case: name)
+            let rig = await SessionRig.make()
+            rig.node.emulatesAdmin = true
+            rig.node.firmware = MockFirmware(state: state)
+            await rig.startAndWaitReady()
+            let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
+            let result: Result<NodeConfigReport, Error>
+            do {
+                result = .success(try await nodeConfigDriving(rig) { try await executor.removeExtraChannels(crewKey: key) })
+            } catch {
+                result = .failure(error)
+            }
+            if try Self.bool(c, "crew_match") {
+                let report = try result.get()
+                XCTAssertEqual(report.remaining, [], name)
+                XCTAssertEqual(report.written.count, try Self.array(c, "writes").count, name)
+            } else {
+                XCTAssertThrowsError(try result.get(), name) { XCTAssertEqual($0 as? NodeConfigError, .notConfiguredForCrew, name) }
+            }
+            try Self.compareAdmin(rig.node.adminReceived, try Self.array(c, "writes"), case: name)
+            await rig.stop()
+        }
+    }
+
+    func testTransactionAbort() throws {
+        let cases = try Self.objects(try loadDoc(), "transaction_abort")
+        XCTAssertGreaterThanOrEqual(cases.count, 21)
+        for c in cases {
+            let name = try Self.string(c, "name")
+            let plan = try NodeConfigPlan(crewKey: try Self.key(c), options: try Self.options(c))
+            let diff = plan.diff(against: try Self.state(try Self.object(c, "node"), case: name))
+            let failAt = try Self.int(c, "fail_at")
+            XCTAssertLessThan(failAt, diff.writes.count, name)
+            try Self.compare(diff.sent(failingAt: failAt), try Self.array(c, "sent"), case: name)
+        }
+    }
+
+    /// The executor sends exactly `sent`, never commits a partial transaction, and the
+    /// discard reboot leaves the node as it was before `begin_edit_settings`.
+    func testTransactionAbortThroughTheExecutor() async throws {
+        let cases = try Self.objects(try loadDoc(), "transaction_abort")
+        for c in cases {
+            let name = try Self.string(c, "name")
+            let key = try Self.key(c)
+            let options = try Self.options(c)
+            let state = try Self.state(try Self.object(c, "node"), case: name)
+            let failAt = try Self.int(c, "fail_at")
+            let failed = try NodeConfigPlan(crewKey: key, options: options).diff(against: state).writes[failAt]
+
+            let rig = await SessionRig.make()
+            rig.node.emulatesAdmin = true
+            rig.node.firmware = MockFirmware(state: state)
+            let faults = MockAdminFaults(node: rig.node, failAt: failAt, fault: .reject(3))
+            faults.install(on: rig.transport)
+            await rig.startAndWaitReady()
+            let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
+            let error = await sessionThrownError {
+                try await nodeConfigDriving(rig) { try await executor.apply(crewKey: key, options: options) }
+            }
+            try Self.compareAdmin(faults.sent, try Self.array(c, "sent"), case: name)
+            if failed.isChannelWrite {
+                XCTAssertEqual(error as? NodeConfigError, .writeRejected(step: failed.label, code: 3), name)
+            } else {
+                XCTAssertEqual(
+                    error as? NodeConfigError,
+                    .transactionDiscarded(step: failed.label, reason: "refused by the node (3)", rebootConfirmed: true), name)
+                XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin, "\(name): the transaction was not discarded")
+            }
+            XCTAssertFalse(rig.node.adminReceived.contains { $0.commitEditSettings }, "\(name): committed")
+            await rig.stop()
+        }
+    }
+
     func testSOSOperations() throws {
         guard case .object(let sos)? = try loadDoc()["sos"] else { throw Failure("sos") }
-        let plan = try NodeConfigPlan(crewKey: CrewKey(bytes: Data(count: 32)))
-        try Self.compare([.setChannel(NodeConfigSOS.add)], [sos["add"] ?? .null], plan: plan, case: "sos add")
-        try Self.compare([.disableChannel(1)], [sos["remove"] ?? .null], plan: plan, case: "sos remove")
+        try Self.compare([.setChannel(NodeConfigSOS.add)], [sos["add"] ?? .null], case: "sos add")
+        try Self.compare([.disableChannel(1)], [sos["remove"] ?? .null], case: "sos remove")
     }
 
     // MARK: Operations
 
-    static func compare(_ steps: [NodeConfigStep], _ expected: [J], plan: NodeConfigPlan, case name: String) throws {
+    static func compare(_ steps: [NodeConfigStep], _ expected: [J], case name: String) throws {
         XCTAssertEqual(steps.count, expected.count, "\(name): number of operations")
         for (i, (step, exp)) in zip(steps, expected).enumerated() {
             let label = "\(name) op \(i)"
@@ -139,10 +233,80 @@ final class NodeConfigVectorTests: XCTestCase {
             return ["op": .string("begin_edit_settings")]
         case .commitEditSettings:
             return ["op": .string("commit_edit_settings")]
+        case .reboot(let seconds):
+            return ["op": .string("reboot"), "seconds": .int(Int64(seconds))]
         case .writeSection(let w):
             var out: [String: J] = ["op": .string(w.section.operation), "fields": .null]
             if w.section != .owner { out["section"] = .string(w.section.rawValue) }
             return out
+        }
+    }
+
+    /// What the node was sent, against vector operations: the op, index or section,
+    /// and every listed value (a full write also carries the node's other values).
+    static func compareAdmin(_ sent: [AdminMessage], _ expected: [J], case name: String) throws {
+        XCTAssertEqual(sent.count, expected.count, "\(name): number of writes \(nodeConfigAdminNames(sent))")
+        for (i, (admin, exp)) in zip(sent, expected).enumerated() {
+            let label = "\(name) write \(i)"
+            guard case .object(let e) = exp, case .string(let op)? = e["op"] else { throw Failure("\(label): op") }
+            switch (op, admin.payloadVariant) {
+            case ("set_channel", .setChannel(let c)?):
+                XCTAssertTrue(same(.int(Int64(c.index)), e["index"] ?? .null), "\(label): index")
+                XCTAssertTrue(same(.string(SessionProtoNames.channelRole(c.role)), e["role"] ?? .null), "\(label): role")
+                if e.count == 3 {
+                    XCTAssertFalse(c.hasSettings, "\(label): a removal carries no settings")
+                    continue
+                }
+                let s = c.settings
+                XCTAssertTrue(same(.string(s.name), e["name"] ?? .null), "\(label): name")
+                XCTAssertTrue(same(.string(s.psk.map { String(format: "%02x", $0) }.joined()), e["psk"] ?? .null), "\(label): psk")
+                XCTAssertTrue(s.hasModuleSettings, "\(label): module_settings")
+                XCTAssertTrue(same(.int(Int64(s.moduleSettings.positionPrecision)), e["position_precision"] ?? .null), label)
+                XCTAssertTrue(same(.bool(s.uplinkEnabled), e["uplink_enabled"] ?? .null), "\(label): uplink")
+                XCTAssertTrue(same(.bool(s.downlinkEnabled), e["downlink_enabled"] ?? .null), "\(label): downlink")
+            case ("begin_edit_settings", .beginEditSettings(true)?), ("commit_edit_settings", .commitEditSettings(true)?):
+                XCTAssertEqual(e.count, 1, label)
+            case ("reboot", .rebootSeconds(let s)?):
+                XCTAssertTrue(same(.int(Int64(s)), e["seconds"] ?? .null), "\(label): seconds")
+            case ("set_config", .setConfig(let config)?):
+                var actual = NodeConfigState()
+                let section: NodeConfigSection
+                switch config.payloadVariant {
+                case .device(let v)?: section = .device; actual.device = v
+                case .lora(let v)?: section = .lora; actual.lora = v
+                case .position(let v)?: section = .position; actual.position = v
+                case .bluetooth(let v)?: section = .bluetooth; actual.bluetooth = v
+                default: XCTFail("\(label): config section"); continue
+                }
+                XCTAssertTrue(same(.string(section.rawValue), e["section"] ?? .null), "\(label): section")
+                try compareFields(section, actual, e, label)
+            case ("set_module_config", .setModuleConfig(let module)?):
+                guard case .telemetry(let t)? = module.payloadVariant else { XCTFail("\(label): module"); continue }
+                var actual = NodeConfigState()
+                actual.telemetry = t
+                XCTAssertTrue(same(.string("telemetry"), e["section"] ?? .null), "\(label): section")
+                try compareFields(.telemetry, actual, e, label)
+            case ("set_owner", .setOwner(let user)?):
+                var actual = NodeConfigState()
+                actual.owner = user
+                try compareFields(.owner, actual, e, label)
+            default:
+                XCTFail("\(label): sent \(nodeConfigAdminNames([admin])), expected \(op)")
+            }
+        }
+    }
+
+    private static func compareFields(
+        _ section: NodeConfigSection, _ actual: NodeConfigState, _ e: [String: J], _ label: String
+    ) throws {
+        guard case .object(let fields)? = e["fields"] else { throw Failure("\(label): fields") }
+        let wanted = try sectionState(section, fields)
+        for key in fields.keys {
+            guard let field = NodeConfigField.allCases.first(where: { $0.section == section && $0.fieldName == key }) else {
+                XCTFail("\(label): unplanned field \(key)")
+                continue
+            }
+            XCTAssertEqual(field.read(actual), field.read(wanted), "\(label): \(field.rawValue)")
         }
     }
 
@@ -174,6 +338,12 @@ final class NodeConfigVectorTests: XCTestCase {
         }
         if case .string(let s)? = o["owner_long_name"] { options.ownerLongName = s }
         if case .string(let s)? = o["owner_short_name"] { options.ownerShortName = s }
+        if let keep = o["development_keep_node_pin"] {
+            guard case .bool(true) = keep else { throw Failure("development_keep_node_pin is only ever true") }
+            options.developmentKeepNodePin = true
+        }
+        let known: Set = ["ble_pin", "owner_long_name", "owner_short_name", "development_keep_node_pin"]
+        guard Set(o.keys).isSubset(of: known) else { throw Failure("unknown option in \(o.keys.sorted())") }
         return options
     }
 
@@ -251,6 +421,21 @@ final class NodeConfigVectorTests: XCTestCase {
     static func string(_ o: [String: J], _ k: String) throws -> String {
         guard case .string(let s)? = o[k] else { throw Failure("missing string \(k)") }
         return s
+    }
+
+    static func object(_ o: [String: J], _ k: String) throws -> [String: J] {
+        guard case .object(let v)? = o[k] else { throw Failure("missing object \(k)") }
+        return v
+    }
+
+    static func bool(_ o: [String: J], _ k: String) throws -> Bool {
+        guard case .bool(let v)? = o[k] else { throw Failure("missing bool \(k)") }
+        return v
+    }
+
+    static func int(_ o: [String: J], _ k: String) throws -> Int {
+        guard case .int(let v)? = o[k] else { throw Failure("missing int \(k)") }
+        return Int(v)
     }
 
     static func hex(_ s: String) throws -> Data {

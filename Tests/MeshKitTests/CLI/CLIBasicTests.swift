@@ -164,17 +164,26 @@ final class CLIBasicTests: XCTestCase {
     }
 
     func testOverlongTextsAreUsageErrorsBeforeAnyPortIsUsed() async throws {
-        let plain = try await cliRun(["send-text", String(repeating: "a", count: 234), "--port", "/dev/does-not-exist-meshctl"])
+        // Spec 6.3: 231 bytes for a broadcast, 233 for any packet. 220 to 233 bytes to one
+        // node depends on whether it is our own, so that waits for the handshake.
+        let plain = try await cliRun(["send-text", String(repeating: "a", count: 232), "--port", "/dev/does-not-exist-meshctl"])
         XCTAssertEqual(plain.status, 2)
-        XCTAssertTrue(plain.stderr.contains("234 bytes"), plain.stderr)
+        XCTAssertTrue(plain.stderr.contains("232 UTF-8 bytes") && plain.stderr.contains("at most 231 in a broadcast"), plain.stderr)
+        let direct = try await cliRun(["send-text", String(repeating: "a", count: 234), "--to", "!77", "--port", "/dev/does-not-exist-meshctl"])
+        XCTAssertEqual(direct.status, 2)
+        XCTAssertTrue(direct.stderr.contains("234 UTF-8 bytes") && direct.stderr.contains("at most 233 in any packet"), direct.stderr)
+        // Within those limits the size is fine: it gets as far as the (missing) port.
+        let fits = try await cliRun(["send-text", String(repeating: "a", count: 233), "--to", "!77", "--port", "/dev/does-not-exist-meshctl", "--timeout", "5"])
+        XCTAssertEqual(fits.status, 1, fits.stderr)
+        XCTAssertTrue(fits.stderr.contains("could not connect"), fits.stderr)
 
         let empty = try await cliRun(["send-text", "", "--port", "/dev/does-not-exist-meshctl"])
         XCTAssertEqual(empty.status, 2)
 
         let qr = try CrewInvite(crewKey: CrewKey.generate(), crewName: "Crew").encoded()
-        let crew = try await cliRun(["send-text", String(repeating: "b", count: 181), "--crew", qr])
+        let crew = try await cliRun(["send-text", String(repeating: "b", count: 161), "--crew", qr])
         XCTAssertEqual(crew.status, 2)
-        XCTAssertTrue(crew.stderr.contains("181"), crew.stderr)
+        XCTAssertTrue(crew.stderr.contains("161") && crew.stderr.contains("1...160"), crew.stderr)
         XCTAssertFalse(crew.stderr.contains("no serial port"), "no port was needed to reject it: \(crew.stderr)")
     }
 

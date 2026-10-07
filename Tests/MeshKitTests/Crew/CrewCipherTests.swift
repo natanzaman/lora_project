@@ -373,7 +373,8 @@ final class CrewCipherTests: XCTestCase {
         }
         let cases: [(String, UInt8, [UInt8])] = [
             ("empty text", 1, try textPT(5, "")),
-            ("text 181", 1, try textPT(5, String(repeating: "a", count: 181))),
+            ("text 161", 1, try textPT(5, String(repeating: "a", count: 161))),
+            ("text 180, the Draft 3 cap", 1, try textPT(5, String(repeating: "a", count: 180))),
             ("negative sentAt", 1, try textPT(-1, "x")),
             ("sentAt 2^42", 1, try textPT(1 << 42, "x")),
             ("sentAt int64 max", 1, try textPT(.max, "x")),
@@ -396,7 +397,7 @@ final class CrewCipherTests: XCTestCase {
         }
         // Boundaries just inside the limits do open.
         for (name, type, pt) in [
-            ("text 180", UInt8(1), try textPT((1 << 42) - 1, String(repeating: "a", count: 180))),
+            ("text 160", UInt8(1), try textPT((1 << 42) - 1, String(repeating: "a", count: 160))),
             ("10 receipts", 2, try receiptsPT(10)),
             ("roster max", 3, try rosterPT(uid: String(repeating: "u", count: 64), name: String(repeating: "n", count: 32), node: 1)),
         ] {
@@ -410,7 +411,7 @@ final class CrewCipherTests: XCTestCase {
     func testSealRejectsInvalidBodies() {
         let bad: [EnvelopeBody] = [
             .text(TextMessage(sentAtMs: 0, text: "")),
-            .text(TextMessage(sentAtMs: 0, text: String(repeating: "a", count: 181))),
+            .text(TextMessage(sentAtMs: 0, text: String(repeating: "a", count: 161))),
             .text(TextMessage(sentAtMs: -1, text: "x")),
             .text(TextMessage(sentAtMs: 1 << 42, text: "x")),
             .receipts(ReceiptBatch(sentAtMs: 0, receipts: [])),
@@ -430,9 +431,9 @@ final class CrewCipherTests: XCTestCase {
     }
 
     func testLimitsCountBytesNotCharacters() {
-        // 91 two-byte characters is 182 bytes: over the limit despite being only 91 characters.
-        XCTAssertThrowsError(try cipher.seal(text(String(repeating: "\u{00E9}", count: 91)), fromNode: node))
-        XCTAssertNoThrow(try cipher.seal(text(String(repeating: "\u{00E9}", count: 90)), fromNode: node))
+        // 81 two-byte characters is 162 bytes: over the limit despite being only 81 characters.
+        XCTAssertThrowsError(try cipher.seal(text(String(repeating: "\u{00E9}", count: 81)), fromNode: node))
+        XCTAssertNoThrow(try cipher.seal(text(String(repeating: "\u{00E9}", count: 80)), fromNode: node))
     }
 
     func testErrorRawValuesAreTheSpecStrings() {
@@ -514,7 +515,7 @@ final class CrewCipherTests: XCTestCase {
 
     func testValidateAcceptsBoundaries() throws {
         try EnvelopeBody.text(TextMessage(sentAtMs: 0, text: "a")).validate()
-        try EnvelopeBody.text(TextMessage(sentAtMs: (1 << 42) - 1, text: String(repeating: "a", count: 180))).validate()
+        try EnvelopeBody.text(TextMessage(sentAtMs: (1 << 42) - 1, text: String(repeating: "a", count: 160))).validate()
         try EnvelopeBody.receipts(ReceiptBatch(sentAtMs: 1, receipts: [Receipt()])).validate()
         try EnvelopeBody.rosterAnnounce(RosterAnnounce(sentAtMs: 1, uid: "u", displayName: "n", nodeNum: 1)).validate()
     }

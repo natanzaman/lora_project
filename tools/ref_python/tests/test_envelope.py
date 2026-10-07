@@ -136,7 +136,7 @@ class ByteExactTests(unittest.TestCase):
         self.assertEqual(open_envelope(k, NODE, explicit)[0], "text")
 
     def test_large_ciphertext_uses_two_byte_length(self) -> None:
-        env = seal(KEY, NODE, "text", text_body("a" * 180), NONCE)
+        env = seal(KEY, NODE, "text", text_body("a" * 160), NONCE)
         self.assertEqual(env[23], 0x2A)
         self.assertEqual(env[24] & 0x80, 0x80)
         self.assertEqual(((env[24] & 0x7F) | (env[25] << 7)), len(env) - 26)
@@ -290,7 +290,7 @@ class OpenErrorTableTests(unittest.TestCase):
         rcpt = fld(2, f32(1, 1) + f64(2, 2))
         cases = {
             "empty text": (1, fvar(1, SENT)),
-            "text 181 bytes": (1, fvar(1, SENT) + fld(2, b"a" * 181)),
+            "text 161 bytes": (1, fvar(1, SENT) + fld(2, b"a" * 161)),
             "0 receipts": (2, fvar(1, SENT)),
             "11 receipts": (2, fvar(1, SENT) + rcpt * 11),
             "empty uid": (3, fvar(1, SENT) + fld(3, b"n") + f32(4, 1)),
@@ -311,7 +311,7 @@ class OpenErrorTableTests(unittest.TestCase):
     def test_limits_accepted_at_boundary(self) -> None:
         rcpt = fld(2, f32(1, 1) + f64(2, 2))
         ok = {
-            "text 180": (1, fvar(1, SENT) + fld(2, b"a" * 180)),
+            "text 160": (1, fvar(1, SENT) + fld(2, b"a" * 160)),
             "text 1": (1, fld(2, b"a")),
             "10 receipts": (2, fvar(1, SENT) + rcpt * 10),
             "sent_at 2**42-1": (1, fvar(1, (1 << 42) - 1) + fld(2, b"x")),
@@ -334,7 +334,7 @@ class SealErrorTests(unittest.TestCase):
         rc = {"from_node": 1, "msg_id": 2}
         bad = [
             ("text", text_body("")),
-            ("text", text_body("a" * 181)),
+            ("text", text_body("a" * 161)),
             ("text", text_body("€" * 61)),
             ("text", text_body("x", -1)),
             ("text", text_body("x", 1 << 42)),
@@ -361,7 +361,7 @@ class SealErrorTests(unittest.TestCase):
             self.assertEqual(self.seal_code(t, body), "invalidBody", (t, body))
 
     def test_boundaries_accepted(self) -> None:
-        for t, body in (("text", text_body("a" * 180, (1 << 42) - 1)), ("text", text_body("a", 0)),
+        for t, body in (("text", text_body("a" * 160, (1 << 42) - 1)), ("text", text_body("a", 0)),
                         ("roster_announce", dict(ROSTER, uid="u" * 64, display_name="n" * 32))):
             self.assertEqual(self.seal_code(t, body), "OK")
 
@@ -370,7 +370,7 @@ class SealErrorTests(unittest.TestCase):
             self.assertEqual(self.seal_code("text", text_body(), bytes(n)), "badNonceLength")
 
     def test_payload_too_large_guard(self) -> None:
-        with mock.patch.object(E, "MAX_PAYLOAD", 100):
+        with mock.patch.object(E, "MAX_ENVELOPE_BYTES", 100):
             self.assertEqual(self.seal_code("text", text_body("a" * 100)), "payloadTooLarge")
             self.assertEqual(self.seal_code("text", text_body("a")), "OK")
 
@@ -582,9 +582,9 @@ class DecodingRuleTests(unittest.TestCase):
         self.assertEqual(op(VALID + fld(5, bytes(3))), "ciphertextTooShort")
         self.assertEqual(op(VALID + fvar(2, 9)), "unknownType")
 
-    def test_open_does_not_enforce_233_bytes(self) -> None:
+    def test_open_does_not_enforce_section_6_limits(self) -> None:
         big = VALID + fld(99, bytes(300))
-        self.assertGreater(len(big), 233)
+        self.assertGreater(len(big), 244)
         self.assertEqual(op(big), "OK")
 
 
@@ -645,7 +645,7 @@ class BodyDecodingRuleTests(unittest.TestCase):
         self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "roster_announce", roster))[2], roster)
 
     def test_malformed_body_before_invalid_body(self) -> None:
-        self.assertEqual(body_of(fld(2, b"a" * 181 + b"\xff")), "malformedBody")
+        self.assertEqual(body_of(fld(2, b"a" * 161 + b"\xff")), "malformedBody")
         self.assertEqual(body_of(fvar(1, 1 << 42) + fld(2, b"\xff")), "malformedBody")
 
     def test_sent_at_ms_unsigned_64(self) -> None:

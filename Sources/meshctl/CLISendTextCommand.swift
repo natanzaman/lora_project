@@ -15,7 +15,8 @@ enum CLISendTextCommand {
     }
 
     /// A message for a text that can never be sent (usage error), nil when it is fine.
-    /// Checked before any port is looked at.
+    /// Checked before any port is looked at. A text of 220 to 233 bytes to one node is
+    /// left to `Session.send`: it fits only when that node is our own (spec 6.3).
     static func validationError(_ o: SendTextOptions, nowMs: Int64) -> String? {
         let size = o.text.utf8.count
         if o.text.range(of: "festymesh://", options: .caseInsensitive) != nil {
@@ -30,8 +31,12 @@ enum CLISendTextCommand {
             return nil
         }
         if size == 0 { return "the text is empty" }
-        if size > CrewCipher.maxPayloadBytes {
-            return "the text is \(size) bytes; a Meshtastic text holds at most \(CrewCipher.maxPayloadBytes)"
+        if o.to == MeshKit.broadcastNode, size > MeshKit.maxBroadcastPayloadBytes {
+            return "the text is \(size) UTF-8 bytes; the node sends at most \(MeshKit.maxBroadcastPayloadBytes) in a broadcast packet"
+        }
+        if size > MeshKit.maxToRadioPayloadBytes {
+            return "the text is \(size) UTF-8 bytes; the node takes at most \(MeshKit.maxToRadioPayloadBytes) in any packet"
+                + " (\(MeshKit.maxDirectPayloadBytes) in a direct packet)"
         }
         return nil
     }
@@ -49,6 +54,7 @@ enum CLISendTextCommand {
         case .handedToNode: return "handedToNode"
         case .heardOnMesh: return "heardOnMesh"
         case .rejectedByNode(let code): return "rejectedByNode (code \(code))"
+        case .tooLarge: return "tooLarge (the node refused the packet as too large; it will not be retried)"
         case .failed(let code, let name): return "failed: \(name) (code \(code))"
         case .linkLost: return "linkLost (the link dropped before the packet's fate was known)"
         }
@@ -76,6 +82,11 @@ enum CLISendTextCommand {
         do {
             packetId = try await session.send(OutgoingPacket(
                 portNum: textMessagePort, payload: payload, to: o.to, channel: o.channel, wantAck: true))
+        } catch PacketSendError.payloadTooLarge {
+            // The checks above leave only spec 6.3's direct limit, which needs our own node number.
+            env.out.err("error: the text is \(payload.count) UTF-8 bytes; the node sends at most \(MeshKit.maxDirectPayloadBytes) in a direct packet")
+            await session.stop()
+            return 1
         } catch {
             env.out.err("error: could not send: \(error)")
             await session.stop()
@@ -233,6 +244,8 @@ enum CLISendTextCommand {
         switch final.state {
         case .delivered:
             return 0
+        case .failed where final.failure == .tooLarge:
+            env.out.err("error: delivery failed (tooLarge): the envelope is over the node's packet size limit, so it was not retried")
         case .failed:
             env.out.err("error: delivery failed (\(final.failure?.rawValue ?? "unknown"))")
         default:

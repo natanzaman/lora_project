@@ -83,7 +83,7 @@ public nonisolated struct FestyMesh_FestyEnvelope: Sendable {
   public var keyID: UInt32 = 0
 
   /// 12 random bytes. The first 8 (big-endian) are the message id, so the
-  /// envelope needs no separate msg_id field (saves 9 bytes of the 233 budget).
+  /// envelope needs no separate msg_id field (saves 9 bytes of the payload budget, spec section 6).
   public var nonce: Data = Data()
 
   /// AES-256-GCM output: encrypted body bytes followed by the 16-byte tag.
@@ -102,7 +102,7 @@ public nonisolated struct FestyMesh_TextBody: Sendable {
   /// Sender's wall clock, ms since epoch. Used for replay freshness and ordering.
   public var sentAtMs: Int64 = 0
 
-  /// UTF-8, 1...180 bytes.
+  /// UTF-8, 1...160 bytes (spec section 6: the envelope stays at most 212 bytes).
   public var text: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -132,7 +132,7 @@ public nonisolated struct FestyMesh_ReceiptsBody: Sendable {
 
   public var sentAtMs: Int64 = 0
 
-  /// 1...10 entries so the envelope stays under the 233-byte payload limit.
+  /// 1...10 entries so the envelope stays at most 212 bytes (spec section 6).
   public var receipts: [FestyMesh_Receipt] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

@@ -32,17 +32,20 @@ struct IntegrationSoakOutcome: Sendable {
 /// Property-style soak: a seeded lossy air, `perSide` texts each way, the clock advanced
 /// in steps. Whatever the air does, no message may be stuck, duplicated at the receiver,
 /// or end in an impossible state. Seeded jitter, content-keyed loss and one-event-at-a-
-/// time stepping make the whole run a function of the seed.
+/// time stepping make the whole run a function of the seed; `IntegrationSerialExecutor`
+/// makes "the mesh went quiet" exact, so that holds however loaded the machine is.
 enum IntegrationSoak {
     static func run(seed: UInt64, rule: @escaping IntegrationRule, perSide: Int = 20, label: String) async throws -> IntegrationSoakOutcome {
-        let mesh = await IntegrationMesh.make(seed: seed)
-        do {
-            let outcome = try await run(mesh, seed: seed, rule: rule, perSide: perSide, label: label)
-            await mesh.shutdown()
-            return outcome
-        } catch {
-            await mesh.shutdown()
-            throw error
+        try await IntegrationSerialExecutor.run {
+            let mesh = await IntegrationMesh.make(seed: seed)
+            do {
+                let outcome = try await run(mesh, seed: seed, rule: rule, perSide: perSide, label: label)
+                await mesh.shutdown()
+                return outcome
+            } catch {
+                await mesh.shutdown()
+                throw error
+            }
         }
     }
 

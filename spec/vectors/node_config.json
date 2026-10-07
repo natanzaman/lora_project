@@ -3,9 +3,11 @@
  "layout": "crew-only",
  "plan": [
   {
-   "name": "no_options",
+   "name": "development_option_no_pin",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "steps": [
     {
      "op": "set_channel",
@@ -67,7 +69,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -76,9 +80,11 @@
    ]
   },
   {
-   "name": "no_options_other_key",
+   "name": "development_option_no_pin_other_key",
    "crew_key": "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "steps": [
     {
      "op": "set_channel",
@@ -140,7 +146,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -151,7 +159,9 @@
   {
    "name": "key_id_zero",
    "crew_key": "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "steps": [
     {
      "op": "set_channel",
@@ -213,7 +223,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -224,7 +236,9 @@
   {
    "name": "key_id_leading_zeros",
    "crew_key": "d6cd8f11a4e6d004281dc63d0860d7ebf9342f347847e784363d9421e5238072",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "steps": [
     {
      "op": "set_channel",
@@ -286,7 +300,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -362,7 +378,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -438,7 +456,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -514,7 +534,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -527,7 +549,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "Crew tracker A",
-    "owner_short_name": "FSTA"
+    "owner_short_name": "FSTA",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -590,7 +613,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -675,7 +700,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -695,7 +722,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLx",
-    "owner_short_name": "ABCD"
+    "owner_short_name": "ABCD",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -758,7 +786,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -778,7 +808,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "ééééééééééééééééééée",
-    "owner_short_name": "😀"
+    "owner_short_name": "😀",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -841,7 +872,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -861,7 +894,8 @@
    "crew_key": "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3",
    "options": {
     "owner_long_name": "Zoë's ❤ tracker",
-    "owner_short_name": "Zoë"
+    "owner_short_name": "Zoë",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -924,7 +958,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -944,7 +980,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": " A",
-    "owner_short_name": "B "
+    "owner_short_name": "B ",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -1007,7 +1044,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -1027,7 +1066,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "AB",
-    "owner_short_name": "AB"
+    "owner_short_name": "AB",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -1090,7 +1130,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -1106,11 +1148,247 @@
    ]
   },
   {
+   "name": "ble_pin_with_development_option_uses_pin",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "development_keep_node_pin": true
+   },
+   "steps": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "remove_channels_above",
+     "index": 0
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "device",
+     "fields": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 104711
+     }
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    }
+   ]
+  },
+  {
+   "name": "ble_pin_123457",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 123457
+   },
+   "steps": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "remove_channels_above",
+     "index": 0
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "device",
+     "fields": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123457
+     }
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    }
+   ]
+  },
+  {
+   "name": "ble_pin_123455",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 123455
+   },
+   "steps": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "remove_channels_above",
+     "index": 0
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "device",
+     "fields": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123455
+     }
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    }
+   ]
+  },
+  {
    "name": "owner_long_39_bytes_nfd_kept",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "ééééééééééééé",
-    "owner_short_name": "é"
+    "owner_short_name": "é",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -1173,7 +1451,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -1193,7 +1473,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": " ",
-    "owner_short_name": "　"
+    "owner_short_name": "　",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -1256,7 +1537,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -1276,7 +1559,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "",
-    "owner_short_name": ""
+    "owner_short_name": "",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -1339,7 +1623,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -1359,7 +1645,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL😀",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -1422,7 +1709,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -1442,7 +1731,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "﻿A￿",
-    "owner_short_name": "﻿"
+    "owner_short_name": "﻿",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -1505,7 +1795,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -1525,7 +1817,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "   x   ",
-    "owner_short_name": " x "
+    "owner_short_name": " x ",
+    "development_keep_node_pin": true
    },
    "steps": [
     {
@@ -1588,7 +1881,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -1605,6 +1900,47 @@
   }
  ],
  "plan_errors": [
+  {
+   "name": "pin_missing",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {},
+   "expect_error": "missingPin"
+  },
+  {
+   "name": "pin_missing_with_valid_owner",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "owner_long_name": "A",
+    "owner_short_name": "A"
+   },
+   "expect_error": "missingPin"
+  },
+  {
+   "name": "pin_missing_checked_before_owner",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "owner_long_name": "",
+    "owner_short_name": ""
+   },
+   "expect_error": "missingPin"
+  },
+  {
+   "name": "pin_firmware_default_123456",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 123456
+   },
+   "expect_error": "badPin"
+  },
+  {
+   "name": "pin_firmware_default_with_development_option",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 123456,
+    "development_keep_node_pin": true
+   },
+   "expect_error": "badPin"
+  },
   {
    "name": "pin_five_digits",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
@@ -1656,10 +1992,100 @@
    "expect_error": "badPin"
   },
   {
+   "name": "pin_99999_with_development_option",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 99999,
+    "development_keep_node_pin": true
+   },
+   "expect_error": "badPin"
+  },
+  {
+   "name": "pin_1000000_with_development_option",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 1000000,
+    "development_keep_node_pin": true
+   },
+   "expect_error": "badPin"
+  },
+  {
+   "name": "pin_0_with_development_option",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 0,
+    "development_keep_node_pin": true
+   },
+   "expect_error": "badPin"
+  },
+  {
+   "name": "pin_bad_before_owner_with_development_option",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 123456,
+    "development_keep_node_pin": true,
+    "owner_long_name": "A"
+   },
+   "expect_error": "badPin"
+  },
+  {
+   "name": "owner_long_only_with_development_option",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true,
+    "owner_long_name": "A"
+   },
+   "expect_error": "badOwnerName"
+  },
+  {
+   "name": "owner_short_only_with_development_option",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true,
+    "owner_short_name": "A"
+   },
+   "expect_error": "badOwnerName"
+  },
+  {
+   "name": "owner_whitespace_with_development_option",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true,
+    "owner_long_name": "  ",
+    "owner_short_name": "A"
+   },
+   "expect_error": "badOwnerName"
+  },
+  {
+   "name": "pin_int64_max",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 9223372036854775807
+   },
+   "expect_error": "badPin"
+  },
+  {
+   "name": "pin_int64_min",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": -9223372036854775808
+   },
+   "expect_error": "badPin"
+  },
+  {
+   "name": "pin_123456_plus_2pow32",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 4295090752
+   },
+   "expect_error": "badPin"
+  },
+  {
    "name": "owner_long_only",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
-    "owner_long_name": "A"
+    "owner_long_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1667,7 +2093,8 @@
    "name": "owner_short_only",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1676,7 +2103,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1685,7 +2113,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A",
-    "owner_short_name": ""
+    "owner_short_name": "",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1694,7 +2123,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1703,7 +2133,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "éééééééééééééééééééé",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1712,7 +2143,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A",
-    "owner_short_name": "ABCDE"
+    "owner_short_name": "ABCDE",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1721,7 +2153,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A",
-    "owner_short_name": "a😀"
+    "owner_short_name": "a😀",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1730,7 +2163,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": " \t ",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1739,7 +2173,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A",
-    "owner_short_name": "  "
+    "owner_short_name": "  ",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1748,7 +2183,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A\u0007B",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1757,7 +2193,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1766,7 +2203,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A",
-    "owner_short_name": "A\n"
+    "owner_short_name": "A\n",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1775,7 +2213,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A",
-    "owner_short_name": "A\u0000"
+    "owner_short_name": "A\u0000",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1810,7 +2249,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "ééééééééééééée",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1819,7 +2259,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A",
-    "owner_short_name": "ABĆ"
+    "owner_short_name": "ABĆ",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1828,7 +2269,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL😀",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1837,7 +2279,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "A\u001f",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1846,7 +2289,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": " ",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   },
@@ -1855,7 +2299,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": " \t\n\u000b\f\r",
-    "owner_short_name": "A"
+    "owner_short_name": "A",
+    "ble_pin": 104711
    },
    "expect_error": "badOwnerName"
   }
@@ -1864,7 +2309,9 @@
   {
    "name": "configured_nothing_to_write",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -1906,7 +2353,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -1964,7 +2413,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -1978,7 +2429,9 @@
   {
    "name": "configured_pin_not_given_any_pin_ok",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -2020,7 +2473,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2078,7 +2533,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2112,7 +2569,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "Crew tracker A",
-    "owner_short_name": "FSTA"
+    "owner_short_name": "FSTA",
+    "development_keep_node_pin": true
    },
    "node": {
     "channels": [
@@ -2155,7 +2613,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2171,7 +2631,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "Crew tracker A",
-    "owner_short_name": "FSTA"
+    "owner_short_name": "FSTA",
+    "development_keep_node_pin": true
    },
    "node": {
     "channels": [
@@ -2214,7 +2675,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2244,7 +2707,9 @@
   {
    "name": "owner_not_given_any_owner_ok",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -2286,7 +2751,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2300,7 +2767,9 @@
   {
    "name": "factory_t1000e_region_us",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -2338,7 +2807,9 @@
      }
     },
     "module_config": {
-     "telemetry": {}
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
     },
     "owner": {
      "long_name": "Meshtastic cefe",
@@ -2351,7 +2822,9 @@
     "channel[0].position_precision",
     "lora.channel_num",
     "position.position_broadcast_secs",
-    "position.broadcast_smart_minimum_distance"
+    "position.broadcast_smart_minimum_distance",
+    "telemetry.device_telemetry_enabled",
+    "telemetry.device_update_interval"
    ],
    "writes": [
     {
@@ -2387,6 +2860,139 @@
       "position_broadcast_secs": 600,
       "position_broadcast_smart_enabled": true,
       "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    }
+   ]
+  },
+  {
+   "name": "factory_t1000e_with_pin",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "differs": [
+    "channel[0].name",
+    "channel[0].psk",
+    "channel[0].position_precision",
+    "lora.channel_num",
+    "position.position_broadcast_secs",
+    "position.broadcast_smart_minimum_distance",
+    "bluetooth.fixed_pin",
+    "telemetry.device_telemetry_enabled",
+    "telemetry.device_update_interval"
+   ],
+   "writes": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 104711
+     }
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -2439,7 +3045,9 @@
      }
     },
     "module_config": {
-     "telemetry": {}
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
     },
     "owner": {
      "long_name": "Meshtastic cefe",
@@ -2455,6 +3063,8 @@
     "position.position_broadcast_secs",
     "position.broadcast_smart_minimum_distance",
     "bluetooth.fixed_pin",
+    "telemetry.device_telemetry_enabled",
+    "telemetry.device_update_interval",
     "owner.long_name",
     "owner.short_name"
    ],
@@ -2504,6 +3114,16 @@
      }
     },
     {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
      "op": "set_owner",
      "fields": {
       "long_name": "FSTA",
@@ -2518,7 +3138,9 @@
   {
    "name": "empty_state_everything_differs",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {},
    "differs": [
     "channel[0].role",
@@ -2535,7 +3157,9 @@
     "position.position_broadcast_smart_enabled",
     "position.broadcast_smart_minimum_distance",
     "bluetooth.enabled",
-    "bluetooth.mode"
+    "bluetooth.mode",
+    "telemetry.device_telemetry_enabled",
+    "telemetry.device_update_interval"
    ],
    "writes": [
     {
@@ -2582,6 +3206,16 @@
      }
     },
     {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
      "op": "commit_edit_settings"
     }
    ]
@@ -2589,7 +3223,9 @@
   {
    "name": "firmware_coerced_interval_3600",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -2631,7 +3267,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2665,7 +3303,9 @@
   {
    "name": "sos_channel_left_over",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -2717,7 +3357,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2739,7 +3381,9 @@
   {
    "name": "extra_channels_removed_highest_first",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -2815,7 +3459,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2849,7 +3495,9 @@
   {
    "name": "extra_channel_at_index_7_without_settings",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -2895,7 +3543,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2917,7 +3567,9 @@
   {
    "name": "disabled_channel_with_settings_ignored",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -2965,7 +3617,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -2979,7 +3633,9 @@
   {
    "name": "old_layout_secondary",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3031,7 +3687,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3066,7 +3724,9 @@
   {
    "name": "old_layout_primary",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3118,7 +3778,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3140,7 +3802,9 @@
   {
    "name": "crew_channel_psk_is_raw_crew_key_draft1",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3182,7 +3846,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3209,7 +3875,9 @@
   {
    "name": "crew_channel_psk_aes128_prefix",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3251,7 +3919,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3278,7 +3948,9 @@
   {
    "name": "crew_channel_without_module_settings",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3320,7 +3992,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3347,7 +4021,9 @@
   {
    "name": "crew_channel_precision_31",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3389,7 +4065,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3416,7 +4094,9 @@
   {
    "name": "crew_channel_mqtt_flags",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3458,7 +4138,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3486,7 +4168,9 @@
   {
    "name": "crew_channel_role_secondary",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3528,7 +4212,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3555,7 +4241,9 @@
   {
    "name": "crew_channel_disabled",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3597,7 +4285,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3624,7 +4314,9 @@
   {
    "name": "crew_channel_name_case_differs",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3666,7 +4358,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3693,7 +4387,9 @@
   {
    "name": "other_crew_on_channel_0",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3735,7 +4431,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3763,7 +4461,9 @@
   {
    "name": "device_role_and_telemetry",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3805,7 +4505,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": true
+      "environment_screen_enabled": true,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3834,7 +4536,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -3845,7 +4549,9 @@
   {
    "name": "rebroadcast_local_only",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3887,7 +4593,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3918,7 +4626,9 @@
   {
    "name": "lora_custom_and_hops",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -3960,7 +4670,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -3995,7 +4707,9 @@
   {
    "name": "lora_other_region_and_preset",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4037,7 +4751,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4072,7 +4788,9 @@
   {
    "name": "lora_absent_preset_is_long_fast",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4113,7 +4831,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4127,7 +4847,9 @@
   {
    "name": "position_three_fields",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4169,7 +4891,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4249,7 +4973,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4282,7 +5008,9 @@
   {
    "name": "bluetooth_section_absent",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4319,7 +5047,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4351,7 +5081,9 @@
   {
    "name": "telemetry_environment_on",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4394,7 +5126,8 @@
      "telemetry": {
       "environment_measurement_enabled": true,
       "environment_screen_enabled": false,
-      "device_update_interval": 900
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4414,7 +5147,334 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    }
+   ]
+  },
+  {
+   "name": "device_telemetry_factory_never",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 123457
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": false,
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "differs": [
+    "bluetooth.fixed_pin",
+    "telemetry.device_telemetry_enabled",
+    "telemetry.device_update_interval"
+   ],
+   "writes": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123457
+     }
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    }
+   ]
+  },
+  {
+   "name": "device_telemetry_interval_900",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 900
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "differs": [
+    "telemetry.device_update_interval"
+   ],
+   "writes": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    }
+   ]
+  },
+  {
+   "name": "device_telemetry_interval_absent_is_zero",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "differs": [
+    "telemetry.device_update_interval"
+   ],
+   "writes": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    }
+   ]
+  },
+  {
+   "name": "configured_with_pin_but_node_has_default_pin",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "differs": [
+    "bluetooth.fixed_pin"
+   ],
+   "writes": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 104711
      }
     },
     {
@@ -4425,7 +5485,9 @@
   {
    "name": "unplanned_fields_ignored",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4470,7 +5532,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4486,7 +5550,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "Åsa",
-    "owner_short_name": "Å"
+    "owner_short_name": "Å",
+    "development_keep_node_pin": true
    },
    "node": {
     "channels": [
@@ -4529,7 +5594,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4559,7 +5626,9 @@
   {
    "name": "channel_removal_and_transaction",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4611,7 +5680,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4662,7 +5733,9 @@
   {
    "name": "channel0_no_module_settings_precision_32",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4704,7 +5777,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4731,7 +5806,9 @@
   {
    "name": "channel0_has_module_settings_absent_precision_32",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4772,7 +5849,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4799,7 +5878,9 @@
   {
    "name": "channel0_module_settings_present_precision_absent",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4840,7 +5921,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4867,7 +5950,9 @@
   {
    "name": "channel0_missing_crew_primary_at_1",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -4909,7 +5994,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -4945,7 +6032,9 @@
   {
    "name": "all_seven_extras",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -5029,7 +6118,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -5087,7 +6178,9 @@
   {
    "name": "dump_channels_unordered_second_primary",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -5141,7 +6234,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -5171,7 +6266,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "Crew tracker A",
-    "owner_short_name": "FSTA"
+    "owner_short_name": "FSTA",
+    "development_keep_node_pin": true
    },
    "node": {
     "channels": [
@@ -5214,7 +6310,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     }
    },
@@ -5241,7 +6339,9 @@
   {
    "name": "owner_absent_owner_not_given",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -5283,7 +6383,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     }
    },
@@ -5295,7 +6397,8 @@
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
    "options": {
     "owner_long_name": "Crew tracker A",
-    "owner_short_name": "FSTA"
+    "owner_short_name": "FSTA",
+    "development_keep_node_pin": true
    },
    "node": {
     "channels": [
@@ -5338,7 +6441,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -5368,7 +6473,9 @@
   {
    "name": "unplanned_sections_and_channel_keys_ignored",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -5422,7 +6529,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      },
      "mqtt": {
       "enabled": true
@@ -5439,7 +6548,9 @@
   {
    "name": "absent_enum_fields_are_value_0",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -5476,7 +6587,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -5510,7 +6623,9 @@
   {
    "name": "readback_after_empty_state_writes",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -5543,6 +6658,12 @@
       "enabled": true,
       "mode": "FIXED_PIN"
      }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
     }
    },
    "differs": [],
@@ -5551,7 +6672,9 @@
   {
    "name": "channel0_psk_empty",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -5593,7 +6716,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -5620,7 +6745,9 @@
   {
    "name": "channel0_name_trailing_nul",
    "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-   "options": {},
+   "options": {
+    "development_keep_node_pin": true
+   },
    "node": {
     "channels": [
      {
@@ -5662,7 +6789,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -5733,7 +6862,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -5817,7 +6948,9 @@
     "module_config": {
      "telemetry": {
       "environment_measurement_enabled": true,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     "owner": {
@@ -5900,7 +7033,9 @@
      "section": "telemetry",
      "fields": {
       "environment_measurement_enabled": false,
-      "environment_screen_enabled": false
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
      }
     },
     {
@@ -5912,6 +7047,3720 @@
     },
     {
      "op": "commit_edit_settings"
+    }
+   ]
+  },
+  {
+   "name": "development_option_keeps_stored_pin_zero",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "NO_PIN",
+      "fixed_pin": 0
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "differs": [
+    "bluetooth.mode"
+   ],
+   "writes": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN"
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    }
+   ]
+  }
+ ],
+ "connect": [
+  {
+   "name": "crew_node_nothing_to_remove",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": true,
+   "writes": []
+  },
+  {
+   "name": "crew_node_sos_channel_left_over",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": true,
+   "writes": [
+    {
+     "op": "set_channel",
+     "index": 1,
+     "role": "DISABLED"
+    }
+   ]
+  },
+  {
+   "name": "crew_node_extras_removed_highest_first",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "x",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 3,
+      "role": "DISABLED",
+      "name": "old",
+      "psk": "01"
+     },
+     {
+      "index": 5,
+      "role": "SECONDARY",
+      "name": "y",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 7,
+      "role": "SECONDARY"
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": true,
+   "writes": [
+    {
+     "op": "set_channel",
+     "index": 7,
+     "role": "DISABLED"
+    },
+    {
+     "op": "set_channel",
+     "index": 5,
+     "role": "DISABLED"
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    },
+    {
+     "op": "set_channel",
+     "index": 1,
+     "role": "DISABLED"
+    }
+   ]
+  },
+  {
+   "name": "crew_match_ignores_role_and_other_settings",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "SECONDARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "x",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 3,
+      "role": "DISABLED",
+      "name": "old",
+      "psk": "01"
+     },
+     {
+      "index": 5,
+      "role": "SECONDARY",
+      "name": "y",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 7,
+      "role": "SECONDARY"
+     }
+    ],
+    "config": {},
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": true,
+   "writes": [
+    {
+     "op": "set_channel",
+     "index": 7,
+     "role": "DISABLED"
+    },
+    {
+     "op": "set_channel",
+     "index": 5,
+     "role": "DISABLED"
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    },
+    {
+     "op": "set_channel",
+     "index": 1,
+     "role": "DISABLED"
+    }
+   ]
+  },
+  {
+   "name": "other_crew_node_untouched",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm010bbc67",
+      "psk": "8cc52117fc32082e9853b1f320e17ac90ae32dda8ad6805df1bc294b652d7dfd",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "private",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "other_crew_node_is_that_crews",
+   "crew_key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm010bbc67",
+      "psk": "8cc52117fc32082e9853b1f320e17ac90ae32dda8ad6805df1bc294b652d7dfd",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "private",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": true,
+   "writes": [
+    {
+     "op": "set_channel",
+     "index": 1,
+     "role": "DISABLED"
+    }
+   ]
+  },
+  {
+   "name": "factory_node_untouched",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "family",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "name_matches_psk_is_raw_crew_key",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "psk_matches_name_case_differs",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "FM4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "psk_prefix_only",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213c",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "crew_channel_not_at_index_0",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "empty_state",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {},
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "key_id_zero_crew_node",
+   "crew_key": "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm00000000",
+      "psk": "0cd25b7817d79e780dcad64207c1fa99fe9f2c4b4c7685622e37f542f6c671de",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": true,
+   "writes": []
+  },
+  {
+   "name": "key_id_zero_crew_node_with_extra",
+   "crew_key": "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm00000000",
+      "psk": "0cd25b7817d79e780dcad64207c1fa99fe9f2c4b4c7685622e37f542f6c671de",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 4,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": true,
+   "writes": [
+    {
+     "op": "set_channel",
+     "index": 4,
+     "role": "DISABLED"
+    }
+   ]
+  },
+  {
+   "name": "name_trailing_nul",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63\u0000",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "name_key_id_hex_uppercase",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4FEBEA63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "name_without_fm_prefix",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "psk_crew_psk_plus_one_byte",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b0900",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "psk_is_envelope_key",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "2cfe0e28bdcdbd2d5c1403cba50bd9f7a67fede57d01c5dfefab1e61cf774e9b",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "psk_empty",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "psk_default_01",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "other_crew_name_this_crew_psk",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm010bbc67",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "slot0_role_only_no_settings",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY"
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": false,
+   "writes": []
+  },
+  {
+   "name": "second_primary_at_index_3_removed",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 3,
+      "role": "PRIMARY",
+      "name": "x",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "crew_match": true,
+   "writes": [
+    {
+     "op": "set_channel",
+     "index": 3,
+     "role": "DISABLED"
+    }
+   ]
+  }
+ ],
+ "transaction_abort": [
+  {
+   "name": "factory_with_extra_channel_fail_at_0",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "owner_long_name": "FSTA",
+    "owner_short_name": "FSTA"
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 0,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    }
+   ]
+  },
+  {
+   "name": "factory_with_extra_channel_fail_at_1",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "owner_long_name": "FSTA",
+    "owner_short_name": "FSTA"
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 1,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    }
+   ]
+  },
+  {
+   "name": "factory_with_extra_channel_fail_at_2",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "owner_long_name": "FSTA",
+    "owner_short_name": "FSTA"
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 2,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "factory_with_extra_channel_fail_at_3",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "owner_long_name": "FSTA",
+    "owner_short_name": "FSTA"
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 3,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "factory_with_extra_channel_fail_at_4",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "owner_long_name": "FSTA",
+    "owner_short_name": "FSTA"
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 4,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "factory_with_extra_channel_fail_at_5",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "owner_long_name": "FSTA",
+    "owner_short_name": "FSTA"
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 5,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 104711
+     }
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "factory_with_extra_channel_fail_at_6",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "owner_long_name": "FSTA",
+    "owner_short_name": "FSTA"
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 6,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 104711
+     }
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "factory_with_extra_channel_fail_at_7",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "owner_long_name": "FSTA",
+    "owner_short_name": "FSTA"
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 7,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 104711
+     }
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "set_owner",
+     "fields": {
+      "long_name": "FSTA",
+      "short_name": "FSTA"
+     }
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "factory_with_extra_channel_fail_at_8",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711,
+    "owner_long_name": "FSTA",
+    "owner_short_name": "FSTA"
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 0
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 100
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "device_update_interval": 2147483647
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 8,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 0,
+     "role": "PRIMARY",
+     "name": "fm4febea63",
+     "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+     "position_precision": 32,
+     "uplink_enabled": false,
+     "downlink_enabled": false
+    },
+    {
+     "op": "set_channel",
+     "index": 2,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "lora",
+     "fields": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 104711
+     }
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "set_owner",
+     "fields": {
+      "long_name": "FSTA",
+      "short_name": "FSTA"
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "only_transaction_fail_at_0",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 0,
+   "sent": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "only_transaction_fail_at_1",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 1,
+   "sent": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "only_transaction_fail_at_2",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 3600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 2,
+   "sent": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "position",
+     "fields": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "only_channel_writes_fail_at_0",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "x",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 3,
+      "role": "DISABLED",
+      "name": "old",
+      "psk": "01"
+     },
+     {
+      "index": 5,
+      "role": "SECONDARY",
+      "name": "y",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 7,
+      "role": "SECONDARY"
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 0,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 7,
+     "role": "DISABLED"
+    }
+   ]
+  },
+  {
+   "name": "only_channel_writes_fail_at_1",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "SECONDARY",
+      "name": "x",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 3,
+      "role": "DISABLED",
+      "name": "old",
+      "psk": "01"
+     },
+     {
+      "index": 5,
+      "role": "SECONDARY",
+      "name": "y",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 7,
+      "role": "SECONDARY"
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 1,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 7,
+     "role": "DISABLED"
+    },
+    {
+     "op": "set_channel",
+     "index": 5,
+     "role": "DISABLED"
+    }
+   ]
+  },
+  {
+   "name": "crew_node_removal_then_telemetry_fail_at_0",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 900
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 0,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 1,
+     "role": "DISABLED"
+    }
+   ]
+  },
+  {
+   "name": "crew_node_removal_then_telemetry_fail_at_1",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 900
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 1,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 1,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "crew_node_removal_then_telemetry_fail_at_2",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 900
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 2,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 1,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "crew_node_removal_then_telemetry_fail_at_3",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "development_keep_node_pin": true
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 900
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 3,
+   "sent": [
+    {
+     "op": "set_channel",
+     "index": 1,
+     "role": "DISABLED"
+    },
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_module_config",
+     "section": "telemetry",
+     "fields": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "pin_only_differs_fail_at_0",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 0,
+   "sent": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "pin_only_differs_fail_at_1",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 1,
+   "sent": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 104711
+     }
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "pin_only_differs_fail_at_2",
+   "crew_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "options": {
+    "ble_pin": 104711
+   },
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     }
+    ],
+    "config": {
+     "device": {
+      "role": "CLIENT",
+      "rebroadcast_mode": "ALL"
+     },
+     "lora": {
+      "region": "US",
+      "use_preset": true,
+      "modem_preset": "LONG_FAST",
+      "hop_limit": 3,
+      "channel_num": 20
+     },
+     "position": {
+      "gps_mode": "ENABLED",
+      "gps_update_interval": 120,
+      "position_broadcast_secs": 600,
+      "position_broadcast_smart_enabled": true,
+      "broadcast_smart_minimum_distance": 25
+     },
+     "bluetooth": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 123456
+     }
+    },
+    "module_config": {
+     "telemetry": {
+      "environment_measurement_enabled": false,
+      "environment_screen_enabled": false,
+      "device_telemetry_enabled": true,
+      "device_update_interval": 1800
+     }
+    },
+    "owner": {
+     "long_name": "Meshtastic cefe",
+     "short_name": "cefe"
+    }
+   },
+   "fail_at": 2,
+   "sent": [
+    {
+     "op": "begin_edit_settings"
+    },
+    {
+     "op": "set_config",
+     "section": "bluetooth",
+     "fields": {
+      "enabled": true,
+      "mode": "FIXED_PIN",
+      "fixed_pin": 104711
+     }
+    },
+    {
+     "op": "commit_edit_settings"
+    },
+    {
+     "op": "reboot",
+     "seconds": 2
     }
    ]
   }

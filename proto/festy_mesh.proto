@@ -25,7 +25,7 @@ message FestyEnvelope {
   // First 4 bytes of HKDF(crew key, "key-id"), big-endian. Picks the crew key.
   fixed32 key_id = 3;
   // 12 random bytes. The first 8 (big-endian) are the message id, so the
-  // envelope needs no separate msg_id field (saves 9 bytes of the 233 budget).
+  // envelope needs no separate msg_id field (saves 9 bytes of the payload budget, spec section 6).
   bytes nonce = 4;
   // AES-256-GCM output: encrypted body bytes followed by the 16-byte tag.
   bytes ciphertext = 5;
@@ -37,7 +37,7 @@ message FestyEnvelope {
 message TextBody {
   // Sender's wall clock, ms since epoch. Used for replay freshness and ordering.
   int64 sent_at_ms = 1;
-  // UTF-8, 1...180 bytes.
+  // UTF-8, 1...160 bytes (spec section 6: the envelope stays at most 212 bytes).
   string text = 2;
 }
 
@@ -49,7 +49,7 @@ message Receipt {
 
 message ReceiptsBody {
   int64 sent_at_ms = 1;
-  // 1...10 entries so the envelope stays under the 233-byte payload limit.
+  // 1...10 entries so the envelope stays at most 212 bytes (spec section 6).
   repeated Receipt receipts = 2;
 }
 

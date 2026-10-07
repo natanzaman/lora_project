@@ -5,9 +5,14 @@ import XCTest
 
 /// Phase 0's real config download (`Tests/Fixtures/real/`, node A on firmware 2.7.26,
 /// configured crew-only by `tools/configure-node.sh` with a throwaway key) replayed
-/// through `Session` and checked against `NodeConfigPlan`. The capture's PSK and PIN
-/// are zeroed and its crew key is not in the repo, so only the channel name and PSK
-/// may differ: every other setting must already match the plan.
+/// through `Session` and checked against `NodeConfigPlan`. Only these may differ, each
+/// for a known reason; every other setting must already match the plan:
+/// - `channel[0].name`, `channel[0].psk`: the capture's crew key is not in the repo and
+///   its PSK is zeroed by redaction.
+/// - `bluetooth.fixed_pin` (when a PIN is given): zeroed by redaction.
+/// - `telemetry.device_telemetry_enabled`, `telemetry.device_update_interval`: the
+///   capture predates spec 13.3 operation 8 (device telemetry 1800 s), so the node
+///   still had the values `configure-node.sh` left at the time.
 final class NodeConfigRealCaptureTests: XCTestCase {
     private let crewKey = try! CrewKey(bytes: Data((0..<32).map { UInt8($0) }))
     private let nodeA: UInt32 = 0xF1B1_CEFE
@@ -41,16 +46,20 @@ final class NodeConfigRealCaptureTests: XCTestCase {
         return rig
     }
 
-    func testRealCrewOnlyNodeDiffersOnlyInTheRedactedChannel() async throws {
+    private static let deviceTelemetry = ["telemetry.device_telemetry_enabled", "telemetry.device_update_interval"]
+
+    func testRealCrewOnlyNodeDiffersOnlyInTheRedactedChannelAndDeviceTelemetry() async throws {
         let (handshake, _) = try split(captureFrames("handshake-and-traffic"))
         let rig = await readyRig(handshake)
         let me = await rig.session.myNode()
         XCTAssertEqual(me?.nodeNum, nodeA)
 
-        let report = try await NodeConfigExecutor(session: rig.session, clock: rig.clock)
-            .check(crewKey: crewKey, options: NodeConfigOptions())
-        XCTAssertEqual(report.differs, ["channel[0].name", "channel[0].psk"])
+        let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
+        let report = try await executor.check(crewKey: crewKey, options: NodeConfigOptions(developmentKeepNodePin: true))
+        XCTAssertEqual(report.differs, ["channel[0].name", "channel[0].psk"] + Self.deviceTelemetry)
         XCTAssertTrue(report.written.isEmpty)
+        let withPin = try await executor.check(crewKey: crewKey, options: NodeConfigOptions(blePin: 104_711))
+        XCTAssertEqual(withPin.differs, ["channel[0].name", "channel[0].psk", "bluetooth.fixed_pin"] + Self.deviceTelemetry)
         XCTAssertTrue(rig.node.adminReceived.isEmpty, "check-only writes nothing")
 
         let current = await rig.session.nodeConfigState()
@@ -58,23 +67,44 @@ final class NodeConfigRealCaptureTests: XCTestCase {
         XCTAssertTrue(state.enabledExtraChannels.isEmpty)
         XCTAssertEqual(state.channel(0).settings.name, "fm24e06ac2")
         XCTAssertEqual(state.bluetooth.mode, .fixedPin)
+        XCTAssertEqual(state.bluetooth.fixedPin, 0, "redacted")
+        XCTAssertFalse(state.telemetry.deviceTelemetryEnabled, "as recorded, before operation 8")
+        XCTAssertNotEqual(state.telemetry.deviceUpdateInterval, NodeConfigPlan.deviceTelemetryIntervalSecs)
+        // Not a crew-match for a key that is not the capture's.
+        XCTAssertFalse(state.matchesCrew(crewKey))
     }
 
-    /// The same download with the capture's own channel values put back as the plan's:
-    /// nothing differs, so the plan matches what `configure-node.sh` wrote on a real node.
+    /// The same download with the capture's own channel values put back as the plan's,
+    /// and device telemetry as operation 8 now writes it: nothing differs, so the rest of
+    /// the plan matches what `configure-node.sh` wrote on a real node.
     func testRealCrewOnlyNodeMatchesThePlanWhenTheChannelMatches() async throws {
         var (handshake, _) = try split(captureFrames("handshake-and-traffic"))
+        var patchedTelemetry = 0
         for i in handshake.indices {
-            guard case .channel(var c)? = handshake[i].payloadVariant, c.index == 0 else { continue }
-            c.settings.name = crewKey.channelName
-            c.settings.psk = crewKey.channelPSK
-            handshake[i].channel = c
+            switch handshake[i].payloadVariant {
+            case .channel(var c)? where c.index == 0:
+                c.settings.name = crewKey.channelName
+                c.settings.psk = crewKey.channelPSK
+                handshake[i].channel = c
+            case .moduleConfig(var m)?:
+                guard case .telemetry(var t)? = m.payloadVariant else { continue }
+                t.deviceTelemetryEnabled = true
+                t.deviceUpdateInterval = NodeConfigPlan.deviceTelemetryIntervalSecs
+                m.telemetry = t
+                handshake[i].moduleConfig = m
+                patchedTelemetry += 1
+            default:
+                continue
+            }
         }
+        XCTAssertEqual(patchedTelemetry, 1)
         let rig = await readyRig(handshake)
         let report = try await NodeConfigExecutor(session: rig.session, clock: rig.clock)
-            .check(crewKey: crewKey, options: NodeConfigOptions())
+            .check(crewKey: crewKey, options: NodeConfigOptions(developmentKeepNodePin: true))
         XCTAssertEqual(report.differs, [])
         XCTAssertTrue(report.isConfigured)
+        let state = await rig.session.nodeConfigState()
+        XCTAssertEqual(state?.matchesCrew(crewKey), true)
     }
 
     /// A dump that lost a channel frame: the slot may be enabled (an SOS channel), so
@@ -91,9 +121,11 @@ final class NodeConfigRealCaptureTests: XCTestCase {
         _ = try await rig.sendPacket(to: MeshKit.broadcastNode, wantAck: false)
 
         let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
-        let check = await sessionThrownError { _ = try await executor.check(crewKey: self.crewKey) }
+        let check = await sessionThrownError {
+            _ = try await executor.check(crewKey: self.crewKey, options: NodeConfigOptions(blePin: 104_711))
+        }
         XCTAssertEqual(check as? NodeConfigError, .incompleteConfig)
-        let removal = await sessionThrownError { _ = try await executor.removeExtraChannels() }
+        let removal = await sessionThrownError { _ = try await executor.removeExtraChannels(crewKey: self.crewKey) }
         XCTAssertEqual(removal as? NodeConfigError, .incompleteConfig)
         XCTAssertEqual(rig.node.wantConfigNonces.count, 3, "one re-read per operation")
         XCTAssertTrue(rig.node.adminReceived.isEmpty)
@@ -110,7 +142,8 @@ final class NodeConfigRealCaptureTests: XCTestCase {
         let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
         let error = await sessionThrownError {
             _ = try await executor.apply(
-                crewKey: self.crewKey, options: NodeConfigOptions(ownerLongName: "Crew A", ownerShortName: "CRWA"))
+                crewKey: self.crewKey,
+                options: NodeConfigOptions(blePin: 104_711, ownerLongName: "Crew A", ownerShortName: "CRWA"))
         }
         XCTAssertEqual(error as? NodeConfigError, .incompleteConfig)
         XCTAssertTrue(rig.node.adminReceived.isEmpty)

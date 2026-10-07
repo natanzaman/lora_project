@@ -367,6 +367,35 @@ final class DeliveryReceiptBatchingTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// Spec 11: a refusal under 6.3 is final, so the chunk is dropped instead of
+    /// blocking every later receipt behind it.
+    func testReceiptsRefusedAsTooLargeAreDroppedAndLaterReceiptsFlow() async throws {
+        let h = await readyHarness()
+        await h.sender.setFailure(.payloadTooLarge)
+        for n in 1...12 { try await receive(h, n) }
+        await h.parked()
+        await h.advance(3_000)
+        // Both chunks (10 + 2) were tried once and dropped.
+        let tried = await eventually { await h.sender.failedSends == 2 }
+        XCTAssertTrue(tried)
+        let dropped = await eventually { await h.store.snapshot()?.pendingReceipts.isEmpty == true }
+        XCTAssertTrue(dropped)
+        await h.advance(h.config.receiptMaxAgeMs)
+        await h.settle()
+        let retries = await h.sender.failedSends
+        XCTAssertEqual(retries, 2, "never retried")
+
+        await h.sender.setFailure(nil)
+        try await receive(h, 13)
+        await h.parked()
+        await h.advance(3_000)
+        let ok = await eventually { await h.sentReceipts().count == 1 }
+        XCTAssertTrue(ok)
+        let batch = await h.sentReceipts()[0].batch
+        XCTAssertEqual(batch.receipts, [Receipt(fromNode: peerB, msgId: textId(13))])
+        await h.engine.stop()
+    }
+
     func testReceiptsAreNeverTrackedWithWantAck() async throws {
         let h = await readyHarness()
         for n in 1...12 { try await receive(h, n) }

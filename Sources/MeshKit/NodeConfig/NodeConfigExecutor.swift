@@ -13,18 +13,22 @@ public struct NodeConfigReport: Sendable, Equatable, Codable {
     /// In check-only mode nothing is written and this equals `differs`.
     public var remaining: [String]
     public var checkOnly: Bool
+    /// The development option let the node keep its own BLE PIN (spec 13.2): a client
+    /// must warn, since on a factory node that is the public default.
+    public var developmentKeepNodePin: Bool
 
     public var isConfigured: Bool { remaining.isEmpty }
 
     public init(
         layout: NodeConfigLayout = .crewOnly, differs: [String] = [], written: [String] = [],
-        remaining: [String] = [], checkOnly: Bool = false
+        remaining: [String] = [], checkOnly: Bool = false, developmentKeepNodePin: Bool = false
     ) {
         self.layout = layout
         self.differs = differs
         self.written = written
         self.remaining = remaining
         self.checkOnly = checkOnly
+        self.developmentKeepNodePin = developmentKeepNodePin
     }
 }
 
@@ -46,8 +50,10 @@ public struct NodeConfigSOSReport: Sendable, Equatable, Codable {
 }
 
 public enum NodeConfigGuardEvent: Sendable, Equatable {
-    /// Extra channels were found after a connect and removal was attempted.
+    /// Extra channels were found on this crew's node after a connect and removal was attempted.
     case removed(NodeConfigReport)
+    /// Channel 0 is not this crew's: nothing was written (spec 13.5).
+    case notConfiguredForCrew
     case failed(NodeConfigError)
 }
 
@@ -61,10 +67,13 @@ public actor NodeConfigExecutor {
         /// For the node's QueueStatus after each admin write.
         public var writeMs: Int64
         /// For the link to go down after `commit_edit_settings` (the firmware reboots
-        /// 7 s after it); past this the executor re-reads on the live link instead.
+        /// 7 s after it) or the discard reboot (2 s); past this the executor re-reads
+        /// on the live link after an accepted commit, and otherwise reports the commit
+        /// or the discard unconfirmed.
         public var rebootStartMs: Int64
-        /// For the session to be ready again after the reboot (a first BLE pairing
-        /// can take a while).
+        /// For the session to be ready again after a reboot (a first BLE pairing can
+        /// take a while), and for a link that was down when a transaction write failed
+        /// to come back so the discard reboot can be sent.
         public var reconnectMs: Int64
         /// For a fresh config dump on a live link.
         public var refreshMs: Int64
@@ -86,6 +95,8 @@ public actor NodeConfigExecutor {
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var guardTask: Task<Void, Never>?
     private var guardContinuation: AsyncStream<NodeConfigGuardEvent>.Continuation?
+    /// Re-reads asked for while the guard runs whose handshake it has not seen yet.
+    private var guardRereads = 0
 
     public init(session: Session, clock: MeshClock = SystemClock(), timeouts: Timeouts = .init()) {
         self.session = session
@@ -100,31 +111,37 @@ public actor NodeConfigExecutor {
 
     // MARK: Public
 
-    /// Check-only: compares and reports, writes nothing.
-    public func check(crewKey: CrewKey, options: NodeConfigOptions = .init()) async throws -> NodeConfigReport {
+    /// Check-only: compares and reports, writes nothing (not even the spec 13.5
+    /// removal). Needs the same inputs as `apply`.
+    public func check(crewKey: CrewKey, options: NodeConfigOptions) async throws -> NodeConfigReport {
         let plan = try NodeConfigPlan(crewKey: crewKey, options: options)
         return try await exclusive {
             let watcher = await NodeConfigWatcher(session: self.session, clock: self.clock)
             defer { watcher.stop() }
             let (_, state) = try await self.completeState(watcher: watcher)
             let differs = plan.diff(against: state).differs
-            return NodeConfigReport(differs: differs, remaining: differs, checkOnly: true)
+            return NodeConfigReport(
+                differs: differs, remaining: differs, checkOnly: true, developmentKeepNodePin: !plan.pinGiven)
         }
     }
 
-    /// Writes what differs, then reads back. Throws when a write fails; a readback
-    /// that still differs is reported in `remaining`, not retried.
-    public func apply(crewKey: CrewKey, options: NodeConfigOptions = .init()) async throws -> NodeConfigReport {
+    /// Writes what differs, then reads back. Throws when a write fails (after a failed
+    /// write inside the transaction: `transactionDiscarded`, once the discard reboot is
+    /// done; a commit with no answer and no reboot after it: `commitUnconfirmed`); a
+    /// readback that still differs is reported in `remaining`, not retried.
+    /// A deliberate action: it overwrites a node set up for another crew.
+    public func apply(crewKey: CrewKey, options: NodeConfigOptions) async throws -> NodeConfigReport {
         let plan = try NodeConfigPlan(crewKey: crewKey, options: options)
         return try await exclusive {
             try await self.run(plan)
         }
     }
 
-    /// Spec 13.5: disables every enabled channel above 0, highest first, then reads back.
-    public func removeExtraChannels() async throws -> NodeConfigReport {
+    /// Spec 13.5: on this crew's node only, disables every enabled channel above 0,
+    /// highest first, then reads back. Any other node: `notConfiguredForCrew`, nothing written.
+    public func removeExtraChannels(crewKey: CrewKey) async throws -> NodeConfigReport {
         try await exclusive {
-            try await self.runRemoval()
+            try await self.runRemoval(crewKey: crewKey)
         }
     }
 
@@ -138,19 +155,45 @@ public actor NodeConfigExecutor {
         }
     }
 
-    /// Runs `removeExtraChannels` after every completed handshake (spec 13.5). The
-    /// stream reports only connects that found extra channels, and failures.
-    public func startConnectGuard() async -> AsyncStream<NodeConfigGuardEvent> {
+    /// Runs `removeExtraChannels` after every handshake that follows a connect or a node
+    /// restart (spec 13.5), and once at start if the session is already ready. The
+    /// executor's own config re-reads on a live link are skipped. The stream reports
+    /// connects that found extra channels on this crew's node, every such handshake
+    /// with a node not configured for this crew, and failures.
+    ///
+    /// The session does not say why a handshake ran: a re-read is one the executor
+    /// asked for with no connect seen since and the same `rebootCount`. A node that
+    /// restarts in place during a re-read without bumping its reboot count is missed
+    /// until the next connect (the direct-packet rule still holds meanwhile).
+    public func startConnectGuard(crewKey: CrewKey) async -> AsyncStream<NodeConfigGuardEvent> {
         guardTask?.cancel()
         guardContinuation?.finish()
         let (stream, continuation) = AsyncStream<NodeConfigGuardEvent>.makeStream(bufferingPolicy: .unbounded)
         guardContinuation = continuation
+        guardRereads = 0
         let events = await session.sessionEvents()
+        let readyNow: Bool
+        if case .ready = await session.state() { readyNow = true } else { readyNow = false }
         guardTask = Task { [weak self] in
+            if readyNow { await self?.connectGuardFired(crewKey: crewKey) }
+            var connected = false
+            var rebootCount: UInt32?
             for await event in events {
-                guard case .handshakeComplete = event else { continue }
-                guard let self else { return }
-                await self.connectGuardFired()
+                switch event {
+                case .state(.connecting):
+                    connected = true
+                case .handshakeComplete(let me):
+                    let restarted = rebootCount.map { $0 != me.rebootCount } ?? false
+                    rebootCount = me.rebootCount
+                    let afterConnect = connected
+                    connected = false
+                    guard let self else { return }
+                    let reread = await self.takeGuardReread(afterConnect: afterConnect)
+                    if reread, !restarted { continue }
+                    await self.connectGuardFired(crewKey: crewKey)
+                default:
+                    continue
+                }
             }
         }
         return stream
@@ -161,6 +204,18 @@ public actor NodeConfigExecutor {
         guardTask = nil
         guardContinuation?.finish()
         guardContinuation = nil
+        guardRereads = 0
+    }
+
+    /// Whether this handshake answers one of our re-reads. A connect supersedes any.
+    private func takeGuardReread(afterConnect: Bool) -> Bool {
+        if afterConnect {
+            guardRereads = 0
+            return false
+        }
+        guard guardRereads > 0 else { return false }
+        guardRereads -= 1
+        return true
     }
 
     // MARK: Runs
@@ -170,38 +225,56 @@ public actor NodeConfigExecutor {
         defer { watcher.stop() }
         let (me, state) = try await completeState(watcher: watcher)
         let diff = plan.diff(against: state)
-        guard !diff.writes.isEmpty else { return NodeConfigReport() }
+        guard !diff.writes.isEmpty else { return NodeConfigReport(developmentKeepNodePin: !plan.pinGiven) }
 
         var current = state
         var written: [String] = []
+        var inTransaction = false
         var committed = false
         for step in diff.writes {
-            if step == .commitEditSettings {
-                let before = watcher.snapshot()
-                try await write(step, state: current, to: me, watcher: watcher, linkLossOK: true)
-                written.append(step.label)
-                committed = true
-                try await waitForReboot(since: before, watcher: watcher)
-            } else {
-                try await write(step, state: current, to: me, watcher: watcher)
-                written.append(step.label)
-                current = step.applied(to: current)
+            if step == .beginEditSettings { inTransaction = true }
+            do {
+                if step == .commitEditSettings {
+                    // Refused, or never handed over, is a failure (the catch below
+                    // discards). Handed over with no answer is not: the readback decides.
+                    let before = watcher.snapshot()
+                    let answer = try await write(step, state: current, to: me, watcher: watcher, answerMayBeLost: true)
+                    written.append(step.label)
+                    committed = true
+                    switch answer {
+                    case .accepted:
+                        try await waitForReboot(since: before, watcher: watcher)
+                    case .unknown(let why):
+                        guard await waitForRestart(since: before, watcher: watcher) else {
+                            throw NodeConfigError.commitUnconfirmed(reason: why)
+                        }
+                    }
+                } else {
+                    try await write(step, state: current, to: me, watcher: watcher)
+                    written.append(step.label)
+                    current = step.applied(to: current)
+                }
+            } catch let failure as NodeConfigError where inTransaction && !committed {
+                // A partial plan is never committed; channels written before stay.
+                throw await discardTransaction(failedAt: step, failure, watcher: watcher)
             }
         }
         if !committed { try await refresh(watcher: watcher) }
         let after = try await readyState().1
-        return NodeConfigReport(differs: diff.differs, written: written, remaining: plan.diff(against: after).differs)
+        return NodeConfigReport(
+            differs: diff.differs, written: written, remaining: plan.diff(against: after).differs,
+            developmentKeepNodePin: !plan.pinGiven)
     }
 
-    private func runRemoval() async throws -> NodeConfigReport {
+    private func runRemoval(crewKey: CrewKey) async throws -> NodeConfigReport {
         let watcher = await NodeConfigWatcher(session: session, clock: clock)
         defer { watcher.stop() }
         let (me, state) = try await completeState(watcher: watcher)
+        guard let removals = state.connectRemovals(crewKey: crewKey) else { throw NodeConfigError.notConfiguredForCrew }
+        guard !removals.isEmpty else { return NodeConfigReport() }
         let extra = state.enabledExtraChannels
-        guard !extra.isEmpty else { return NodeConfigReport() }
         var written: [String] = []
-        for index in extra.reversed() {
-            let step = NodeConfigStep.disableChannel(index)
+        for step in removals {
             try await write(step, state: state, to: me, watcher: watcher)
             written.append(step.label)
         }
@@ -210,6 +283,63 @@ public actor NodeConfigExecutor {
         return NodeConfigReport(
             differs: extra.map { "channel[\($0)].role" }, written: written,
             remaining: after.enabledExtraChannels.map { "channel[\($0)].role" })
+    }
+
+    /// Spec 13.4: after a failed write inside the transaction, reboot the node so it
+    /// drops the open transaction unsaved, and wait for the new handshake. A link that
+    /// is down gets `reconnectMs` to come back first. Returns the error to report.
+    /// The reboot is the first write after a reconnect: the run holds the executor, so
+    /// the connect guard's check waits until after the reboot's handshake.
+    private func discardTransaction(
+        failedAt step: NodeConfigStep, _ failure: NodeConfigError, watcher: NodeConfigWatcher
+    ) async -> NodeConfigError {
+        let reason = Self.describe(failure)
+        func discarded(_ confirmed: Bool, _ note: String? = nil) -> NodeConfigError {
+            .transactionDiscarded(
+                step: step.label, reason: note.map { "\(reason); \($0)" } ?? reason, rebootConfirmed: confirmed)
+        }
+        let mayStayOpen = "the node may still hold the open transaction until it restarts"
+        let deadline = clock.nowMs() + timeouts.reconnectMs
+        while true {
+            // Taken before reading the state, so a handshake in between is not missed.
+            let before = watcher.snapshot()
+            if case .ready(let me) = await session.state() {
+                switch await sendDiscardReboot(to: me, watcher: watcher) {
+                case .sent:
+                    let restarted = await waitForRestart(since: before, watcher: watcher)
+                    return restarted ? discarded(true) : discarded(false, "the node did not restart; \(mayStayOpen)")
+                case .refused(let why):
+                    return discarded(false, "reboot \(why); \(mayStayOpen)")
+                case .notReady:
+                    break
+                }
+            }
+            let remaining = deadline - clock.nowMs()
+            let back = remaining > 0
+                ? await watcher.wait(timeoutMs: remaining) { s in s.handshakes > before.handshakes && s.isReady ? true : nil }
+                : nil
+            guard back != nil else { return discarded(false, "reboot not sent: the link did not come back; \(mayStayOpen)") }
+        }
+    }
+
+    private enum RebootSend {
+        case sent
+        case refused(String)
+        case notReady
+    }
+
+    private func sendDiscardReboot(to me: UInt32, watcher: NodeConfigWatcher) async -> RebootSend {
+        do {
+            // Its QueueStatus may be lost with the link: whether the node restarts decides.
+            try await write(.discardReboot, state: NodeConfigState(), to: me, watcher: watcher, answerMayBeLost: true)
+            return .sent
+        } catch NodeConfigError.notReady {
+            return .notReady
+        } catch NodeConfigError.writeRejected(_, let code) {
+            return .refused("refused by the node (code \(code))")
+        } catch {
+            return .refused("not sent: \(Self.describe(error))")
+        }
     }
 
     private func runSOS(_ payload: Data) async throws -> NodeConfigSOSReport {
@@ -253,10 +383,12 @@ public actor NodeConfigExecutor {
         return report
     }
 
-    private func connectGuardFired() async {
+    private func connectGuardFired(crewKey: CrewKey) async {
         do {
-            let report = try await removeExtraChannels()
+            let report = try await removeExtraChannels(crewKey: crewKey)
             if !report.differs.isEmpty { guardContinuation?.yield(.removed(report)) }
+        } catch NodeConfigError.notConfiguredForCrew {
+            guardContinuation?.yield(.notConfiguredForCrew)
         } catch let error as NodeConfigError {
             guardContinuation?.yield(.failed(error))
         } catch {
@@ -284,12 +416,20 @@ public actor NodeConfigExecutor {
         return second
     }
 
+    /// How a write that was handed to the node ended, when a lost answer is not a failure.
+    private enum Answer {
+        case accepted
+        /// No QueueStatus, or the link dropped: the node may or may not have acted on it.
+        case unknown(String)
+    }
+
     /// One admin message to our own node (spec 13.4 "Sending admin messages").
+    @discardableResult
     private func write(
         _ step: NodeConfigStep, state: NodeConfigState, to me: UInt32, watcher: NodeConfigWatcher,
-        linkLossOK: Bool = false
-    ) async throws {
-        guard let admin = step.adminMessage(current: state) else { return }
+        answerMayBeLost: Bool = false
+    ) async throws -> Answer {
+        guard let admin = step.adminMessage(current: state) else { return .accepted }
         let payload: Data
         do {
             payload = try admin.serializedData()
@@ -298,14 +438,17 @@ public actor NodeConfigExecutor {
         }
         let packet = OutgoingPacket(
             portNum: Int(PortNum.adminApp.rawValue), payload: payload, to: me, channel: 0, wantAck: false)
-        try await sendAndWait(packet, label: step.label, watcher: watcher, linkLossOK: linkLossOK)
+        return try await sendAndWait(packet, label: step.label, watcher: watcher, answerMayBeLost: answerMayBeLost)
     }
 
-    /// Sends and waits for the node's QueueStatus. `linkLossOK`: BLE goes down at
-    /// `commit_edit_settings`, possibly before its QueueStatus.
+    /// Sends and waits for the node's QueueStatus. `answerMayBeLost`: the commit and the
+    /// discard reboot take the link down, possibly before their QueueStatus, so a
+    /// missing answer or a lost link is `.unknown` instead of an error. Not handed to
+    /// the node, or refused by it, always throws.
+    @discardableResult
     private func sendAndWait(
-        _ packet: OutgoingPacket, label: String, watcher: NodeConfigWatcher, linkLossOK: Bool = false
-    ) async throws {
+        _ packet: OutgoingPacket, label: String, watcher: NodeConfigWatcher, answerMayBeLost: Bool = false
+    ) async throws -> Answer {
         let id: UInt32
         do {
             id = try await session.send(packet)
@@ -319,21 +462,24 @@ public actor NodeConfigExecutor {
         }
         switch outcome {
         case .handedToNode?:
-            return
+            return .accepted
         case .rejectedByNode(let code)?:
             throw NodeConfigError.writeRejected(step: label, code: code)
         case .linkLost?:
-            if linkLossOK { return }
+            if answerMayBeLost { return .unknown("link lost") }
             throw NodeConfigError.writeFailed(step: label, reason: "link lost")
         case .failed(_, let name)?:
             throw NodeConfigError.writeFailed(step: label, reason: name)
+        case .tooLarge?:
+            throw NodeConfigError.writeFailed(step: label, reason: "TOO_LARGE")
         case .heardOnMesh?, nil:
+            if answerMayBeLost { return .unknown("no QueueStatus for \(label)") }
             throw NodeConfigError.timedOut("no QueueStatus for \(label)")
         }
     }
 
-    /// The commit reboots the node: wait for the link (or the handshake) to go, then
-    /// for a new handshake. A node that never goes down is re-read in place.
+    /// An accepted commit reboots the node: wait for the link (or the handshake) to go,
+    /// then for a new handshake. A node that never goes down is re-read in place.
     private func waitForReboot(since before: NodeConfigWatcher.Snapshot, watcher: NodeConfigWatcher) async throws {
         let wentDown = await watcher.wait(timeoutMs: timeouts.rebootStartMs) { s in
             s.leftReady > before.leftReady ? true : nil
@@ -348,17 +494,36 @@ public actor NodeConfigExecutor {
         guard back != nil else { throw NodeConfigError.timedOut("the node did not come back after the reboot") }
     }
 
+    /// The discard reboot is confirmed only by the link going down and a new handshake.
+    private func waitForRestart(since before: NodeConfigWatcher.Snapshot, watcher: NodeConfigWatcher) async -> Bool {
+        let wentDown = await watcher.wait(timeoutMs: timeouts.rebootStartMs) { s in
+            s.leftReady > before.leftReady ? true : nil
+        }
+        guard wentDown != nil else { return false }
+        let back = await watcher.wait(timeoutMs: timeouts.reconnectMs) { s in
+            s.handshakes > before.handshakes && s.isReady ? true : nil
+        }
+        return back != nil
+    }
+
     private func refresh(watcher: NodeConfigWatcher) async throws {
         let before = watcher.snapshot()
+        // Counted before asking, so the guard cannot see the handshake first.
+        if guardTask != nil { guardRereads += 1 }
         do {
             try await session.refreshConfig()
         } catch {
+            if guardTask != nil { guardRereads = max(0, guardRereads - 1) }
             throw NodeConfigError.notReady
         }
         let done = await watcher.wait(timeoutMs: timeouts.refreshMs) { s in
             s.handshakes > before.handshakes && s.isReady ? true : nil
         }
-        guard done != nil else { throw NodeConfigError.timedOut("no fresh config dump") }
+        guard done != nil else {
+            // A late handshake must not pass for a re-read: let the guard check it.
+            guardRereads = 0
+            throw NodeConfigError.timedOut("no fresh config dump")
+        }
     }
 
     // MARK: Serialisation

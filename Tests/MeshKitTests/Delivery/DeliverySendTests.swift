@@ -73,7 +73,7 @@ final class DeliverySendTests: XCTestCase {
         XCTAssertEqual(packet.channel, 2)
         XCTAssertTrue(packet.wantAck)
         XCTAssertEqual(packet.hopLimit, 3)
-        XCTAssertLessThanOrEqual(packet.payload.count, CrewCipher.maxPayloadBytes)
+        XCTAssertLessThanOrEqual(packet.payload.count, CrewCipher.maxEnvelopeBytes)
 
         let opened = try h.open(packet)
         XCTAssertEqual(opened.msgId, m.msgId)

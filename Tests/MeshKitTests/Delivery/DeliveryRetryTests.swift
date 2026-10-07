@@ -202,6 +202,151 @@ final class DeliveryRetryTests: XCTestCase {
         await h.engine.stop()
     }
 
+    // MARK: Too large (spec 11)
+
+    /// Past every retry timer, the final receipt wait and the 12 h expiry.
+    private let wellPastEverything: Int64 = 13 * 3_600_000
+
+    func testTooLargeOutcomeFailsAtOnceAndNeverRetries() async throws {
+        let h = await readyHarness()
+        let m = try await h.engine.send(text: "too big for this node")
+        let first = await h.waitSent(1)
+        XCTAssertTrue(first)
+        let packetId = await h.sender.ids[0]
+        await h.sender.emit(.handedToNode, packetId: packetId)
+        await h.sender.emit(.tooLarge, packetId: packetId)
+        let failed = await h.waitRecord(m.msgId) { $0.state == .failed && $0.failure == .tooLarge }
+        XCTAssertTrue(failed)
+        let rec = await h.record(m.msgId)
+        XCTAssertNil(rec?.nextAttemptAtMs)
+        XCTAssertEqual(rec?.attempts, 1)
+        let stored = await h.store.snapshot()?.outbound.first
+        XCTAssertEqual(stored?.failure, .tooLarge)
+        await h.advance(wellPastEverything)
+        await h.settle()
+        let total = await h.sender.sent.count
+        XCTAssertEqual(total, 1)
+        let after = await h.record(m.msgId)
+        XCTAssertEqual(after?.state, .failed)
+        XCTAssertEqual(after?.failure, .tooLarge)
+        await h.engine.stop()
+    }
+
+    /// The Session's mapping of `QueueStatus.res` 7: `.tooLarge` with no `handedToNode`
+    /// before it. One write, no retry, and not a node refusal (spec 6.3 and 11).
+    func testTooLargeInsteadOfHandedToNodeFailsOnceAndIsNoRefusal() async throws {
+        let h = await readyHarness()
+        let m = try await h.engine.send(text: "refused as too large")
+        let first = await h.waitSent(1)
+        XCTAssertTrue(first)
+        let packetId = await h.sender.ids[0]
+        await h.sender.emit(.tooLarge, packetId: packetId)
+        let failed = await h.waitRecord(m.msgId) { $0.state == .failed && $0.failure == .tooLarge }
+        XCTAssertTrue(failed)
+        await h.advance(wellPastEverything)
+        await h.settle()
+        let total = await h.sender.sent.count
+        XCTAssertEqual(total, 1)
+        let rec = await h.record(m.msgId)
+        XCTAssertEqual(rec?.attempts, 1)
+        XCTAssertEqual(rec?.rejectCount, 0)
+        XCTAssertEqual(rec?.failure, .tooLarge)
+        await h.engine.stop()
+    }
+
+    func testTooLargeForAnOlderAttemptFailsTheText() async throws {
+        let h = await readyHarness()
+        let m = try await h.engine.send(text: "two attempts")
+        let first = await h.waitSent(1)
+        XCTAssertTrue(first)
+        await h.parked()
+        await h.advance(20_000)
+        let second = await h.waitSent(2)
+        XCTAssertTrue(second)
+        let oldId = await h.sender.ids[0]
+        await h.sender.emit(.tooLarge, packetId: oldId)
+        let failed = await h.waitRecord(m.msgId) { $0.state == .failed && $0.failure == .tooLarge }
+        XCTAssertTrue(failed)
+        await h.advance(wellPastEverything)
+        await h.settle()
+        let total = await h.sender.sent.count
+        XCTAssertEqual(total, 2)
+        await h.engine.stop()
+    }
+
+    func testTooLargeThatBeatsSendReturnFailsTheText() async throws {
+        let h = await readyHarness()
+        await h.sender.setEarlyOutcomes([.handedToNode, .tooLarge])
+        let m = try await h.engine.send(text: "fast refusal")
+        let failed = await h.waitRecord(m.msgId) { $0.state == .failed && $0.failure == .tooLarge }
+        XCTAssertTrue(failed)
+        await h.advance(wellPastEverything)
+        await h.settle()
+        let total = await h.sender.sent.count
+        XCTAssertEqual(total, 1)
+        await h.engine.stop()
+    }
+
+    func testSenderRefusingAsTooLargeFailsAtOnceWithoutCountingAnAttempt() async throws {
+        let h = await readyHarness()
+        await h.sender.setFailure(.payloadTooLarge)
+        let m = try await h.engine.send(text: "refused by the session")
+        let failed = await h.waitRecord(m.msgId) { $0.state == .failed && $0.failure == .tooLarge }
+        XCTAssertTrue(failed)
+        let rec = await h.record(m.msgId)
+        XCTAssertEqual(rec?.attempts, 0)
+        XCTAssertNil(rec?.nextAttemptAtMs)
+        await h.advance(wellPastEverything)
+        await h.settle()
+        let tries = await h.sender.failedSends
+        XCTAssertEqual(tries, 1, "one send call, never retried")
+        // No send-error pause either: the next text goes out with the clock standing still.
+        await h.sender.setFailure(nil)
+        _ = try await h.engine.send(text: "small enough")
+        let next = await h.waitSent(1)
+        XCTAssertTrue(next)
+        let texts = await h.sentTexts()
+        XCTAssertEqual(texts.map(\.body.text), ["small enough"])
+        await h.engine.stop()
+    }
+
+    func testTooLargeFailureIsUpgradedByLateReceipt() async throws {
+        let h = await readyHarness()
+        let m = try await h.engine.send(text: "arrived after all")
+        let first = await h.waitSent(1)
+        XCTAssertTrue(first)
+        let packetId = await h.sender.ids[0]
+        await h.sender.emit(.tooLarge, packetId: packetId)
+        let failed = await h.waitRecord(m.msgId) { $0.failure == .tooLarge }
+        XCTAssertTrue(failed)
+        await h.engine.handleInbound(try h.receiptsPacket(from: DeliveryHarness.peerB, [Receipt(fromNode: h.me, msgId: m.msgId)]))
+        let rec = await h.record(m.msgId)
+        XCTAssertEqual(rec?.state, .delivered)
+        XCTAssertNil(rec?.failure)
+        await h.engine.stop()
+    }
+
+    func testRoutingTooLargeFromAnotherNodeKeepsTheNormalTimer() async throws {
+        let h = await readyHarness()
+        let m = try await h.engine.send(text: "a relay complained")
+        let first = await h.waitSent(1)
+        XCTAssertTrue(first)
+        let before = await h.waitRecord(m.msgId) { $0.attempts == 1 }
+        XCTAssertTrue(before)
+        let snapshot = await h.record(m.msgId)
+        let packetId = await h.sender.ids[0]
+        // The Session maps a foreign TOO_LARGE to an ordinary failure.
+        await h.sender.emit(.failed(code: 7, name: "TOO_LARGE"), packetId: packetId)
+        await h.settle()
+        let after = await h.record(m.msgId)
+        XCTAssertEqual(after, snapshot)
+        await h.parked()
+        await h.advance(20_000)
+        let second = await h.waitSent(2)
+        XCTAssertTrue(second)
+        await h.engine.stop()
+    }
+
     func testLinkLostBeforeHandOffRefundsAndRetriesWhenReady() async throws {
         let h = await readyHarness()
         let m = try await h.engine.send(text: "link dropped")

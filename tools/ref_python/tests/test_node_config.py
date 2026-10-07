@@ -10,6 +10,7 @@ OTHER = CrewKey(bytes(range(32)))
 LOW = 10 ** 5
 HIGH = 10 ** 6 - 1
 GOOD_PIN = LOW + 4711
+DEV_KEEP_PIN = {"development_keep_node_pin": True}
 
 
 def owner(long_name, short_name) -> dict:
@@ -43,15 +44,20 @@ def apply(node: dict, writes: list[dict]) -> dict:
 
 def configured(key: CrewKey = KEY, **extra) -> dict:
     """A node already holding the whole plan (no PIN, no owner)."""
-    node = apply({}, [op for op in nc.build_plan(key, {}) if op["op"] != "remove_channels_above"])
+    node = apply({}, [op for op in nc.build_plan(key, DEV_KEEP_PIN) if op["op"] != "remove_channels_above"])
     node.update(extra)
     return node
 
 
 class PinTests(unittest.TestCase):
     def test_bounds(self) -> None:
+        self.assertEqual(error_of({}), "missingPin")
+        self.assertIsNone(error_of(DEV_KEEP_PIN))
         self.assertEqual(error_of({"ble_pin": LOW - 1}), "badPin")
         self.assertIsNone(error_of({"ble_pin": LOW}))
+        self.assertEqual(error_of({"ble_pin": 123456}), "badPin")  # check-secrets: allow
+        self.assertEqual(error_of({"ble_pin": 123456, **DEV_KEEP_PIN}), "badPin")  # check-secrets: allow
+        self.assertIsNone(error_of({"ble_pin": 123457}))  # check-secrets: allow
         self.assertIsNone(error_of({"ble_pin": HIGH}))
         self.assertEqual(error_of({"ble_pin": HIGH + 1}), "badPin")
 
@@ -59,12 +65,31 @@ class PinTests(unittest.TestCase):
         for bad in (True, False, float(GOOD_PIN), str(GOOD_PIN), [GOOD_PIN]):
             self.assertEqual(error_of({"ble_pin": bad}), "badPin", bad)
 
+    def test_requested_pin_edges(self) -> None:
+        checks = [
+            ({"ble_pin": 99999}, "badPin"),
+            ({"ble_pin": 100000}, None),  # check-secrets: allow
+            ({"ble_pin": 123455}, None),  # check-secrets: allow
+            ({"ble_pin": 123456}, "badPin"),  # check-secrets: allow
+            ({"ble_pin": 123457}, None),  # check-secrets: allow
+            ({"ble_pin": 999999}, None),  # check-secrets: allow
+            ({"ble_pin": 1000000}, "badPin"),
+        ]
+        for options, expected in checks:
+            self.assertEqual(error_of(options), expected, options)
+
+    def test_missing_pin_with_and_without_development_option(self) -> None:
+        self.assertEqual(error_of({}), "missingPin")
+        self.assertEqual(error_of({"ble_pin": None}), "missingPin")
+        self.assertIsNone(error_of(DEV_KEEP_PIN))
+        self.assertIsNone(error_of({"ble_pin": None, **DEV_KEEP_PIN}))
+
     def test_pin_checked_before_owner(self) -> None:
         self.assertEqual(error_of({"ble_pin": 7, "owner_long_name": "A"}), "badPin")
         self.assertEqual(error_of({"ble_pin": 7, **owner("", "")}), "badPin")
 
     def test_none_counts_as_absent(self) -> None:
-        self.assertEqual(nc.build_plan(KEY, {"ble_pin": None}), nc.build_plan(KEY, {}))
+        self.assertEqual(nc.build_plan(KEY, {"ble_pin": None, **DEV_KEEP_PIN}), nc.build_plan(KEY, DEV_KEEP_PIN))
 
     def test_unknown_option_is_not_a_spec_error(self) -> None:
         with self.assertRaises(ValueError):
@@ -72,51 +97,55 @@ class PinTests(unittest.TestCase):
 
 
 class OwnerNameTests(unittest.TestCase):
+    @staticmethod
+    def opts(long_name, short_name) -> dict:
+        return {"ble_pin": GOOD_PIN, **owner(long_name, short_name)}
+
     def test_both_or_neither(self) -> None:
-        self.assertEqual(error_of({"owner_long_name": "Crew"}), "badOwnerName")
-        self.assertEqual(error_of({"owner_short_name": "CR"}), "badOwnerName")
-        self.assertIsNone(error_of(owner("Crew", "CR")))
+        self.assertEqual(error_of({"ble_pin": GOOD_PIN, "owner_long_name": "Crew"}), "badOwnerName")
+        self.assertEqual(error_of({"ble_pin": GOOD_PIN, "owner_short_name": "CR"}), "badOwnerName")
+        self.assertIsNone(error_of(self.opts("Crew", "CR")))
 
     def test_long_name_byte_limit(self) -> None:
         for ok in ("x" * 39, "é" * 19 + "x", "€" * 13, "😀" * 9 + "abc"):
             self.assertEqual(len(ok.encode()), 39)
-            self.assertIsNone(error_of(owner(ok, "S")), ok)
+            self.assertIsNone(error_of(self.opts(ok, "S")), ok)
         for bad in ("x" * 40, "é" * 20, "€" * 13 + "x", "😀" * 10, ""):
-            self.assertEqual(error_of(owner(bad, "S")), "badOwnerName", bad)
+            self.assertEqual(error_of(self.opts(bad, "S")), "badOwnerName", bad)
 
     def test_short_name_byte_limit(self) -> None:
         for ok in ("ABCD", "éé", "€x", "😀", "a"):
-            self.assertIsNone(error_of(owner("Long", ok)), ok)
+            self.assertIsNone(error_of(self.opts("Long", ok)), ok)
         for bad in ("ABCDE", "ééx", "€é", "😀x", ""):
-            self.assertEqual(error_of(owner("Long", bad)), "badOwnerName", bad)
+            self.assertEqual(error_of(self.opts("Long", bad)), "badOwnerName", bad)
 
     def test_ascii_whitespace_only_rejected(self) -> None:
         for bad in (" ", "   ", " \t "):
-            self.assertEqual(error_of(owner(bad, "S")), "badOwnerName", repr(bad))
-            self.assertEqual(error_of(owner("Long", bad[:4])), "badOwnerName", repr(bad))
+            self.assertEqual(error_of(self.opts(bad, "S")), "badOwnerName", repr(bad))
+            self.assertEqual(error_of(self.opts("Long", bad[:4])), "badOwnerName", repr(bad))
 
     def test_unicode_spaces_allowed(self) -> None:
         for name in ("\u00a0", "\u00a0\u00a0", "\u3000", " \u00a0 "):
-            self.assertIsNone(error_of(owner(name, "\u00a0")), repr(name))
-        self.assertIsNone(error_of(owner(" A ", "B ")))
+            self.assertIsNone(error_of(self.opts(name, "\u00a0")), repr(name))
+        self.assertIsNone(error_of(self.opts(" A ", "B ")))
 
     def test_controls_rejected(self) -> None:
         for cp in list(range(0x20)) + [0x7F]:
             c = chr(cp)
-            self.assertEqual(error_of(owner(f"A{c}B", "S")), "badOwnerName", hex(cp))
-            self.assertEqual(error_of(owner("Long", f"A{c}")), "badOwnerName", hex(cp))
+            self.assertEqual(error_of(self.opts(f"A{c}B", "S")), "badOwnerName", hex(cp))
+            self.assertEqual(error_of(self.opts("Long", f"A{c}")), "badOwnerName", hex(cp))
 
     def test_c1_controls_allowed(self) -> None:
-        self.assertIsNone(error_of(owner("A\u0085B", "A\u009f")))
+        self.assertIsNone(error_of(self.opts("A\u0085B", "A\u009f")))
 
     def test_non_text_rejected(self) -> None:
         for bad in (b"Crew", 5, "A\ud800"):
-            self.assertEqual(error_of(owner(bad, "S")), "badOwnerName", repr(bad))
+            self.assertEqual(error_of(self.opts(bad, "S")), "badOwnerName", repr(bad))
 
 
 class PlanTests(unittest.TestCase):
     def test_order_and_contents_without_options(self) -> None:
-        plan = nc.build_plan(KEY, {})
+        plan = nc.build_plan(KEY, DEV_KEEP_PIN)
         self.assertEqual([op["op"] for op in plan],
                          ["set_channel", "remove_channels_above", "begin_edit_settings", "set_config", "set_config",
                           "set_config", "set_config", "set_module_config", "commit_edit_settings"])
@@ -138,13 +167,13 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(len(plan), 10)
 
     def test_node_never_gets_crew_key(self) -> None:
-        text = repr(nc.build_plan(KEY, {}))
+        text = repr(nc.build_plan(KEY, DEV_KEEP_PIN))
         self.assertNotIn(KEY.key_bytes.hex(), text)
         self.assertNotIn(KEY.envelope_key.hex(), text)
 
     def test_depends_on_key(self) -> None:
-        self.assertNotEqual(nc.build_plan(KEY, {})[0], nc.build_plan(OTHER, {})[0])
-        self.assertEqual(nc.build_plan(KEY, {})[1:], nc.build_plan(OTHER, {})[1:])
+        self.assertNotEqual(nc.build_plan(KEY, DEV_KEEP_PIN)[0], nc.build_plan(OTHER, DEV_KEEP_PIN)[0])
+        self.assertEqual(nc.build_plan(KEY, DEV_KEEP_PIN)[1:], nc.build_plan(OTHER, DEV_KEEP_PIN)[1:])
 
 
 class DiffTests(unittest.TestCase):
@@ -154,10 +183,10 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(nc.diff(KEY, options, apply(node, writes)), ([], []))
 
     def test_configured_node_writes_nothing(self) -> None:
-        self.assertEqual(nc.diff(KEY, {}, configured()), ([], []))
+        self.assertEqual(nc.diff(KEY, DEV_KEEP_PIN, configured()), ([], []))
 
     def test_empty_state_uses_defaults(self) -> None:
-        differs, writes = nc.diff(KEY, {}, {})
+        differs, writes = nc.diff(KEY, DEV_KEEP_PIN, {})
         # enum value 0: device role CLIENT, rebroadcast ALL, preset LONG_FAST already match
         for same in ("device.role", "device.rebroadcast_mode", "lora.modem_preset", "telemetry.environment_screen_enabled",
                      "channel[0].uplink_enabled"):
@@ -166,17 +195,17 @@ class DiffTests(unittest.TestCase):
             self.assertIn(differ, differs)
         self.assertEqual([w["op"] for w in writes],
                          ["set_channel", "begin_edit_settings", "set_config", "set_config", "set_config",
-                          "commit_edit_settings"])
-        self.assert_idempotent({}, {})
+                          "set_module_config", "commit_edit_settings"])
+        self.assert_idempotent(DEV_KEEP_PIN, {})
 
     def test_removal_highest_index_first(self) -> None:
         node = configured()
         node["channels"] += [{"index": i, "role": "SECONDARY", "name": f"c{i}"} for i in (3, 1, 6)]
         node["channels"].append({"index": 4, "role": "DISABLED", "name": "old"})
-        differs, writes = nc.diff(KEY, {}, node)
+        differs, writes = nc.diff(KEY, DEV_KEEP_PIN, node)
         self.assertEqual(differs, ["channel[1].role", "channel[3].role", "channel[6].role"])
         self.assertEqual(writes, [{"op": "set_channel", "index": i, "role": "DISABLED"} for i in (6, 3, 1)])
-        self.assert_idempotent({}, node)
+        self.assert_idempotent(DEV_KEEP_PIN, node)
 
     def test_channel_without_module_settings_differs_on_precision(self) -> None:
         for has_settings in (False, None):
@@ -187,41 +216,41 @@ class DiffTests(unittest.TestCase):
             else:
                 ch["has_module_settings"] = has_settings
             self.assertEqual(ch["position_precision"], 32)
-            differs, writes = nc.diff(KEY, {}, node)
+            differs, writes = nc.diff(KEY, DEV_KEEP_PIN, node)
             self.assertEqual(differs, ["channel[0].position_precision"])
-            self.assertEqual(writes, [nc.build_plan(KEY, {})[0]])
+            self.assertEqual(writes, [nc.build_plan(KEY, DEV_KEEP_PIN)[0]])
 
     def test_psk_compared_as_bytes(self) -> None:
         node = configured()
         node["channels"][0]["psk"] = KEY.channel_psk.hex().upper()
-        self.assertEqual(nc.diff(KEY, {}, node), ([], []))
+        self.assertEqual(nc.diff(KEY, DEV_KEEP_PIN, node), ([], []))
         node["channels"][0]["psk"] = KEY.channel_psk[:16].hex()
-        self.assertEqual(nc.diff(KEY, {}, node)[0], ["channel[0].psk"])
+        self.assertEqual(nc.diff(KEY, DEV_KEEP_PIN, node)[0], ["channel[0].psk"])
 
     def test_wrong_crew(self) -> None:
-        differs, writes = nc.diff(KEY, {}, configured(OTHER))
+        differs, writes = nc.diff(KEY, DEV_KEEP_PIN, configured(OTHER))
         self.assertEqual(differs, ["channel[0].name", "channel[0].psk"])
-        self.assertEqual(writes, [nc.build_plan(KEY, {})[0]])
+        self.assertEqual(writes, [nc.build_plan(KEY, DEV_KEEP_PIN)[0]])
 
     def test_unplanned_keys_ignored(self) -> None:
         node = configured()
         node["config"]["lora"]["tx_power"] = 30
         node["config"]["position"]["broadcast_smart_minimum_interval_secs"] = 30
         node["config"]["security"] = {"is_managed": False}
-        node["module_config"]["telemetry"]["device_update_interval"] = 900
+        node["module_config"]["telemetry"]["extra_interval"] = 900
         node["channels"][0]["module_settings_extra"] = 1
-        self.assertEqual(nc.diff(KEY, {}, node), ([], []))
+        self.assertEqual(nc.diff(KEY, DEV_KEEP_PIN, node), ([], []))
 
     def test_json_types_are_strict(self) -> None:
         node = configured()
         node["config"]["lora"]["use_preset"] = 1
         node["channels"][0]["uplink_enabled"] = 0
-        self.assertEqual(nc.diff(KEY, {}, node)[0], ["channel[0].uplink_enabled", "lora.use_preset"])
+        self.assertEqual(nc.diff(KEY, DEV_KEEP_PIN, node)[0], ["channel[0].uplink_enabled", "lora.use_preset"])
 
     def test_fixed_pin_only_checked_with_a_pin(self) -> None:
         node = configured()
         node["config"]["bluetooth"]["fixed_pin"] = LOW + 1
-        self.assertEqual(nc.diff(KEY, {}, node), ([], []))
+        self.assertEqual(nc.diff(KEY, DEV_KEEP_PIN, node), ([], []))
         differs, writes = nc.diff(KEY, {"ble_pin": GOOD_PIN}, node)
         self.assertEqual(differs, ["bluetooth.fixed_pin"])
         self.assertEqual(writes[1]["fields"]["fixed_pin"], GOOD_PIN)
@@ -229,8 +258,8 @@ class DiffTests(unittest.TestCase):
 
     def test_owner_only_checked_when_given(self) -> None:
         node = configured(owner={"long_name": "Meshtastic 1234", "short_name": "1234"})
-        self.assertEqual(nc.diff(KEY, {}, node), ([], []))
-        options = owner("Crew tracker", "1234")
+        self.assertEqual(nc.diff(KEY, DEV_KEEP_PIN, node), ([], []))
+        options = {**DEV_KEEP_PIN, **owner("Crew tracker", "1234")}
         differs, writes = nc.diff(KEY, options, node)
         self.assertEqual(differs, ["owner.long_name"])
         self.assertEqual(writes, [{"op": "begin_edit_settings"},
@@ -240,28 +269,28 @@ class DiffTests(unittest.TestCase):
 
     def test_owner_compared_without_normalisation(self) -> None:
         node = configured(owner={"long_name": "Zo\u00eb", "short_name": "Zo\u00eb"})
-        self.assertEqual(nc.diff(KEY, owner("Zoe\u0308", "Zo\u00eb"), node)[0], ["owner.long_name"])
+        self.assertEqual(nc.diff(KEY, {**DEV_KEEP_PIN, **owner("Zoe\u0308", "Zo\u00eb")}, node)[0], ["owner.long_name"])
 
     def test_only_differing_sections_written_in_plan_order(self) -> None:
         node = configured()
         node["module_config"]["telemetry"]["environment_measurement_enabled"] = True
         node["config"]["device"]["role"] = "ROUTER"
         node["config"]["position"]["position_broadcast_secs"] = 3600
-        differs, writes = nc.diff(KEY, {}, node)
+        differs, writes = nc.diff(KEY, DEV_KEEP_PIN, node)
         self.assertEqual(differs, ["device.role", "position.position_broadcast_secs",
                                    "telemetry.environment_measurement_enabled"])
         self.assertEqual([(w["op"], w.get("section")) for w in writes],
                          [("begin_edit_settings", None), ("set_config", "device"), ("set_config", "position"),
                           ("set_module_config", "telemetry"), ("commit_edit_settings", None)])
         self.assertEqual(writes[2]["fields"]["position_broadcast_secs"], 600)
-        self.assert_idempotent({}, node)
+        self.assert_idempotent(DEV_KEEP_PIN, node)
 
     def test_idempotent_for_mixed_states(self) -> None:
-        full = {"ble_pin": GOOD_PIN, **owner("\u00a0Crew", "\u00a0")}
+        full = {"ble_pin": GOOD_PIN, **owner("\u00a0Crew", "\u00a0"), **DEV_KEEP_PIN}
         nodes = [{}, configured(OTHER), {"channels": [{"index": 7, "role": "PRIMARY"}]},
                  {"config": {"lora": {"region": "EU_868", "hop_limit": 7}}, "owner": {"long_name": "x"}}]
         for node in nodes:
-            for options in ({}, full):
+            for options in (DEV_KEEP_PIN, full):
                 self.assert_idempotent(options, node)
 
     def test_invalid_options_raise(self) -> None:
@@ -271,7 +300,7 @@ class DiffTests(unittest.TestCase):
     def test_malformed_channels_rejected(self) -> None:
         for channels in ([{"index": 0}, {"index": 0}], [{"index": 8, "role": "SECONDARY"}], [{"role": "PRIMARY"}]):
             with self.assertRaises(ValueError):
-                nc.diff(KEY, {}, {"channels": channels})
+                nc.diff(KEY, DEV_KEEP_PIN, {"channels": channels})
 
 
 class SosTests(unittest.TestCase):
@@ -285,9 +314,32 @@ class SosTests(unittest.TestCase):
 
     def test_sos_channel_is_removed_by_diff(self) -> None:
         node = apply(configured(), [nc.sos_add_op()])
-        differs, writes = nc.diff(KEY, {}, node)
+        differs, writes = nc.diff(KEY, DEV_KEEP_PIN, node)
         self.assertEqual((differs, writes), (["channel[1].role"], [nc.sos_remove_op()]))
-        self.assertEqual(nc.diff(KEY, {}, apply(node, writes)), ([], []))
+        self.assertEqual(nc.diff(KEY, DEV_KEEP_PIN, apply(node, writes)), ([], []))
+
+
+class ConnectAndAbortTests(unittest.TestCase):
+    def test_connect_guard_requires_channel0_name_and_psk_match(self) -> None:
+        node = configured()
+        self.assertEqual(nc.connect_guard_writes(KEY, node), (True, []))
+        node["channels"].append({"index": 1, "role": "SECONDARY"})
+        self.assertEqual(nc.connect_guard_writes(KEY, node),
+                         (True, [{"op": "set_channel", "index": 1, "role": "DISABLED"}]))
+        node["channels"][0]["name"] = "other"
+        self.assertEqual(nc.connect_guard_writes(KEY, node), (False, []))
+
+    def test_transaction_abort_appends_reboot_inside_transaction(self) -> None:
+        node = configured()
+        node["channels"].append({"index": 2, "role": "SECONDARY"})
+        sent = nc.transaction_abort_sent(KEY, {"ble_pin": GOOD_PIN}, node, 2)
+        self.assertEqual(sent[-1], {"op": "reboot", "seconds": 2})
+
+    def test_transaction_abort_no_reboot_for_channel_write_failure(self) -> None:
+        node = configured()
+        node["channels"].append({"index": 2, "role": "SECONDARY"})
+        sent = nc.transaction_abort_sent(KEY, {"ble_pin": GOOD_PIN}, node, 0)
+        self.assertNotIn({"op": "reboot", "seconds": 2}, sent)
 
 
 if __name__ == "__main__":

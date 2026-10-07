@@ -39,6 +39,8 @@ public enum PacketOutcome: Sendable, Equatable {
     case heardOnMesh
     /// The node refused it (`QueueStatus` res != OK, e.g. its queue is full). `code` is `res`.
     case rejectedByNode(code: Int)
+    /// Our own node answered `TOO_LARGE`: permanent, never retried (spec 6.3).
+    case tooLarge
     /// A routing error came back (`Routing.Error`, e.g. 5 MAX_RETRANSMIT). `name` is for logs.
     case failed(code: Int, name: String)
     /// The link dropped before the packet's fate was known. It may or may not

@@ -280,11 +280,23 @@ public actor Session: PacketSender {
     }
 
     public func send(_ packet: OutgoingPacket) async throws -> UInt32 {
-        guard case .ready = sessionState else { throw PacketSendError.notReady }
-        guard packet.payload.count <= CrewCipher.maxPayloadBytes else { throw PacketSendError.payloadTooLarge }
+        guard case .ready(let myNum) = sessionState else { throw PacketSendError.notReady }
+        guard fits(packet, myNodeNum: myNum) else { throw PacketSendError.payloadTooLarge }
         guard !blocksDirect(packet) else { throw PacketSendError.extraChannelEnabled }
         let woken = try await acquireQueueSlot()
         return try await write(packet, afterSlotWake: woken)
+    }
+
+    /// Spec 6.3, for every port: the node answers `TOO_LARGE` above its broadcast
+    /// or direct (PKI) ceiling, and drops a payload above 233 without any answer.
+    static func payloadLimit(to: UInt32, myNodeNum: UInt32) -> Int {
+        if to == MeshKit.broadcastNode { return MeshKit.maxBroadcastPayloadBytes }
+        if to == myNodeNum { return MeshKit.maxToRadioPayloadBytes }
+        return MeshKit.maxDirectPayloadBytes
+    }
+
+    private func fits(_ packet: OutgoingPacket, myNodeNum: UInt32) -> Bool {
+        packet.payload.count <= Self.payloadLimit(to: packet.to, myNodeNum: myNodeNum)
     }
 
     // MARK: Subscribers and events
@@ -821,6 +833,11 @@ public actor Session: PacketSender {
             let entry = pending[index]
             if entry.wantAck { pending.remove(at: index) }
             emitResult(id, .heardOnMesh)
+        } else if reason == .tooLarge, p.from != 0, p.from == currentMyNodeNum {
+            // Our own node will never take this payload: permanent (spec 6.3). Whichever of
+            // this and `QueueStatus.res` 7 comes second finds nothing pending and is ignored.
+            pending.remove(at: index)
+            emitResult(id, .tooLarge)
         } else {
             pending.remove(at: index)
             emitResult(id, .failed(code: reason.rawValue, name: SessionProtoNames.routingError(reason)))
@@ -860,6 +877,10 @@ public actor Session: PacketSender {
                     if !pending[index].wantAck { pending.remove(at: index) }
                     emitResult(id, .handedToNode)
                 }
+            } else if q.res == Int32(Routing.Error.tooLarge.rawValue) {
+                // `Router::send`'s TOO_LARGE, usually before the routing packet: not a refusal (spec 6.3).
+                pending.remove(at: index)
+                emitResult(id, .tooLarge)
             } else {
                 pending.remove(at: index)
                 emitResult(id, .rejectedByNode(code: Int(q.res)))
@@ -1047,10 +1068,14 @@ public actor Session: PacketSender {
     private func write(_ packet: OutgoingPacket, afterSlotWake: Bool) async throws -> UInt32 {
         await acquireWriteLock(settlesWake: afterSlotWake)
         defer { releaseWriteLock() }
-        // Time passed while we queued: the link may be gone.
-        guard case .ready = sessionState else {
+        // Time passed while we queued: the link may be gone, or now lead to another node.
+        guard case .ready(let myNum) = sessionState else {
             releaseSlot()
             throw PacketSendError.notReady
+        }
+        guard fits(packet, myNodeNum: myNum) else {
+            releaseSlot()
+            throw PacketSendError.payloadTooLarge
         }
         // An SOS channel may have appeared while this packet waited.
         guard !blocksDirect(packet) else {

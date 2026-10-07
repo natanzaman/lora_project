@@ -20,6 +20,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 MAX_AGE_MS = 86_400_000
+# Spec section 6.2: text cap, seal guard, and the largest valid envelope.
+MAX_TEXT_BYTES = 160
+MAX_ENVELOPE_BYTES = 219
+MAX_VALID_ENVELOPE = 212
 MAX_FUTURE_MS = 600_000
 TYPES = {"text": 1, "receipts": 2, "roster_announce": 3}
 
@@ -264,7 +268,7 @@ def o_body(type_id, pt):
     if type_id == 1:
         m = o_message(pt, {1: 0, 2: 2}, strings=(2,))
         body = {"sent_at_ms": m.get(1, 0), "text": m.get(2, "")}
-        ok = 1 <= len(body["text"].encode()) <= 180
+        ok = 1 <= len(body["text"].encode()) <= MAX_TEXT_BYTES
         name = "text"
     elif type_id == 2:
         m = o_message(pt, {1: 0, 2: 2}, repeated=(2,))
@@ -331,7 +335,7 @@ def oracle_open(key, from_node, env):
 def oracle_seal_error(type_name, body, nonce):
     ts = body["sent_at_ms"]
     if type_name == "text":
-        ok = 1 <= len(body["text"].encode()) <= 180
+        ok = 1 <= len(body["text"].encode()) <= MAX_TEXT_BYTES
     elif type_name == "receipts":
         ok = 1 <= len(body["receipts"]) <= 10
     else:
@@ -492,7 +496,7 @@ def mk_seal_open(name, key, from_node, type_name, body):
     nonce = det("nonce/" + name, 12)
     s = seal(key, from_node, type_name, body, nonce)
     msg_id = int.from_bytes(nonce[:8], "big")
-    assert len(s["env"]) <= 233, name
+    assert len(s["env"]) <= MAX_VALID_ENVELOPE, name
     return {
         "name": name,
         "crew_key": hx(key),
@@ -522,11 +526,12 @@ def gen_seal_open():
     c.append(mk_seal_open("text_ts_max", K3, 0xFFFFFFFF, "text", T(TS_MAX, "end of the 2^42 range")))
     c.append(mk_seal_open("text_ts_one", K3, 42, "text", T(1, "tiny timestamp, one byte varint")))
     c.append(mk_seal_open("text_unicode_mixed", K2, 0xDEADBEEF, "text", T(TS, "Café ☕ 你好 мир \U0001F389")))
-    c.append(mk_seal_open("text_max_180_ascii", K1, 0x1234ABCD, "text", T(TS, ("0123456789" * 18))))
-    assert len(("0123456789" * 18).encode()) == 180
-    c.append(mk_seal_open("text_max_180_two_byte", K2, 99, "text", T(TS, "é" * 90)))
-    c.append(mk_seal_open("text_max_180_three_byte", K3, 99, "text", T(TS, "你" * 60)))
-    c.append(mk_seal_open("text_max_180_four_byte", K4, 99, "text", T(TS, "\U0001F600" * 45)))
+    c.append(mk_seal_open("text_max_160_ascii", K1, 0x1234ABCD, "text", T(TS, ("0123456789" * 16))))
+    c.append(mk_seal_open("text_max_160_two_byte", K2, 99, "text", T(TS, "é" * 80)))
+    c.append(mk_seal_open("text_max_160_three_byte", K3, 99, "text", T(TS, "你" * 53 + "a")))
+    c.append(mk_seal_open("text_max_160_four_byte", K4, 99, "text", T(TS, "\U0001F600" * 40)))
+    for case in c[-4:]:
+        assert len(case["body"]["text"].encode()) == MAX_TEXT_BYTES and case["envelope_length"] == MAX_VALID_ENVELOPE
     c.append(mk_seal_open("text_127_bytes_one_byte_len", K1, 5, "text", T(TS, "x" * 127)))
     c.append(mk_seal_open("text_128_bytes_two_byte_len", K1, 5, "text", T(TS, "y" * 128)))
     c.append(mk_seal_open("text_newline_tab", K1, 5, "text", T(TS, "line1\nline2\ttabbed")))
@@ -626,7 +631,7 @@ def gen_open_errors():
     body_case("body_timestamp_as_ld", 1, f_ld(1, b"\x01") + f_ld(2, b"hi"), "malformedBody")
     body_case("body_text_empty", 1, f_varint(1, TS), "invalidBody")
     body_case("body_text_empty_present", 1, f_varint(1, TS) + f_ld(2, b""), "invalidBody")
-    body_case("body_text_181_bytes", 1, f_varint(1, TS) + f_ld(2, b"z" * 181), "invalidBody")
+    body_case("body_text_161_bytes", 1, f_varint(1, TS) + f_ld(2, b"z" * (MAX_TEXT_BYTES + 1)), "invalidBody")
     body_case("body_ts_2pow42", 1, f_varint(1, 1 << 42) + f_ld(2, b"hi"), "invalidBody")
     body_case("body_ts_negative", 1, f_varint(1, (1 << 64) - 1) + f_ld(2, b"hi"), "invalidBody")
     body_case("body_receipts_zero_entries", 2, f_varint(1, TS), "invalidBody")
@@ -734,7 +739,8 @@ def gen_seal_errors():
 
     T = lambda text, ts=TS: {"sent_at_ms": ts, "text": text}
     add("text_empty", "text", T(""), "invalidBody")
-    add("text_181_bytes", "text", T("a" * 181), "invalidBody")
+    add("text_161_bytes", "text", T("a" * (MAX_TEXT_BYTES + 1)), "invalidBody")
+    add("text_180_bytes_draft3_cap", "text", T("a" * 180), "invalidBody")
     add("text_91_two_byte_chars_182_bytes", "text", T("é" * 91), "invalidBody")
     add("text_46_emoji_184_bytes", "text", T("\U0001F600" * 46), "invalidBody")
     add("text_negative_timestamp", "text", T("hi", -1), "invalidBody")
@@ -1103,7 +1109,7 @@ def add_review_envelope(doc):
 
     # seal_open
     chk = {}
-    chk[232] = c.seal_open("text_180_bytes_ending_in_two_byte_char", K1, FN, "text", T("a" * 178 + "\u00e9"))
+    chk[212] = c.seal_open("text_160_bytes_ending_in_two_byte_char", K1, FN, "text", T("a" * 158 + "\u00e9"))
     c.seal_open("text_nul_bom_noncharacter_kept", K1, FN, "text", T("a\u0000\ufeff\uffff\U0010ffff"))
     c.seal_open("text_nfd_not_normalised", K1, FN, "text", T("Cafe\u0301"))
     c.seal_open("text_c0_controls_allowed_in_text", K1, FN, "text", T("\u0001\u001b[0m\u007f"))
@@ -1112,17 +1118,17 @@ def add_review_envelope(doc):
     c.seal_open("receipts_ten_empty_entries", K1, FN, "receipts", {"sent_at_ms": TS, "receipts": [R(0, 0)] * 10})
     z4 = c.seal_open("key_id_with_two_leading_zero_bytes", KZ4, FN, "text", T("zero-padded key id"))
     c.seal_open("key_id_with_one_leading_zero_byte", KZ2, FN, "text", T("zero-padded key id"))
-    c.seal_open("text_ts_2pow42_minus_1_max_text_232", K1, 0xFFFFFFFF, "text", T("\U0001F600" * 45, TS_MAX))
+    c.seal_open("text_ts_2pow42_minus_1_max_text_212", K1, 0xFFFFFFFF, "text", T("\U0001F600" * 40, TS_MAX))
     c127 = c.seal_open("ciphertext_127_bytes_one_byte_length", K1, FN, "text", T("c" * 102))
     c128 = c.seal_open("ciphertext_128_bytes_two_byte_length", K1, FN, "text", T("c" * 103))
-    assert chk[232]["envelope_length"] == 232
+    assert chk[212]["envelope_length"] == MAX_VALID_ENVELOPE
     assert "1da33f0000" in z4["envelope"]
     assert c127["envelope_length"] == 152 and len(c127["ciphertext"]) // 2 == 127 and "2a7f" in c127["envelope"]
     assert c128["envelope_length"] == 154 and len(c128["ciphertext"]) // 2 == 128 and "2a8001" in c128["envelope"]
 
     # seal_errors
-    c.seal_err("text_181_bytes_two_byte_char_straddles_limit", "text", T("a" * 179 + "\u00e9"), "invalidBody")
-    c.seal_err("text_181_bytes_four_byte_char_straddles_limit", "text", T("a" * 177 + "\U0001F600"), "invalidBody")
+    c.seal_err("text_161_bytes_two_byte_char_straddles_limit", "text", T("a" * 159 + "\u00e9"), "invalidBody")
+    c.seal_err("text_161_bytes_four_byte_char_straddles_limit", "text", T("a" * 157 + "\U0001F600"), "invalidBody")
     c.seal_err("roster_uid_65_bytes_multibyte", "roster_announce",
                {"sent_at_ms": TS, "uid": "\u00e9" * 32 + "x", "display_name": "n", "node_num": 1}, "invalidBody")
     c.seal_err("roster_name_33_bytes_multibyte", "roster_announce",
@@ -1163,21 +1169,23 @@ def add_review_envelope(doc):
     n, ct = sealed_ct("unknown_ld_bytes")
     c.ok("unknown_ld_field_with_invalid_utf8_and_zero_length",
          fv(1) + ft(1) + f_ld(6, b"\xff\xfe\xc0") + f_ld(7, b"") + fk(KID1_LE) + fnc(n) + fct(ct), "text", TEXT_BODY, n)
-    big_body = {"sent_at_ms": TS_MAX, "text": "z" * 180}
+    # Open enforces no size limit of section 6: valid bodies padded with an unknown field.
+    big_body = {"sent_at_ms": TS_MAX, "text": "z" * MAX_TEXT_BYTES}
     n, ct = sealed_ct("over_233", pt=enc_text(big_body))
     env = fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct)
-    assert len(env) == 232
-    env_big = env + f_ld(15, bytes(10))
+    assert len(env) == MAX_VALID_ENVELOPE
+    env_big = env + f_ld(15, bytes(30))
     assert len(env_big) == 244
-    c.ok("envelope_244_bytes_open_does_not_enforce_233", env_big, "text", big_body, n)
-    b179 = {"sent_at_ms": TS_MAX, "text": "z" * 179}
-    n, ct = sealed_ct("exact_233", pt=enc_text(b179))
-    e231 = fv(1) + ft(1) + fk(KID1_LE) + fnc(n) + fct(ct)
-    assert len(e231) == 231
-    c.ok("envelope_exactly_233_bytes", e231 + tag(15, 0) + varint(0), "text", b179, n)
-    n232, ct = sealed_ct("exact_234", pt=enc_text(big_body))
-    e232 = fv(1) + ft(1) + fk(KID1_LE) + fnc(n232) + fct(ct)
-    c.ok("envelope_exactly_234_bytes", e232 + tag(15, 0) + varint(0), "text", big_body, n232)
+    c.ok("envelope_244_bytes_open_does_not_enforce_size_limits", env_big, "text", big_body, n)
+    for total in (214, 219, 220, 231, 232, 233, 234):
+        n2, ct2 = sealed_ct(f"exact_{total}", pt=enc_text(big_body))
+        e2 = fv(1) + ft(1) + fk(KID1_LE) + fnc(n2) + fct(ct2)
+        padded = e2 + f_ld(15, bytes(total - len(e2) - 2))
+        assert len(padded) == total
+        c.ok(f"envelope_exactly_{total}_bytes", padded, "text", big_body, n2)
+    n212, ct = sealed_ct("exact_212", pt=enc_text(big_body))
+    e212 = fv(1) + ft(1) + fk(KID1_LE) + fnc(n212) + fct(ct)
+    assert len(e212) == MAX_VALID_ENVELOPE
 
     # open_ok, body level
     hi = {"sent_at_ms": TS, "text": "hi"}
@@ -1199,8 +1207,8 @@ def add_review_envelope(doc):
               {"sent_at_ms": 0, "uid": "u", "display_name": "n", "node_num": 1})
     c.body_ok("body_receipt_explicit_zero_fields", "receipts",
               fv(TS) + f_ld(2, tag(1, 5) + bytes(4) + tag(2, 1) + bytes(8)), {"sent_at_ms": TS, "receipts": [R(0, 0)]})
-    c.body_ok("body_text_180_bytes_plus_unknown_padding", "text",
-              fv(TS) + f_ld(2, b"q" * 180) + f_ld(9, bytes(20)), {"sent_at_ms": TS, "text": "q" * 180})
+    c.body_ok("body_text_160_bytes_plus_unknown_padding", "text",
+              fv(TS) + f_ld(2, b"q" * MAX_TEXT_BYTES) + f_ld(9, bytes(20)), {"sent_at_ms": TS, "text": "q" * MAX_TEXT_BYTES})
 
     # open_errors, envelope parse
     c.err("wire_type_4_end_group_unknown_field", CANON + bytes([0x7C]), "malformed")
@@ -1212,7 +1220,7 @@ def add_review_envelope(doc):
     c.err("truncated_inside_unknown_varint_value", CANON + tag(15, 0) + b"\xff", "malformed")
     c.err("truncated_inside_key_id", fv(1) + ft(1) + tag(3, 5) + KID1_LE[:2], "malformed")
     c.err("truncated_after_ciphertext_tag", fv(1) + ft(1) + fk(KID1_LE) + fnc(NB) + b"\x2a", "malformed")
-    c.err("truncated_inside_two_byte_length", e232[: e232.rindex(b"\x2a" + varint(206)) + 2], "malformed")
+    c.err("truncated_inside_two_byte_length", e212[: e212.rindex(b"\x2a" + varint(186)) + 2], "malformed")
     c.err("truncated_unknown_fixed64", CANON + tag(14, 1) + b"\x01\x02\x03", "malformed")
     c.err("truncated_unknown_fixed32", CANON + tag(12, 5) + b"\x01\x02", "malformed")
     c.err("length_varint_2pow64_minus_1", CANON + tag(9, 2) + varint((1 << 64) - 1), "malformed")
@@ -1260,8 +1268,8 @@ def add_review_envelope(doc):
     c.err("order_wrong_key_honest_id_short_ciphertext",
           fv(1) + ft(1) + fk(struct.pack("<I", key_id(K2))) + fnc(rv_nonce("z")) + fct(b""), "keyIdMismatch")
     c.body_err("order_authFailed_beats_invalid_body", "text", fv(TS), "authFailed", from_node_seal=FN + 1)
-    c.body_err("order_malformedBody_beats_invalidBody_181_bytes_bad_utf8", "text",
-               fv(TS) + f_ld(2, b"a" * 180 + b"\xff"), "malformedBody")
+    c.body_err("order_malformedBody_beats_invalidBody_161_bytes_bad_utf8", "text",
+               fv(TS) + f_ld(2, b"a" * MAX_TEXT_BYTES + b"\xff"), "malformedBody")
     c.body_err("order_malformedBody_beats_ts_out_of_range", "text", fv(1 << 42) + f_ld(2, b"hi") + bytes([0x7B]), "malformedBody")
 
     # open_errors, bodies
@@ -1286,7 +1294,8 @@ def add_review_envelope(doc):
     c.body_err("body_varint_11_bytes", "text", tag(1, 0) + b"\x81" + b"\x80" * 9 + b"\x00" + f_ld(2, b"hi"), "malformedBody")
     c.body_err("body_text_bytes_under_receipts_type", "receipts", fv(TS) + f_ld(2, b"hello"), "malformedBody")
     c.body_err("body_text_bytes_under_roster_type", "roster_announce", fv(TS) + f_ld(2, b"hello"), "invalidBody")
-    c.body_err("body_text_181_bytes_multibyte_tail", "text", fv(TS) + f_ld(2, b"a" * 179 + "\u00e9".encode()), "invalidBody")
+    c.body_err("body_text_161_bytes_multibyte_tail", "text", fv(TS) + f_ld(2, b"a" * 159 + "\u00e9".encode()), "invalidBody")
+    c.body_err("body_text_180_bytes_draft3_cap", "text", fv(TS) + f_ld(2, b"a" * 180), "invalidBody")
     c.body_err("body_uid_65_bytes_multibyte", "roster_announce",
                fv(TS) + f_ld(2, "\u00e9".encode() * 32 + b"x") + f_ld(3, b"n") + tag(4, 5) + struct.pack("<I", 1), "invalidBody")
     c.body_err("body_name_33_bytes_multibyte", "roster_announce",
@@ -1540,8 +1549,12 @@ NC_SECTIONS = [
                                 ("broadcast_smart_minimum_distance", 25)]),
     ("set_config", "bluetooth", [("enabled", True), ("mode", "FIXED_PIN")]),
     ("set_module_config", "telemetry", [("environment_measurement_enabled", False),
-                                        ("environment_screen_enabled", False)]),
+                                        ("environment_screen_enabled", False),
+                                        ("device_telemetry_enabled", True), ("device_update_interval", 1800)]),
 ]
+NC_DEFAULT_PIN = 123_456  # the firmware's defaultBLEPin (NodeDB.cpp); refused as a crew PIN
+NC_DEV_PIN = "development_keep_node_pin"
+NC_REBOOT = {"op": "reboot", "seconds": 2}
 # Proto3 defaults for the fields above (enum value 0 names), used for absent keys.
 NC_DEFAULTS = {
     ("device", "role"): "CLIENT", ("device", "rebroadcast_mode"): "ALL",
@@ -1556,9 +1569,15 @@ class NodeConfigError(Exception):
 
 
 def nc_check_options(o):
-    if "ble_pin" in o:
+    if NC_DEV_PIN in o:
+        assert o[NC_DEV_PIN] is True, "the option is present only when on"
+    if "ble_pin" not in o:
+        if not o.get(NC_DEV_PIN, False):
+            raise NodeConfigError("missingPin")
+    else:
         pin = o["ble_pin"]
-        if not isinstance(pin, int) or isinstance(pin, bool) or not 100000 <= pin <= 999999:
+        if (not isinstance(pin, int) or isinstance(pin, bool) or not 100000 <= pin <= 999999
+                or pin == NC_DEFAULT_PIN):
             raise NodeConfigError("badPin")
     has_long, has_short = "owner_long_name" in o, "owner_short_name" in o
     if has_long != has_short:
@@ -1660,9 +1679,46 @@ def nc_configured_node(key, pin=None, owner=None):
                          "position_broadcast_smart_enabled": True, "broadcast_smart_minimum_distance": 25},
             "bluetooth": {"enabled": True, "mode": "FIXED_PIN", "fixed_pin": pin if pin is not None else 123456},
         },
-        "module_config": {"telemetry": {"environment_measurement_enabled": False, "environment_screen_enabled": False}},
+        "module_config": {"telemetry": {"environment_measurement_enabled": False, "environment_screen_enabled": False,
+                                        "device_telemetry_enabled": True, "device_update_interval": 1800}},
         "owner": {"long_name": owner[0], "short_name": owner[1]} if owner else {"long_name": "Meshtastic cefe", "short_name": "cefe"},
     }
+    return node
+
+
+def nc_crew_match(key, node):
+    """Spec 13.5: channel 0's name and PSK are this crew's (bytes; role ignored)."""
+    c0 = {c["index"]: c for c in node.get("channels", [])}.get(0, {})
+    return c0.get("name", "") == f"fm{key_id(key):08x}" and c0.get("psk", "") == hx(channel_psk(key))
+
+
+def nc_connect(key, node):
+    """Spec 13.5: (crew_match, writes on connect)."""
+    if not nc_crew_match(key, node):
+        return False, []
+    chans = {c["index"]: c for c in node.get("channels", [])}
+    extra = sorted(i for i, c in chans.items() if 1 <= i <= 7 and c.get("role", "DISABLED") != "DISABLED")
+    return True, [{"op": "set_channel", "index": i, "role": "DISABLED"} for i in reversed(extra)]
+
+
+def nc_abort(writes, fail_at):
+    """Spec 13.4: what is sent when write `fail_at` fails."""
+    sent = list(writes[: fail_at + 1])
+    ops = [w["op"] for w in writes]
+    if "begin_edit_settings" in ops and fail_at >= ops.index("begin_edit_settings"):
+        sent.append(dict(NC_REBOOT))
+    assert sent.count({"op": "commit_edit_settings"}) <= (1 if writes[fail_at]["op"] == "commit_edit_settings" else 0)
+    return sent
+
+
+def nc_with_planned_telemetry(node):
+    """Phase 2b review nodes predate the device telemetry fields: give them the planned values
+    (when absent) so each case keeps testing what it was written for."""
+    import copy
+    node = copy.deepcopy(node)
+    t = node.setdefault("module_config", {}).setdefault("telemetry", {})
+    t.setdefault("device_telemetry_enabled", True)
+    t.setdefault("device_update_interval", 1800)
     return node
 
 
@@ -2152,15 +2208,26 @@ def nc_review_cases(k1_psk):
 def gen_node_config():
     import copy
 
-    doc = {"format": 1, "layout": "crew-only", "plan": [], "plan_errors": [], "diff": [], "sos": {}}
+    doc = {"format": 1, "layout": "crew-only", "plan": [], "plan_errors": [], "diff": [], "connect": [],
+           "transaction_abort": [], "sos": {}}
     pin_a = 100000 + 4711
     owner_utf8 = "Zo\u00eb's \u2764 tracker"  # 2-byte and 3-byte sequences
 
+    def with_pin_rule(o, default_pin=None):
+        o = dict(o)
+        if "ble_pin" not in o and NC_DEV_PIN not in o:
+            if default_pin is not None:
+                o["ble_pin"] = default_pin
+            else:
+                o[NC_DEV_PIN] = True
+        return o
+
     def plan(name, key, o):
+        o = with_pin_rule(o)
         doc["plan"].append({"name": name, "crew_key": hx(key), "options": o, "steps": nc_plan(key, o)})
 
-    plan("no_options", K1, {})
-    plan("no_options_other_key", K3, {})
+    plan("development_option_no_pin", K1, {})
+    plan("development_option_no_pin_other_key", K3, {})
     plan("key_id_zero", K0, {})
     plan("key_id_leading_zeros", KZ4, {})
     plan("ble_pin", K1, {"ble_pin": pin_a})
@@ -2174,11 +2241,17 @@ def gen_node_config():
     plan("owner_multibyte", K3, {"owner_long_name": owner_utf8, "owner_short_name": "Zo\u00eb"})
     plan("owner_leading_space_kept", K1, {"owner_long_name": " A", "owner_short_name": "B "})
     plan("owner_c1_control_allowed", K1, {"owner_long_name": "A\u0085B", "owner_short_name": "AB"})
+    plan("ble_pin_with_development_option_uses_pin", K1, {"ble_pin": pin_a, NC_DEV_PIN: True})
+    plan("ble_pin_123457", K1, {"ble_pin": 123_457})
+    plan("ble_pin_123455", K1, {"ble_pin": 123_455})
     for c in doc["plan"]:
         assert c["steps"][0]["name"] == f"fm{key_id(bytes.fromhex(c['crew_key'])):08x}"
     assert doc["plan"][2]["steps"][0]["name"] == "fm00000000"
 
     def err(name, o, code, key=K1):
+        # Errors after the PIN check get a valid PIN, so they test what they name.
+        if code != "missingPin":
+            o = with_pin_rule(o, default_pin=pin_a)
         try:
             nc_plan(key, o)
         except NodeConfigError as e:
@@ -2187,12 +2260,27 @@ def gen_node_config():
             raise AssertionError(name)
         doc["plan_errors"].append({"name": name, "crew_key": hx(key), "options": o, "expect_error": code})
 
+    err("pin_missing", {}, "missingPin")
+    err("pin_missing_with_valid_owner", {"owner_long_name": "A", "owner_short_name": "A"}, "missingPin")
+    err("pin_missing_checked_before_owner", {"owner_long_name": "", "owner_short_name": ""}, "missingPin")
+    err("pin_firmware_default_123456", {"ble_pin": 123_456}, "badPin")
+    err("pin_firmware_default_with_development_option", {"ble_pin": 123_456, NC_DEV_PIN: True}, "badPin")
     err("pin_five_digits", {"ble_pin": 99999}, "badPin")
     err("pin_seven_digits", {"ble_pin": 1000000}, "badPin")
     err("pin_zero", {"ble_pin": 0}, "badPin")
     err("pin_negative", {"ble_pin": -123456}, "badPin")
     err("pin_leading_zero_value", {"ble_pin": 12345}, "badPin")
     err("pin_checked_before_owner", {"ble_pin": 5, "owner_long_name": "", "owner_short_name": ""}, "badPin")
+    for pin in (99999, 1000000, 0):
+        err(f"pin_{pin}_with_development_option", {"ble_pin": pin, NC_DEV_PIN: True}, "badPin")
+    err("pin_bad_before_owner_with_development_option", {"ble_pin": 123_456, NC_DEV_PIN: True, "owner_long_name": "A"}, "badPin")
+    err("owner_long_only_with_development_option", {NC_DEV_PIN: True, "owner_long_name": "A"}, "badOwnerName")
+    err("owner_short_only_with_development_option", {NC_DEV_PIN: True, "owner_short_name": "A"}, "badOwnerName")
+    err("owner_whitespace_with_development_option", {NC_DEV_PIN: True, "owner_long_name": "  ", "owner_short_name": "A"},
+        "badOwnerName")
+    err("pin_int64_max", {"ble_pin": (1 << 63) - 1}, "badPin")
+    err("pin_int64_min", {"ble_pin": -(1 << 63)}, "badPin")
+    err("pin_123456_plus_2pow32", {"ble_pin": 123_456 + (1 << 32)}, "badPin")
     err("owner_long_only", {"owner_long_name": "A"}, "badOwnerName")
     err("owner_short_only", {"owner_short_name": "A"}, "badOwnerName")
     err("owner_long_empty", {"owner_long_name": "", "owner_short_name": "A"}, "badOwnerName")
@@ -2209,7 +2297,7 @@ def gen_node_config():
     err("owner_short_nul", {"owner_long_name": "A", "owner_short_name": "A\u0000"}, "badOwnerName")
 
     def diff(name, node, o=None, key=K1, expect_differs=None):
-        o = o or {}
+        o = with_pin_rule(o or {})
         d, w = nc_diff(key, o, node)
         if expect_differs is not None:
             assert d == expect_differs, (name, d)
@@ -2238,12 +2326,17 @@ def gen_node_config():
                          "position_broadcast_smart_enabled": True, "broadcast_smart_minimum_distance": 100},
             "bluetooth": {"enabled": True, "mode": "FIXED_PIN", "fixed_pin": 123_456},
         },
-        "module_config": {"telemetry": {}},
+        "module_config": {"telemetry": {"device_update_interval": 2_147_483_647}},
         "owner": {"long_name": "Meshtastic cefe", "short_name": "cefe"},
     }
     diff("factory_t1000e_region_us", factory, expect_differs=[
         "channel[0].name", "channel[0].psk", "channel[0].position_precision", "lora.channel_num",
-        "position.position_broadcast_secs", "position.broadcast_smart_minimum_distance"])
+        "position.position_broadcast_secs", "position.broadcast_smart_minimum_distance",
+        "telemetry.device_telemetry_enabled", "telemetry.device_update_interval"])
+    diff("factory_t1000e_with_pin", factory, {"ble_pin": pin_a}, expect_differs=[
+        "channel[0].name", "channel[0].psk", "channel[0].position_precision", "lora.channel_num",
+        "position.position_broadcast_secs", "position.broadcast_smart_minimum_distance",
+        "bluetooth.fixed_pin", "telemetry.device_telemetry_enabled", "telemetry.device_update_interval"])
     f2 = copy.deepcopy(factory)
     f2["config"]["lora"]["region"] = "UNSET"
     diff("factory_region_unset", f2, {"ble_pin": pin_a, "owner_long_name": "FSTA", "owner_short_name": "FSTA"})
@@ -2337,8 +2430,21 @@ def gen_node_config():
     diff("bluetooth_section_absent", n, expect_differs=["bluetooth.enabled", "bluetooth.mode"])
     n = copy.deepcopy(good)
     n["module_config"]["telemetry"] = {"environment_measurement_enabled": True, "environment_screen_enabled": False,
-                                       "device_update_interval": 900}
+                                       "device_telemetry_enabled": True, "device_update_interval": 1800}
     diff("telemetry_environment_on", n, expect_differs=["telemetry.environment_measurement_enabled"])
+    n = copy.deepcopy(good)
+    n["module_config"]["telemetry"]["device_telemetry_enabled"] = False
+    n["module_config"]["telemetry"]["device_update_interval"] = 2_147_483_647
+    diff("device_telemetry_factory_never", n, {"ble_pin": 123_457},
+         expect_differs=["bluetooth.fixed_pin", "telemetry.device_telemetry_enabled", "telemetry.device_update_interval"])
+    n = copy.deepcopy(good)
+    n["module_config"]["telemetry"]["device_update_interval"] = 900
+    diff("device_telemetry_interval_900", n, expect_differs=["telemetry.device_update_interval"])
+    n = copy.deepcopy(good)
+    del n["module_config"]["telemetry"]["device_update_interval"]
+    diff("device_telemetry_interval_absent_is_zero", n, expect_differs=["telemetry.device_update_interval"])
+    diff("configured_with_pin_but_node_has_default_pin", nc_configured_node(K1), {"ble_pin": pin_a},
+         expect_differs=["bluetooth.fixed_pin"])
     n = copy.deepcopy(good)
     n["config"]["lora"]["tx_power"] = 30
     n["config"]["device"]["node_info_broadcast_secs"] = 10800
@@ -2366,14 +2472,123 @@ def gen_node_config():
     for name, o, code in review["plan_errors"]:
         err(name, o, code)
     for name, o, node, expect in review["diff"]:
-        diff(name, node, o, expect_differs=expect)
+        diff(name, nc_with_planned_telemetry(node), o, expect_differs=expect)
+
+    n = copy.deepcopy(good)
+    n["config"]["bluetooth"] = {"enabled": True, "mode": "NO_PIN", "fixed_pin": 0}
+    diff("development_option_keeps_stored_pin_zero", n, {NC_DEV_PIN: True}, expect_differs=["bluetooth.mode"])
+
+    # Spec 13.5: removal on connect only on this crew's node.
+    def connect(name, node, key=K1, expect_match=None):
+        match, writes = nc_connect(key, node)
+        if expect_match is not None:
+            assert match == expect_match, name
+        doc["connect"].append({"name": name, "crew_key": hx(key), "node": node, "crew_match": match, "writes": writes})
+
+    connect("crew_node_nothing_to_remove", good, expect_match=True)
+    n = copy.deepcopy(good)
+    n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    connect("crew_node_sos_channel_left_over", n, expect_match=True)
+    n = copy.deepcopy(good)
+    n["channels"] += [nc_public_channel(1, "LongFast", 0), nc_public_channel(2, "x", 0),
+                      {"index": 3, "role": "DISABLED", "name": "old", "psk": "01"}, nc_public_channel(5, "y", 13),
+                      {"index": 7, "role": "SECONDARY"}]
+    connect("crew_node_extras_removed_highest_first", n, expect_match=True)
+    assert [w["index"] for w in doc["connect"][-1]["writes"]] == [7, 5, 2, 1]
+    n = copy.deepcopy(n)
+    n["channels"][0]["role"] = "SECONDARY"
+    n["channels"][0]["position_precision"] = 0
+    n["config"] = {}
+    connect("crew_match_ignores_role_and_other_settings", n, expect_match=True)
+    n = copy.deepcopy(good)
+    n["channels"][0]["name"] = f"fm{key_id(K2):08x}"
+    n["channels"][0]["psk"] = hx(channel_psk(K2))
+    n["channels"].append(nc_public_channel(1, "private", 0))
+    connect("other_crew_node_untouched", n, expect_match=False)
+    connect("other_crew_node_is_that_crews", n, key=K2, expect_match=True)
+    f3 = copy.deepcopy(factory)
+    f3["channels"].append(nc_public_channel(1, "family", 0))
+    connect("factory_node_untouched", f3, expect_match=False)
+    n = copy.deepcopy(good)
+    n["channels"][0]["psk"] = hx(K1)
+    n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    connect("name_matches_psk_is_raw_crew_key", n, expect_match=False)
+    n = copy.deepcopy(good)
+    n["channels"][0]["name"] = "FM" + n["channels"][0]["name"][2:]
+    n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    connect("psk_matches_name_case_differs", n, expect_match=False)
+    n = copy.deepcopy(good)
+    n["channels"][0]["psk"] = hx(channel_psk(K1)[:16])
+    n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    connect("psk_prefix_only", n, expect_match=False)
+    n = copy.deepcopy(good)
+    n["channels"] = [nc_public_channel(1, "LongFast", 0), dict(good["channels"][0], index=2, role="SECONDARY")]
+    connect("crew_channel_not_at_index_0", n, expect_match=False)
+    connect("empty_state", {}, expect_match=False)
+    connect("key_id_zero_crew_node", nc_configured_node(K0), key=K0, expect_match=True)
+    n = nc_configured_node(K0)
+    n["channels"].append(nc_public_channel(4, "LongFast", 0))
+    connect("key_id_zero_crew_node_with_extra", n, key=K0, expect_match=True)
+    # Phase 2c spec adversary: near misses of the name and PSK compare as bytes.
+    def near_miss(name, field, value, key=K1):
+        n = copy.deepcopy(nc_configured_node(key))
+        n["channels"][0][field] = value
+        n["channels"].append(nc_public_channel(1, "LongFast", 0))
+        connect(name, n, key=key, expect_match=False)
+
+    crew_name = f"fm{key_id(K1):08x}"
+    near_miss("name_trailing_nul", "name", crew_name + "\u0000")
+    upper_key = next(k for k in (K1, K2, K3) if f"{key_id(k):08x}" != f"{key_id(k):08X}")
+    near_miss("name_key_id_hex_uppercase", "name", "fm" + f"{key_id(upper_key):08X}", key=upper_key)
+    near_miss("name_without_fm_prefix", "name", crew_name[2:])
+    near_miss("psk_crew_psk_plus_one_byte", "psk", hx(channel_psk(K1)) + "00")
+    near_miss("psk_is_envelope_key", "psk", hx(envelope_key(K1)))
+    near_miss("psk_empty", "psk", "")
+    near_miss("psk_default_01", "psk", "01")
+    n = copy.deepcopy(good)
+    n["channels"][0]["name"] = f"fm{key_id(K2):08x}"
+    n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    connect("other_crew_name_this_crew_psk", n, expect_match=False)
+    n = copy.deepcopy(good)
+    n["channels"] = [{"index": 0, "role": "PRIMARY"}, nc_public_channel(1, "LongFast", 0)]
+    connect("slot0_role_only_no_settings", n, expect_match=False)
+    n = copy.deepcopy(good)
+    n["channels"].append(dict(nc_public_channel(3, "x", 0), role="PRIMARY"))
+    connect("second_primary_at_index_3_removed", n, expect_match=True)
+    assert [w["index"] for w in doc["connect"][-1]["writes"]] == [3]
+
+    # Spec 13.4: a failed write inside the transaction is discarded by a reboot, never committed.
+    def abort(name, node, o=None, key=K1, fail_ats=None):
+        o = with_pin_rule(o or {})
+        _, writes = nc_diff(key, o, node)
+        assert writes, name
+        for fail_at in (range(len(writes)) if fail_ats is None else fail_ats):
+            doc["transaction_abort"].append({
+                "name": f"{name}_fail_at_{fail_at}", "crew_key": hx(key), "options": o, "node": node,
+                "fail_at": fail_at, "sent": nc_abort(writes, fail_at)})
+
+    n = copy.deepcopy(factory)
+    n["channels"].append(nc_public_channel(2, "LongFast", 0))
+    abort("factory_with_extra_channel", n, {"ble_pin": pin_a, "owner_long_name": "FSTA", "owner_short_name": "FSTA"})
+    n = copy.deepcopy(good)
+    n["config"]["position"]["position_broadcast_secs"] = 3600
+    abort("only_transaction", n)
+    abort("only_channel_writes", copy.deepcopy(doc["connect"][2]["node"]), fail_ats=[0, 1])
+    n = copy.deepcopy(good)
+    n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    n["module_config"]["telemetry"]["device_update_interval"] = 900
+    abort("crew_node_removal_then_telemetry", n, {NC_DEV_PIN: True})
+    abort("pin_only_differs", copy.deepcopy(good), {"ble_pin": 104711})  # check-secrets: allow
+    for c in doc["transaction_abort"]:
+        sent_ops = [w["op"] for w in c["sent"]]
+        assert "commit_edit_settings" not in sent_ops[:-2] or sent_ops[-2] == "commit_edit_settings", c["name"]
 
     doc["sos"] = {
         "add": {"op": "set_channel", "index": 1, "role": "SECONDARY", "name": "LongFast", "psk": "01",
                 "position_precision": 0, "uplink_enabled": False, "downlink_enabled": False},
         "remove": {"op": "set_channel", "index": 1, "role": "DISABLED"},
     }
-    names = [c["name"] for k in ("plan", "plan_errors", "diff") for c in doc[k]]
+    names = [c["name"] for k in ("plan", "plan_errors", "diff", "connect", "transaction_abort") for c in doc[k]]
     assert len(names) == len(set(names))
     return doc
 
@@ -2407,7 +2622,8 @@ def main():
         f"qr encode {len(files['qr.json']['encode'])} ok {len(files['qr.json']['decode_ok'])} "
         f"err {len(files['qr.json']['decode_errors'])}, replay {len(files['replay.json']['scenarios'])} scenarios, "
         f"node_config plan {len(files['node_config.json']['plan'])} errors {len(files['node_config.json']['plan_errors'])} "
-        f"diff {len(files['node_config.json']['diff'])}"
+        f"diff {len(files['node_config.json']['diff'])} connect {len(files['node_config.json']['connect'])} "
+        f"transaction_abort {len(files['node_config.json']['transaction_abort'])}"
     )
 
 

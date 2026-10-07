@@ -55,9 +55,11 @@ final class IntegrationSoakSweepTests: XCTestCase {
         let seeds = Self.seeds()
         let started = Date()
 
-        // One seed at a time. With five meshes at once, thread contention stalled a task for
-        // up to ~7 ms, longer than `IntegrationMesh.quiesce` waits, and about one seed run in
-        // 2000 came out different. Alone, no stall went past one round.
+        // A seed run is a pure function of its seed only on `IntegrationSerialExecutor` (which
+        // `IntegrationSoak.run` installs). `quiesce`'s timed fallback can call the mesh quiet
+        // while a woken attempt or flush loop still waits for a thread; that loop then acts
+        // after the clock jumped to the next event (about 1 seed run in 2000 alone, most
+        // sweeps with five meshes per process under CPU load).
         var outcomes: [IntegrationSoakOutcome] = []
         for seed in seeds {
             // Same label as `IntegrationSoakTests`, so seeds 1-3 must reproduce their signatures.

@@ -5,19 +5,27 @@ import MeshProto
 ///
 /// The PIN is a pairing secret: `description` and mirrors never show it.
 public struct NodeConfigOptions: Sendable, Equatable {
-    /// 100000 to 999999: the firmware prints it as a decimal, so a leading zero would vanish.
+    /// Required (spec 13.2): 100000 to 999999 and not the firmware default 123456. The
+    /// firmware prints it as a decimal, so a leading zero would vanish.
     public var blePin: Int?
     /// Set together with `ownerShortName` or not at all.
     public var ownerLongName: String?
     public var ownerShortName: String?
+    /// Development only: allows a missing PIN, and the node keeps its current one (on a
+    /// factory node the public 123456). Never turn it on by default; warn whenever it is on.
+    public var developmentKeepNodePin: Bool
 
-    public init(blePin: Int? = nil, ownerLongName: String? = nil, ownerShortName: String? = nil) {
+    public init(
+        blePin: Int? = nil, ownerLongName: String? = nil, ownerShortName: String? = nil,
+        developmentKeepNodePin: Bool = false
+    ) {
         self.blePin = blePin
         self.ownerLongName = ownerLongName
         self.ownerShortName = ownerShortName
+        self.developmentKeepNodePin = developmentKeepNodePin
     }
 
-    /// Throws `badPin` or `badOwnerName` (spec 13.2), PIN first.
+    /// Throws `missingPin`, `badPin` or `badOwnerName` (spec 13.2), in that order.
     public func validate() throws {
         try NodeConfigPlan.validate(self)
     }
@@ -26,7 +34,8 @@ public struct NodeConfigOptions: Sendable, Equatable {
 extension NodeConfigOptions: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String {
         let owner = ownerLongName.map { "\"\($0)\"" } ?? "none"
-        return "NodeConfigOptions(blePin: \(blePin == nil ? "none" : "<redacted>"), owner: \(owner))"
+        return "NodeConfigOptions(blePin: \(blePin == nil ? "none" : "<redacted>"), "
+            + "developmentKeepNodePin: \(developmentKeepNodePin), owner: \(owner))"
     }
 
     public var debugDescription: String { description }
@@ -34,7 +43,9 @@ extension NodeConfigOptions: CustomStringConvertible, CustomDebugStringConvertib
 }
 
 public enum NodeConfigError: Error, Sendable, Equatable {
-    /// The BLE PIN is outside 100000 to 999999.
+    /// No BLE PIN, and `developmentKeepNodePin` is off.
+    case missingPin
+    /// The BLE PIN is outside 100000 to 999999, or is the firmware default 123456.
     case badPin
     /// Owner names: only one given, empty, too long, whitespace only or a control character.
     case badOwnerName
@@ -52,6 +63,18 @@ public enum NodeConfigError: Error, Sendable, Equatable {
     case timedOut(String)
     /// Two config downloads in a row lacked a channel slot or the node's own user.
     case incompleteConfig
+    /// Channel 0 is not this crew's (name and PSK): the connect cleanup writes nothing
+    /// (spec 13.5). Only an explicit configuration overwrites such a node.
+    case notConfiguredForCrew
+    /// A write inside the configuration transaction failed at `step`; nothing was
+    /// committed and the node was told to reboot to drop the open transaction (spec
+    /// 13.4). `rebootConfirmed == false`: the node may still hold it until it restarts.
+    case transactionDiscarded(step: String, reason: String, rebootConfirmed: Bool)
+    /// `commit_edit_settings` was handed to the node but its outcome is unknown (no
+    /// QueueStatus, or the link dropped), and no reboot and new handshake followed in
+    /// time (spec 13.4). No discard reboot was sent: the node may have committed, or
+    /// may still hold the open transaction.
+    case commitUnconfirmed(reason: String)
 }
 
 /// The layout this build supports (spec 13.1). Others were dropped by Phase 0.
@@ -104,6 +127,8 @@ enum NodeConfigField: String, Sendable, Equatable, CaseIterable {
     case bluetoothFixedPin = "bluetooth.fixed_pin"
     case telemetryEnvironmentMeasurement = "telemetry.environment_measurement_enabled"
     case telemetryEnvironmentScreen = "telemetry.environment_screen_enabled"
+    case telemetryDeviceEnabled = "telemetry.device_telemetry_enabled"
+    case telemetryDeviceInterval = "telemetry.device_update_interval"
     case ownerLongName = "owner.long_name"
     case ownerShortName = "owner.short_name"
 
@@ -133,6 +158,8 @@ enum NodeConfigField: String, Sendable, Equatable, CaseIterable {
         case .bluetoothFixedPin: return .uint(s.bluetooth.fixedPin)
         case .telemetryEnvironmentMeasurement: return .bool(s.telemetry.environmentMeasurementEnabled)
         case .telemetryEnvironmentScreen: return .bool(s.telemetry.environmentScreenEnabled)
+        case .telemetryDeviceEnabled: return .bool(s.telemetry.deviceTelemetryEnabled)
+        case .telemetryDeviceInterval: return .uint(s.telemetry.deviceUpdateInterval)
         case .ownerLongName: return .string(s.owner.longName)
         case .ownerShortName: return .string(s.owner.shortName)
         }
@@ -158,6 +185,8 @@ enum NodeConfigField: String, Sendable, Equatable, CaseIterable {
         case (.bluetoothFixedPin, .uint(let v)): s.bluetooth.fixedPin = v
         case (.telemetryEnvironmentMeasurement, .bool(let v)): s.telemetry.environmentMeasurementEnabled = v
         case (.telemetryEnvironmentScreen, .bool(let v)): s.telemetry.environmentScreenEnabled = v
+        case (.telemetryDeviceEnabled, .bool(let v)): s.telemetry.deviceTelemetryEnabled = v
+        case (.telemetryDeviceInterval, .uint(let v)): s.telemetry.deviceUpdateInterval = v
         case (.ownerLongName, .text(let v)): s.owner.longName = String(decoding: v, as: UTF8.self)
         case (.ownerShortName, .text(let v)): s.owner.shortName = String(decoding: v, as: UTF8.self)
         default: preconditionFailure("NodeConfigField \(rawValue) cannot hold \(value)")
@@ -189,6 +218,22 @@ struct NodeConfigChannelWrite: Sendable, Equatable {
     var mergesCurrent = true
 }
 
+/// Section writes carry the planned PIN and channel writes the PSK: a printed plan,
+/// diff or step shows neither (spec 13.2).
+extension NodeConfigSectionWrite: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var description: String {
+        "\(section.operation) \(section.rawValue) (\(settings.map(\.field.rawValue).joined(separator: ", ")))"
+    }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
+extension NodeConfigChannelWrite: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var description: String { "set_channel \(index) \(role) (<redacted>)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
 enum NodeConfigStep: Sendable, Equatable {
     case setChannel(NodeConfigChannelWrite)
     /// Plan form of operation 2; a diff expands it into `disableChannel`s.
@@ -197,6 +242,11 @@ enum NodeConfigStep: Sendable, Equatable {
     case beginEditSettings
     case writeSection(NodeConfigSectionWrite)
     case commitEditSettings
+    /// `AdminMessage.reboot_seconds`: drops an open transaction unsaved (spec 13.4).
+    case reboot(seconds: Int32)
+
+    /// The discard reboot after a failed write inside the transaction.
+    static let discardReboot = NodeConfigStep.reboot(seconds: NodeConfigPlan.discardRebootSeconds)
 
     /// Short name for reports and errors; never contains a secret.
     var label: String {
@@ -207,6 +257,15 @@ enum NodeConfigStep: Sendable, Equatable {
         case .beginEditSettings: return "begin_edit_settings"
         case .writeSection(let w): return "\(w.section.operation) \(w.section.rawValue)"
         case .commitEditSettings: return "commit_edit_settings"
+        case .reboot: return "reboot"
+        }
+    }
+
+    /// Operations 1 and 2: saved at once, before the transaction.
+    var isChannelWrite: Bool {
+        switch self {
+        case .setChannel, .removeChannelsAbove, .disableChannel: return true
+        default: return false
         }
     }
 }
@@ -254,6 +313,20 @@ struct NodeConfigState: Sendable, Equatable {
 
     /// Enough to plan against without guessing.
     var isComplete: Bool { missingChannels.isEmpty && hasOwner }
+
+    /// Spec 13.5: channel 0 carries this crew's name and PSK (bytes; role and the other
+    /// settings do not count). A slot 0 missing from the dump has neither, so never matches.
+    func matchesCrew(_ crewKey: CrewKey) -> Bool {
+        guard let c = channels[0] else { return false }
+        return Array(c.settings.name.utf8) == Array(crewKey.channelName.utf8) && c.settings.psk == crewKey.channelPSK
+    }
+
+    /// The connect cleanup (spec 13.5): operation 2 alone, highest index first, and
+    /// only on this crew's node; nil on any other node.
+    func connectRemovals(crewKey: CrewKey) -> [NodeConfigStep]? {
+        guard matchesCrew(crewKey) else { return nil }
+        return enabledExtraChannels.reversed().map { .disableChannel($0) }
+    }
 }
 
 extension NodeConfigState: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -274,9 +347,18 @@ struct NodeConfigPlan: Sendable, Equatable {
     static let layout = NodeConfigLayout.crewOnly
     /// The US LongFast frequency slot: djb2("LongFast") mod 104 + 1.
     static let usLongFastSlot: UInt32 = 20
+    /// `defaultBLEPin` in the firmware: anyone can guess it.
+    static let firmwareDefaultPin = 123_456
+    static let validPins = 100_000...999_999
+    /// Device telemetry on air every 30 min (spec 13.3 operation 8).
+    static let deviceTelemetryIntervalSecs: UInt32 = 1800
+    /// `reboot_seconds` of the discard reboot (spec 13.4): the node resets this long
+    /// after taking it, without saving.
+    static let discardRebootSeconds: Int32 = 2
 
     let crewChannel: NodeConfigChannelWrite
     let sections: [NodeConfigSectionWrite]
+    /// False only under `developmentKeepNodePin`: the node keeps its own PIN.
     let pinGiven: Bool
     let ownerGiven: Bool
 
@@ -315,6 +397,8 @@ struct NodeConfigPlan: Sendable, Equatable {
             NodeConfigSectionWrite(section: .telemetry, settings: [
                 NodeConfigSetting(field: .telemetryEnvironmentMeasurement, value: .bool(false)),
                 NodeConfigSetting(field: .telemetryEnvironmentScreen, value: .bool(false)),
+                NodeConfigSetting(field: .telemetryDeviceEnabled, value: .bool(true)),
+                NodeConfigSetting(field: .telemetryDeviceInterval, value: .uint(Self.deviceTelemetryIntervalSecs)),
             ]),
         ]
         if let long = options.ownerLongName, let short = options.ownerShortName {
@@ -328,9 +412,15 @@ struct NodeConfigPlan: Sendable, Equatable {
         ownerGiven = options.ownerLongName != nil
     }
 
-    /// Spec 13.2: PIN first, then owner names.
+    /// Spec 13.2: a missing PIN, a bad PIN, then the owner names. The development option
+    /// only allows a missing PIN; a given one is checked as usual.
     static func validate(_ options: NodeConfigOptions) throws {
-        if let pin = options.blePin, !(100_000...999_999).contains(pin) { throw NodeConfigError.badPin }
+        switch options.blePin {
+        case nil:
+            if !options.developmentKeepNodePin { throw NodeConfigError.missingPin }
+        case let pin?:
+            if !validPins.contains(pin) || pin == firmwareDefaultPin { throw NodeConfigError.badPin }
+        }
         switch (options.ownerLongName, options.ownerShortName) {
         case (nil, nil):
             break
@@ -366,6 +456,15 @@ struct NodeConfigPlan: Sendable, Equatable {
         var differs: [String]
         /// Only what differs, in plan order; empty when nothing differs.
         var writes: [NodeConfigStep]
+
+        /// What a client sends when `writes[index]` fails (spec 13.4): the writes up to
+        /// and including it, then the discard reboot if it was `begin_edit_settings` or
+        /// later. A failed channel write ends the run.
+        func sent(failingAt index: Int) -> [NodeConfigStep] {
+            let upTo = Array(writes.prefix(index + 1))
+            guard let failed = upTo.last, !failed.isChannelWrite else { return upTo }
+            return upTo + [.discardReboot]
+        }
     }
 
     func diff(against state: NodeConfigState) -> Diff {
@@ -438,6 +537,8 @@ extension NodeConfigStep {
             admin.beginEditSettings = true
         case .commitEditSettings:
             admin.commitEditSettings = true
+        case .reboot(let seconds):
+            admin.rebootSeconds = seconds
         case .writeSection(let write):
             var next = state
             for setting in write.settings { setting.field.write(setting.value, into: &next) }
@@ -482,7 +583,7 @@ extension NodeConfigStep {
             if let channel = adminMessage(current: state)?.setChannel { next.channels[Int(channel.index)] = channel }
         case .writeSection(let write):
             for setting in write.settings { setting.field.write(setting.value, into: &next) }
-        case .removeChannelsAbove, .beginEditSettings, .commitEditSettings:
+        case .removeChannelsAbove, .beginEditSettings, .commitEditSettings, .reboot:
             break
         }
         return next

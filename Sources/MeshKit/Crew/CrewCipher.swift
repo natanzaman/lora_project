@@ -16,9 +16,11 @@ public struct OpenedEnvelope: Sendable, Equatable, Codable {
 
 /// Seals and opens `FestyEnvelope`s under one crew key (spec sections 3 to 7).
 public struct CrewCipher: Sendable {
-    /// `Constants.DATA_PAYLOAD_LEN`: firmware limit for `Data.payload`.
-    public static let maxPayloadBytes = 233
-    public static let maxTextBytes = 180
+    /// `MAX_ENVELOPE_BYTES` (spec 6.2), the seal guard: the smaller node ceiling (219),
+    /// so an envelope fits however it is sent. Valid bodies stay at 212 or less.
+    public static let maxEnvelopeBytes = min(MeshKit.maxBroadcastPayloadBytes, MeshKit.maxDirectPayloadBytes)
+    /// `MAX_TEXT_BYTES` (spec 5): the largest text whose envelope stays at 212 bytes.
+    public static let maxTextBytes = 160
     public static let maxReceipts = 10
     public static let maxUidBytes = 64
     public static let maxDisplayNameBytes = 32
@@ -39,7 +41,7 @@ public struct CrewCipher: Sendable {
 
     // MARK: Seal
 
-    /// Seals `body` into serialized `FestyEnvelope` bytes (at most 233).
+    /// Seals `body` into serialized `FestyEnvelope` bytes (at most `maxEnvelopeBytes`).
     ///
     /// `nonce == nil` draws a fresh CSPRNG nonce, which is the only correct
     /// production use. An explicit 12-byte `nonce` exists for test vectors
@@ -82,7 +84,7 @@ public struct CrewCipher: Sendable {
         } catch {
             throw EnvelopeError.malformed
         }
-        guard bytes.count <= Self.maxPayloadBytes else { throw EnvelopeError.payloadTooLarge }
+        guard bytes.count <= Self.maxEnvelopeBytes else { throw EnvelopeError.payloadTooLarge }
         return bytes
     }
 

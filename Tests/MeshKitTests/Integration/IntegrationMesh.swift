@@ -838,8 +838,16 @@ final class IntegrationMesh: @unchecked Sendable {
     /// until the first visible effect of that event shows (briefly bounded), the mesh does
     /// not count as quiet, so a slow-to-start task cannot look idle. Gives up after
     /// `maxRounds` (a broken test must not hang) and counts that in `quiesceTimeouts`.
+    ///
+    /// Under `IntegrationSerialExecutor` (the soak runs) none of that guessing is needed:
+    /// it waits until no task is runnable, which no amount of thread contention can fake.
     @discardableResult
     func quiesce(since baseline: Fingerprint? = nil) async -> Bool {
+        if IntegrationSerialExecutor.shared.isInstalled {
+            if await IntegrationSerialExecutor.shared.waitUntilIdle(), fingerprint().drained { return true }
+            lock.withLock { _quiesceTimeouts += 1 }
+            return false
+        }
         let stableRounds = 3, changeRounds = 20, maxRounds = 3_000, idleUndrainedRounds = 200
         var last = fingerprint()
         var waitingForChange = baseline == last

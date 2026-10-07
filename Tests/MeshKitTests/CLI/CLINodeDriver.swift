@@ -77,6 +77,8 @@ final class CLINodeDriver: @unchecked Sendable {
     let node: MockNode
     /// Extra replies for a `ToRadio` (a fake crew peer reacting to what the CLI sent).
     private var peer: (@Sendable (ToRadio) -> [FromRadio])?
+    /// Answers in place of `node` (for example `MockAdminFaults.respond`).
+    private var responder: (@Sendable (ToRadio) -> [MockTransport.Reply])?
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var _toRadio: [ToRadio] = []
@@ -95,6 +97,12 @@ final class CLINodeDriver: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         self.peer = peer
+    }
+
+    func setResponder(_ responder: (@Sendable (ToRadio) -> [MockTransport.Reply])?) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.responder = responder
     }
 
     /// Every `ToRadio` the CLI wrote, in order.
@@ -126,14 +134,14 @@ final class CLINodeDriver: @unchecked Sendable {
     }
 
     private func handle(_ message: ToRadio) async {
-        let currentPeer: (@Sendable (ToRadio) -> [FromRadio])? = {
+        let (currentPeer, currentResponder) = {
             lock.lock()
             defer { lock.unlock() }
             _toRadio.append(message)
-            return peer
+            return (peer, responder)
         }()
         var out = Data()
-        for reply in node.respond(to: message) {
+        for reply in currentResponder?(message) ?? node.respond(to: message) {
             switch reply {
             case .fromRadio(let m): out.append(Self.frame(m))
             case .rawFromRadio(let d): out.append((try? StreamFramer.frame(d)) ?? Data())

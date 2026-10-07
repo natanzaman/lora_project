@@ -81,16 +81,45 @@ final class SessionSendTests: XCTestCase {
         await rig.stop()
     }
 
-    func testPayloadLimitIs233() async throws {
-        XCTAssertEqual(CrewCipher.maxPayloadBytes, 233)
+    /// Spec 6.3: the limit follows the destination, and a refused packet writes nothing.
+    func testPayloadLimitDependsOnTheDestination() async throws {
+        let cases: [(to: UInt32, limit: Int)] = [
+            (MeshKit.broadcastNode, 231), (0x77, 219), (Fixtures.ownNodeNum, 233),
+        ]
+        for (to, limit) in cases {
+            let rig = await SessionRig.make()
+            await rig.startAndWaitReady()
+            let before = rig.sentToRadio.count
+            _ = try await rig.sendPacket([UInt8](repeating: 7, count: limit), to: to)
+            XCTAssertEqual(rig.sentPackets.count, 1, "to \(to)")
+            XCTAssertEqual(payloadOf(rig.sentPackets[0]).count, limit, "to \(to)")
+            let error = await sessionThrownError { try await rig.sendPacket([UInt8](repeating: 7, count: limit + 1), to: to) }
+            XCTAssertEqual(error as? PacketSendError, .payloadTooLarge, "to \(to)")
+            await rig.settle()
+            XCTAssertEqual(rig.sentPackets.count, 1, "to \(to): nothing written")
+            XCTAssertEqual(rig.sentToRadio.count, before + 1, "to \(to): no other write either")
+            await rig.stop()
+        }
+    }
+
+    /// No port is exempt, and nothing above 233 is ever written, to any destination.
+    func testPayloadLimitAppliesToEveryPort() async throws {
         let rig = await SessionRig.make()
         await rig.startAndWaitReady()
-        _ = try await rig.sendPacket([UInt8](repeating: 7, count: 233))
-        XCTAssertEqual(rig.sentPackets.count, 1)
-        XCTAssertEqual(payloadOf(rig.sentPackets[0]).count, 233)
-        let error = await sessionThrownError { try await rig.sendPacket([UInt8](repeating: 7, count: 234)) }
-        XCTAssertEqual(error as? PacketSendError, .payloadTooLarge)
-        XCTAssertEqual(rig.sentPackets.count, 1)
+        for port in [PortNum.textMessageApp.rawValue, PortNum.adminApp.rawValue, MeshKit.privateAppPort] {
+            for (to, size) in [(MeshKit.broadcastNode, 232), (UInt32(0x77), 220), (Fixtures.ownNodeNum, 234)] {
+                let error = await sessionThrownError {
+                    try await rig.session.send(OutgoingPacket(portNum: port, payload: Data(repeating: 1, count: size), to: to))
+                }
+                XCTAssertEqual(error as? PacketSendError, .payloadTooLarge, "port \(port) to \(to)")
+            }
+        }
+        await rig.settle()
+        XCTAssertTrue(rig.sentPackets.isEmpty)
+        XCTAssertEqual(Session.payloadLimit(to: MeshKit.broadcastNode, myNodeNum: 5), 231)
+        XCTAssertEqual(Session.payloadLimit(to: 5, myNodeNum: 5), 233)
+        XCTAssertEqual(Session.payloadLimit(to: 6, myNodeNum: 5), 219)
+        XCTAssertEqual(Session.payloadLimit(to: 0, myNodeNum: 5), 219)
         await rig.stop()
     }
 
@@ -171,7 +200,7 @@ final class SessionSendTests: XCTestCase {
 
     func testRoutingFailuresCarryCodeAndName() async throws {
         let cases: [(Routing.Error, String)] = [
-            (.maxRetransmit, "MAX_RETRANSMIT"), (.noChannel, "NO_CHANNEL"), (.tooLarge, "TOO_LARGE"),
+            (.maxRetransmit, "MAX_RETRANSMIT"), (.noChannel, "NO_CHANNEL"),
         ]
         for (error, name) in cases {
             let rig = await SessionRig.make()
@@ -184,6 +213,110 @@ final class SessionSendTests: XCTestCase {
             await rig.stop()
         }
         XCTAssertEqual(Routing.Error.maxRetransmit.rawValue, 5)
+    }
+
+    /// Spec 6.1/6.3: TOO_LARGE from our own node is permanent and gets its own outcome.
+    func testTooLargeFromOwnNodeIsTooLarge() async throws {
+        XCTAssertEqual(Routing.Error.tooLarge.rawValue, 7)
+        let rig = await SessionRig.make()
+        rig.node.ackPolicy = .manual
+        await rig.startAndWaitReady()
+        let id = try await rig.sendPacket()
+        await sessionAssertTrue(await rig.senderEvents.waitForOutcome(id, .handedToNode))
+        rig.emit(rig.node.fail(packetId: id, error: .tooLarge, from: Fixtures.ownNodeNum))
+        await sessionAssertTrue(await rig.senderEvents.waitForOutcome(id, .tooLarge))
+        XCTAssertEqual(rig.senderEvents.outcomes(for: id), [.handedToNode, .tooLarge])
+        // Final: the packet is no longer pending.
+        rig.emit([.fromRadio(Fixtures.routingAck(requestId: id))])
+        await sessionAssertTrue(await rig.events.waitForLog("unknown packet \(id)"))
+        XCTAssertEqual(rig.senderEvents.outcomes(for: id), [.handedToNode, .tooLarge])
+        await rig.stop()
+    }
+
+    /// A node with smaller ceilings than ours: its TOO_LARGE ends the packet once, in
+    /// either order of `QueueStatus.res` 7 and the routing packet (spec 6.1).
+    func testSmallerNodeCeilingEndsInOneTooLargeInEitherOrder() async throws {
+        for routingFirst in [false, true] {
+            let rig = await SessionRig.make()
+            rig.node.broadcastPayloadLimit = 100
+            rig.node.directPayloadLimit = 90
+            rig.node.tooLargeRoutingFirst = routingFirst
+            await rig.startAndWaitReady()
+            let broadcast = try await rig.sendPacket([UInt8](repeating: 1, count: 101))
+            let direct = try await rig.sendPacket([UInt8](repeating: 1, count: 91), to: 0x77)
+            let receipt = try await rig.sendPacket([UInt8](repeating: 1, count: 101), wantAck: false)
+            let fits = try await rig.sendPacket([UInt8](repeating: 1, count: 100), wantAck: false)
+            // One pump handles replies in order: both signals of the first three are in by now.
+            await sessionAssertTrue(await rig.senderEvents.waitForOutcome(fits, .handedToNode))
+            for id in [broadcast, direct, receipt] {
+                XCTAssertEqual(rig.senderEvents.outcomes(for: id), [.tooLarge], "routingFirst \(routingFirst)")
+            }
+            XCTAssertEqual(rig.senderEvents.outcomes(for: fits), [.handedToNode])
+            await rig.stop()
+        }
+    }
+
+    /// `QueueStatus.res` 7 is the TOO_LARGE result, not a refusal (spec 6.3 and 11).
+    func testQueueStatusTooLargeIsTooLargeAndTheLaterRoutingResultIsIgnored() async throws {
+        let rig = await SessionRig.make()
+        rig.node.sendsQueueStatus = false
+        rig.node.ackPolicy = .manual
+        await rig.startAndWaitReady()
+        let id = try await rig.sendPacket()
+        rig.emit(queueStatusReply(free: 5, res: 7, id: id))
+        await sessionAssertTrue(await rig.senderEvents.waitForOutcome(id, .tooLarge))
+        rig.emit(rig.node.fail(packetId: id, error: .tooLarge))
+        await sessionAssertTrue(await rig.events.waitForLog("unknown packet \(id)"))
+        XCTAssertEqual(rig.senderEvents.outcomes(for: id), [.tooLarge])
+        // Another non-zero res is still a refusal.
+        let other = try await rig.sendPacket()
+        rig.emit(queueStatusReply(free: 5, res: 3, id: other))
+        await sessionAssertTrue(await rig.senderEvents.waitForOutcome(other, .rejectedByNode(code: 3)))
+        await rig.stop()
+    }
+
+    func testRoutingTooLargeFirstThenQueueStatusResSevenIsOneResult() async throws {
+        let rig = await SessionRig.make()
+        rig.node.sendsQueueStatus = false
+        rig.node.ackPolicy = .manual
+        await rig.startAndWaitReady()
+        let id = try await rig.sendPacket()
+        rig.emit(rig.node.fail(packetId: id, error: .tooLarge))
+        await sessionAssertTrue(await rig.senderEvents.waitForOutcome(id, .tooLarge))
+        rig.emit(queueStatusReply(free: 5, res: 7, id: id))
+        await sessionAssertTrue(await eventually { rig.events.queueStatuses.count >= 1 })
+        await rig.settle()
+        XCTAssertEqual(rig.senderEvents.outcomes(for: id), [.tooLarge])
+        // The late status still counts for the queue: the next send goes out.
+        _ = try await rig.sendPacket()
+        XCTAssertEqual(rig.sentPackets.count, 2)
+        await rig.stop()
+    }
+
+    /// Above the ToRadio ceiling the firmware answers nothing at all (spec 6.1).
+    func testMockNodeDropsOversizedToRadioSilently() async throws {
+        let rig = await SessionRig.make()
+        rig.node.toRadioPayloadLimit = 50
+        await rig.startAndWaitReady()
+        let id = try await rig.sendPacket([UInt8](repeating: 1, count: 51))
+        await rig.settle()
+        XCTAssertEqual(rig.node.packetsReceived.count, 1)
+        XCTAssertTrue(rig.node.pendingPacketIds.isEmpty)
+        XCTAssertEqual(rig.senderEvents.outcomes(for: id), [])
+        await rig.stop()
+    }
+
+    func testTooLargeFromAnotherNodeIsAnOrdinaryFailure() async throws {
+        let rig = await SessionRig.make()
+        rig.node.ackPolicy = .manual
+        await rig.startAndWaitReady()
+        let id = try await rig.sendPacket(to: 0x77)
+        await sessionAssertTrue(await rig.senderEvents.waitForOutcome(id, .handedToNode))
+        rig.emit(rig.node.fail(packetId: id, error: .tooLarge, from: 0x77))
+        let failed = PacketOutcome.failed(code: Routing.Error.tooLarge.rawValue, name: "TOO_LARGE")
+        await sessionAssertTrue(await rig.senderEvents.waitForOutcome(id, failed))
+        XCTAssertEqual(rig.senderEvents.outcomes(for: id), [.handedToNode, failed])
+        await rig.stop()
     }
 
     func testRoutingResultsAreNotEmittedAsPackets() async throws {

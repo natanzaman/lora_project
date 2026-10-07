@@ -6,7 +6,7 @@
 #   CHECK_SKIP_IOS=1 tools/check.sh   # skip the iOS Simulator build
 #
 # Steps: Swift build with zero warnings (library, CLI and tests, -warnings-as-errors),
-# swift test N times, iOS Simulator library build with zero warnings in Sources/,
+# swift test N times (the soak sweep only in the first), iOS Simulator library build with zero warnings in Sources/,
 # Python vector checker and unit tests, secret scan of tracked files, and
 # festy_app untouched. Logs go to .build-check/logs/.
 set -u -o pipefail
@@ -40,15 +40,23 @@ else
     fail "swift build (see $LOGS/build.log)"
 fi
 
-# 2. Tests, several runs to catch flakiness.
-step "swift test x$RUNS"
+# 2. Tests, several runs to catch flakiness. The 200-seed soak sweep is already a
+# statistical test over many runs, so only run 1 includes it.
+SWEEP="IntegrationSoakSweepTests"
+step "swift test x$RUNS ($SWEEP in run 1 only)"
 test_ok=1
 for i in $(seq 1 "$RUNS"); do
     log="$LOGS/test-$i.log"
-    if swift test --scratch-path "$SCRATCH" -Xswiftc -warnings-as-errors >"$log" 2>&1; then
+    skip=()
+    if [ "$i" != "1" ]; then skip=(--skip "$SWEEP"); fi
+    if swift test --scratch-path "$SCRATCH" -Xswiftc -warnings-as-errors ${skip[@]+"${skip[@]}"} >"$log" 2>&1; then
         summary=$(grep -E "Executed [0-9]+ tests" "$log" | tail -1 | sed 's/^[[:space:]]*//')
         echo "    run $i: $summary"
         if ! grep -qE "with 0 failures" <<<"$summary"; then test_ok=0; fi
+        if [ "$i" = "1" ] && ! grep -qE "Test Suite '$SWEEP' passed" "$log"; then
+            echo "    run 1: $SWEEP did not run"
+            test_ok=0
+        fi
     else
         echo "    run $i: FAILED"
         grep -E "error:|failed" "$log" | head -20

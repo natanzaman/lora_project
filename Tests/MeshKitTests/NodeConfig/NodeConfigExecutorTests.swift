@@ -7,7 +7,9 @@ import XCTest
 /// No real node: everything here is UNVERIFIED on hardware.
 final class NodeConfigExecutorTests: XCTestCase {
     private let crewKey = try! CrewKey(bytes: Data((0..<32).map { UInt8($0) }))
+    private let otherCrewKey = try! CrewKey(bytes: Data((0..<32).map { UInt8(0xFF - $0) }))
     private let pin = 100_000 + 4711
+    private var options: NodeConfigOptions { NodeConfigOptions(blePin: pin) }
 
     private func makeRig(_ configure: (MockNode) -> Void = { _ in }) async -> (SessionRig, NodeConfigExecutor) {
         let rig = await SessionRig.make()
@@ -17,45 +19,27 @@ final class NodeConfigExecutorTests: XCTestCase {
         return (rig, executor)
     }
 
-    /// Runs `body` while advancing the manual clock in small steps (reconnect
-    /// backoff and timeouts sleep on it), until it finishes.
     private func driving<T: Sendable>(
-        _ rig: SessionRig, stepMs: Int64 = 250, maxSteps: Int = 2000, _ body: @escaping @Sendable () async throws -> T
+        _ rig: SessionRig, stepMs: Int64 = 250, _ body: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        let task = Task { try await body() }
-        let done = DoneFlag()
-        let driver = Task {
-            for _ in 0..<maxSteps {
-                if done.value { return }
-                await rig.clock.advance(byMs: stepMs)
-                try? await Task.sleep(nanoseconds: 1_000_000)
-            }
-        }
-        defer { driver.cancel() }
-        let result = await task.result
-        done.value = true
-        return try result.get()
+        try await nodeConfigDriving(rig, stepMs: stepMs, body)
     }
 
-    private func adminVariants(_ node: MockNode) -> [String] {
-        node.adminReceived.map { admin in
-            switch admin.payloadVariant {
-            case .setChannel(let c)?: return "set_channel \(c.index) \(SessionProtoNames.channelRole(c.role))"
-            case .beginEditSettings?: return "begin"
-            case .commitEditSettings?: return "commit"
-            case .setConfig(let c)?:
-                switch c.payloadVariant {
-                case .device?: return "config device"
-                case .lora?: return "config lora"
-                case .position?: return "config position"
-                case .bluetooth?: return "config bluetooth"
-                default: return "config other"
-                }
-            case .setModuleConfig?: return "module telemetry"
-            case .setOwner?: return "owner"
-            default: return "other"
-            }
+    private func adminVariants(_ node: MockNode) -> [String] { nodeConfigAdminNames(node.adminReceived) }
+
+    /// The node's channel 0 is `key`'s crew channel, plus SECONDARY channels at `extras`.
+    private static func crewNode(_ node: MockNode, key: CrewKey, extras: [Int] = []) {
+        var fw = node.firmware
+        fw.channels[0] = Channel()
+        NodeConfigStep.apply(
+            NodeConfigChannelWrite(index: 0, role: .primary, name: key.channelName, psk: key.channelPSK, positionPrecision: 32),
+            to: &fw.channels[0])
+        for i in extras {
+            fw.channels[i].role = .secondary
+            fw.channels[i].settings.name = "x\(i)"
+            fw.channels[i].settings.psk = Data([0x01])
         }
+        node.firmware = fw
     }
 
     // MARK: apply
@@ -63,13 +47,14 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testFactoryNodeIsConfiguredChannelsFirstAndReadsBackClean() async throws {
         let (rig, executor) = await makeRig()
         await rig.startAndWaitReady()
-        let report = try await driving(rig) { [crewKey, pin] in
-            try await executor.apply(crewKey: crewKey, options: NodeConfigOptions(blePin: pin))
+        let report = try await driving(rig) { [crewKey, options] in
+            try await executor.apply(crewKey: crewKey, options: options)
         }
         XCTAssertEqual(report.differs, [
             "channel[0].name", "channel[0].psk", "channel[0].position_precision", "lora.channel_num",
             "position.position_broadcast_secs", "position.broadcast_smart_minimum_distance", "bluetooth.fixed_pin",
-            "telemetry.environment_screen_enabled",
+            "telemetry.environment_screen_enabled", "telemetry.device_telemetry_enabled",
+            "telemetry.device_update_interval",
         ])
         XCTAssertEqual(report.written, [
             "set_channel 0", "begin_edit_settings", "set_config lora", "set_config position", "set_config bluetooth",
@@ -77,6 +62,7 @@ final class NodeConfigExecutorTests: XCTestCase {
         ])
         XCTAssertEqual(report.remaining, [])
         XCTAssertTrue(report.isConfigured)
+        XCTAssertFalse(report.developmentKeepNodePin)
         XCTAssertEqual(adminVariants(rig.node), [
             "set_channel 0 PRIMARY", "begin", "config lora", "config position", "config bluetooth",
             "module telemetry", "commit",
@@ -87,9 +73,12 @@ final class NodeConfigExecutorTests: XCTestCase {
         XCTAssertEqual(fw.position.positionBroadcastSecs, 600, "the boot check must not have raised it")
         XCTAssertEqual(fw.lora.channelNum, 20)
         XCTAssertEqual(fw.bluetooth.fixedPin, UInt32(pin))
+        XCTAssertTrue(fw.telemetry.deviceTelemetryEnabled)
+        XCTAssertEqual(fw.telemetry.deviceUpdateInterval, 1800)
+        XCTAssertNil(fw.saved, "committed")
         // Writes replace whole messages: what the plan does not name survives.
         XCTAssertEqual(fw.lora.txPower, 30)
-        XCTAssertEqual(fw.telemetry.deviceUpdateInterval, 1800)
+        XCTAssertEqual(fw.device.nodeInfoBroadcastSecs, 10800)
         // set_config/set_channel are admin packets to our own node on channel 0, no ack.
         for p in rig.node.packetsReceived where p.decoded.portnum == .adminApp {
             XCTAssertEqual(p.to, rig.ownNum)
@@ -103,9 +92,9 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testSecondApplyWritesNothing() async throws {
         let (rig, executor) = await makeRig()
         await rig.startAndWaitReady()
-        _ = try await driving(rig) { [crewKey] in try await executor.apply(crewKey: crewKey) }
+        _ = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
         let count = rig.node.adminReceived.count
-        let report = try await driving(rig) { [crewKey] in try await executor.apply(crewKey: crewKey) }
+        let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
         XCTAssertEqual(report, NodeConfigReport())
         XCTAssertEqual(rig.node.adminReceived.count, count)
     }
@@ -128,7 +117,7 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testCoercedIntervalShowsUpInTheReadback() async throws {
         let (rig, executor) = await makeRig()
         await rig.startAndWaitReady()
-        _ = try await driving(rig) { [crewKey] in try await executor.apply(crewKey: crewKey) }
+        _ = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
         // Something sets the public channel back; the next boot coerces.
         var fw = rig.node.firmware
         fw.channels[0] = MockFirmware.factory().channels[0]
@@ -137,7 +126,7 @@ final class NodeConfigExecutorTests: XCTestCase {
         rig.emit(rig.node.restart(.inPlace))
         try await Task.sleep(nanoseconds: 50_000_000)
         await rig.waitReady()
-        let report = try await executor.check(crewKey: crewKey)
+        let report = try await executor.check(crewKey: crewKey, options: options)
         XCTAssertTrue(report.differs.contains("position.position_broadcast_secs"))
         XCTAssertTrue(report.checkOnly)
     }
@@ -146,7 +135,7 @@ final class NodeConfigExecutorTests: XCTestCase {
         let (rig, executor) = await makeRig()
         await rig.startAndWaitReady()
         let before = rig.sentToRadio.count
-        let report = try await executor.check(crewKey: crewKey, options: NodeConfigOptions(blePin: pin))
+        let report = try await executor.check(crewKey: crewKey, options: options)
         XCTAssertTrue(report.checkOnly)
         XCTAssertEqual(report.remaining, report.differs)
         XCTAssertFalse(report.differs.isEmpty)
@@ -156,19 +145,11 @@ final class NodeConfigExecutorTests: XCTestCase {
     }
 
     func testExtraChannelsAreRemovedHighestFirst() async throws {
-        let (rig, executor) = await makeRig { node in
-            var fw = node.firmware
-            for i in [1, 2, 5] {
-                fw.channels[i].role = .secondary
-                fw.channels[i].settings.name = "x\(i)"
-                fw.channels[i].settings.psk = Data([0x01])
-            }
-            node.firmware = fw
-        }
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.crewKey, extras: [1, 2, 5]) }
         await rig.startAndWaitReady()
-        let report = try await driving(rig) { [crewKey] in try await executor.apply(crewKey: crewKey) }
-        XCTAssertEqual(Array(adminVariants(rig.node).prefix(4)), [
-            "set_channel 0 PRIMARY", "set_channel 5 DISABLED", "set_channel 2 DISABLED", "set_channel 1 DISABLED",
+        let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
+        XCTAssertEqual(Array(adminVariants(rig.node).prefix(3)), [
+            "set_channel 5 DISABLED", "set_channel 2 DISABLED", "set_channel 1 DISABLED",
         ])
         XCTAssertEqual(report.remaining, [])
         XCTAssertEqual(rig.node.firmware.channels.filter { $0.role != .disabled }.map(\.index), [0])
@@ -179,7 +160,7 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testCommitThatDropsTheLinkReconnectsAndReadsBack() async throws {
         let (rig, executor) = await makeRig { $0.adminReboot = .dropLink }
         await rig.startAndWaitReady()
-        let report = try await driving(rig) { [crewKey] in try await executor.apply(crewKey: crewKey) }
+        let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
         XCTAssertEqual(report.remaining, [])
         XCTAssertGreaterThanOrEqual(rig.transport.connectCount, 2)
     }
@@ -187,7 +168,7 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testBLEStyleCommitWithoutQueueStatusStillSucceeds() async throws {
         let (rig, executor) = await makeRig { $0.adminReboot = .dropLinkBeforeStatus }
         await rig.startAndWaitReady()
-        let report = try await driving(rig) { [crewKey] in try await executor.apply(crewKey: crewKey) }
+        let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
         XCTAssertEqual(report.remaining, [])
         XCTAssertEqual(report.written.last, "commit_edit_settings")
     }
@@ -195,7 +176,9 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testNodeThatNeverRebootsIsReReadInPlace() async throws {
         let (rig, executor) = await makeRig { $0.adminReboot = .never }
         await rig.startAndWaitReady()
-        let report = try await driving(rig, stepMs: 1000) { [crewKey] in try await executor.apply(crewKey: crewKey) }
+        let report = try await driving(rig, stepMs: 1000) { [crewKey, options] in
+            try await executor.apply(crewKey: crewKey, options: options)
+        }
         XCTAssertEqual(report.remaining, [])
         XCTAssertEqual(rig.node.wantConfigNonces.count, 2)
     }
@@ -203,7 +186,7 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testOnlyChannelChangesAreReadBackWithoutAReboot() async throws {
         let (rig, executor) = await makeRig()
         await rig.startAndWaitReady()
-        _ = try await driving(rig) { [crewKey] in try await executor.apply(crewKey: crewKey) }
+        _ = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
         var fw = rig.node.firmware
         fw.channels[0].settings.uplinkEnabled = true
         rig.node.firmware = fw
@@ -211,7 +194,7 @@ final class NodeConfigExecutorTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
         await rig.waitReady()
         let reboots = rig.node.rebootCount
-        let report = try await driving(rig) { [crewKey] in try await executor.apply(crewKey: crewKey) }
+        let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
         XCTAssertEqual(report.written, ["set_channel 0"])
         XCTAssertEqual(report.remaining, [])
         XCTAssertEqual(rig.node.rebootCount, reboots)
@@ -220,8 +203,8 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testRefusedWriteFails() async throws {
         let (rig, executor) = await makeRig { $0.adminRejectWith = 3 }
         await rig.startAndWaitReady()
-        let error = await sessionThrownError { [crewKey] in
-            try await self.driving(rig) { try await executor.apply(crewKey: crewKey) }
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig) { try await executor.apply(crewKey: crewKey, options: options) }
         }
         XCTAssertEqual(error as? NodeConfigError, .writeRejected(step: "set_channel 0", code: 3))
     }
@@ -229,8 +212,8 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testMissingQueueStatusTimesOut() async throws {
         let (rig, executor) = await makeRig { $0.adminSilent = true }
         await rig.startAndWaitReady()
-        let error = await sessionThrownError { [crewKey] in
-            try await self.driving(rig, stepMs: 1000) { try await executor.apply(crewKey: crewKey) }
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig, stepMs: 1000) { try await executor.apply(crewKey: crewKey, options: options) }
         }
         XCTAssertEqual(error as? NodeConfigError, .timedOut("no QueueStatus for set_channel 0"))
     }
@@ -242,7 +225,9 @@ final class NodeConfigExecutorTests: XCTestCase {
             node.firmware = fw
         }
         await rig.startAndWaitReady()
-        let report = try await driving(rig, stepMs: 1000) { [crewKey] in try await executor.apply(crewKey: crewKey) }
+        let report = try await driving(rig, stepMs: 1000) { [crewKey, options] in
+            try await executor.apply(crewKey: crewKey, options: options)
+        }
         XCTAssertEqual(report.remaining, report.differs)
         XCTAssertFalse(report.isConfigured)
     }
@@ -254,8 +239,9 @@ final class NodeConfigExecutorTests: XCTestCase {
             node.firmware = fw
         }
         await rig.startAndWaitReady()
-        let report = try await driving(rig) { [crewKey] in
-            try await executor.apply(crewKey: crewKey, options: NodeConfigOptions(ownerLongName: "Crew A", ownerShortName: "CA"))
+        let report = try await driving(rig) { [crewKey, pin] in
+            try await executor.apply(
+                crewKey: crewKey, options: NodeConfigOptions(blePin: pin, ownerLongName: "Crew A", ownerShortName: "CA"))
         }
         XCTAssertTrue(report.remaining.contains("channel[0].psk"))
         // set_owner keeps the node's other User fields.
@@ -266,25 +252,64 @@ final class NodeConfigExecutorTests: XCTestCase {
         XCTAssertEqual(owner.map(\.hwModel), [.trackerT1000E])
     }
 
+    func testNotReadyWithoutASession() async throws {
+        let (_, executor) = await makeRig()
+        let error = await sessionThrownError { [crewKey, options] in try await executor.check(crewKey: crewKey, options: options) }
+        XCTAssertEqual(error as? NodeConfigError, .notReady)
+    }
+
+    // MARK: Inputs and the PIN (spec 13.2)
+
     func testBadInputsFailBeforeTouchingTheNode() async throws {
         let (rig, executor) = await makeRig()
         await rig.startAndWaitReady()
         let before = rig.sentToRadio.count
-        let badPin = await sessionThrownError { [crewKey] in
-            try await executor.apply(crewKey: crewKey, options: NodeConfigOptions(blePin: 99_999))
+        let cases: [(NodeConfigOptions, NodeConfigError)] = [
+            (NodeConfigOptions(), .missingPin),
+            (NodeConfigOptions(ownerLongName: "A", ownerShortName: "A"), .missingPin),
+            (NodeConfigOptions(ownerLongName: "only long"), .missingPin),
+            (NodeConfigOptions(blePin: 99_999), .badPin),
+            (NodeConfigOptions(blePin: 123_456), .badPin),
+            (NodeConfigOptions(blePin: 123_456, developmentKeepNodePin: true), .badPin),
+            (NodeConfigOptions(blePin: pin, ownerLongName: "only long"), .badOwnerName),
+            (NodeConfigOptions(ownerLongName: "only long", developmentKeepNodePin: true), .badOwnerName),
+        ]
+        for (options, expected) in cases {
+            let apply = await sessionThrownError { [crewKey] in try await executor.apply(crewKey: crewKey, options: options) }
+            XCTAssertEqual(apply as? NodeConfigError, expected, "\(options)")
+            let check = await sessionThrownError { [crewKey] in try await executor.check(crewKey: crewKey, options: options) }
+            XCTAssertEqual(check as? NodeConfigError, expected, "\(options)")
         }
-        XCTAssertEqual(badPin as? NodeConfigError, .badPin)
-        let badOwner = await sessionThrownError { [crewKey] in
-            try await executor.apply(crewKey: crewKey, options: NodeConfigOptions(ownerLongName: "only long"))
-        }
-        XCTAssertEqual(badOwner as? NodeConfigError, .badOwnerName)
         XCTAssertEqual(rig.sentToRadio.count, before)
+        XCTAssertTrue(rig.node.adminReceived.isEmpty)
     }
 
-    func testNotReadyWithoutASession() async throws {
-        let (_, executor) = await makeRig()
-        let error = await sessionThrownError { [crewKey] in try await executor.check(crewKey: crewKey) }
-        XCTAssertEqual(error as? NodeConfigError, .notReady)
+    func testDevelopmentOptionKeepsTheNodePinAndIsReported() async throws {
+        let (rig, executor) = await makeRig()
+        await rig.startAndWaitReady()
+        let factoryPin = rig.node.firmware.bluetooth.fixedPin
+        let dev = NodeConfigOptions(developmentKeepNodePin: true)
+        XCTAssertTrue("\(dev)".contains("developmentKeepNodePin: true"), "\(dev)")
+        let check = try await executor.check(crewKey: crewKey, options: dev)
+        XCTAssertTrue(check.developmentKeepNodePin)
+        XCTAssertFalse(check.differs.contains("bluetooth.fixed_pin"))
+        let report = try await driving(rig) { [crewKey] in try await executor.apply(crewKey: crewKey, options: dev) }
+        XCTAssertTrue(report.developmentKeepNodePin)
+        XCTAssertTrue(report.isConfigured)
+        XCTAssertEqual(rig.node.firmware.bluetooth.mode, .fixedPin)
+        XCTAssertEqual(rig.node.firmware.bluetooth.fixedPin, factoryPin, "the node keeps its own PIN")
+
+        // A PIN given with the option is used.
+        let withPin = try await driving(rig) { [crewKey, pin] in
+            try await executor.apply(crewKey: crewKey, options: NodeConfigOptions(blePin: pin, developmentKeepNodePin: true))
+        }
+        XCTAssertFalse(withPin.developmentKeepNodePin)
+        XCTAssertEqual(withPin.differs, ["bluetooth.fixed_pin"])
+        XCTAssertEqual(rig.node.firmware.bluetooth.fixedPin, UInt32(pin))
+
+        // The option applies to one call: nothing remembers it.
+        let next = await sessionThrownError { [crewKey] in try await executor.apply(crewKey: crewKey, options: NodeConfigOptions()) }
+        XCTAssertEqual(next as? NodeConfigError, .missingPin)
     }
 
     // MARK: Secrets
@@ -292,38 +317,90 @@ final class NodeConfigExecutorTests: XCTestCase {
     func testStateAndOptionsNeverPrintSecrets() async throws {
         let (rig, executor) = await makeRig()
         await rig.startAndWaitReady()
-        _ = try await driving(rig) { [crewKey, pin] in
-            try await executor.apply(crewKey: crewKey, options: NodeConfigOptions(blePin: pin))
+        let report = try await driving(rig) { [crewKey, options] in
+            try await executor.apply(crewKey: crewKey, options: options)
         }
         let snapshot = await rig.session.nodeConfigState()
         let state = try XCTUnwrap(snapshot)
         let pskHex = crewKey.channelPSK.map { String(format: "%02x", $0) }.joined()
-        for text in ["\(state)", String(reflecting: state), "\(NodeConfigOptions(blePin: pin))",
-                     String(reflecting: NodeConfigOptions(blePin: pin))] {
-            XCTAssertFalse(text.contains(pskHex))
-            XCTAssertFalse(text.contains(String(pin)))
+        let reportJSON = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
+        for text in ["\(state)", String(reflecting: state), "\(options)", String(reflecting: options),
+                     "\(NodeConfigOptions(blePin: pin, developmentKeepNodePin: true))", "\(report)", reportJSON] {
+            XCTAssertFalse(text.contains(pskHex), text)
+            XCTAssertFalse(text.contains(String(pin)), text)
         }
         XCTAssertTrue(Mirror(reflecting: state).children.isEmpty)
+        XCTAssertTrue(Mirror(reflecting: options).children.isEmpty)
         // Session logs carry no admin payloads.
         for log in rig.events.logs { XCTAssertFalse(log.contains(String(pin)), log) }
     }
 
-    // MARK: Connect guard (spec 13.5)
-
-    func testConnectGuardRemovesExtraChannelsAfterEveryHandshake() async throws {
+    /// Spec 13.2: the node's stored `fixed_pin` from the dump is as secret as ours.
+    func testTheNodesStoredPinIsNeverShown() async throws {
+        let stored = 987_654
         let (rig, executor) = await makeRig { node in
             var fw = node.firmware
-            fw.channels[2].role = .secondary
-            fw.channels[2].settings.psk = Data([0x01])
+            fw.bluetooth.fixedPin = UInt32(stored)
             node.firmware = fw
         }
-        let events = SessionCollector(await executor.startConnectGuard())
+        await rig.startAndWaitReady()
+        let snapshot = await rig.session.nodeConfigState()
+        let state = try XCTUnwrap(snapshot)
+        XCTAssertEqual(state.bluetooth.fixedPin, UInt32(stored))
+        let check = try await executor.check(crewKey: crewKey, options: options)
+        XCTAssertTrue(check.differs.contains("bluetooth.fixed_pin"))
+        let devCheck = try await executor.check(crewKey: crewKey, options: NodeConfigOptions(developmentKeepNodePin: true))
+        XCTAssertFalse(devCheck.differs.contains("bluetooth.fixed_pin"))
+        let plan = try NodeConfigPlan(crewKey: crewKey, options: options)
+        let diff = plan.diff(against: state)
+        XCTAssertTrue(diff.writes.contains { if case .writeSection(let w) = $0 { w.section == .bluetooth } else { false } })
+        var dumped = ""
+        dump(diff, to: &dumped)
+        var texts = ["\(state)", String(reflecting: state), "\(plan)", String(reflecting: plan), "\(diff)",
+                     String(reflecting: diff), dumped] + rig.events.logs
+        for report in [check, devCheck] {
+            texts += ["\(report)", String(reflecting: report), String(decoding: try JSONEncoder().encode(report), as: UTF8.self)]
+        }
+        let pskHex = crewKey.channelPSK.map { String(format: "%02x", $0) }.joined()
+        for text in texts {
+            XCTAssertFalse(text.contains(String(stored)), text)
+            XCTAssertFalse(text.contains(String(pin)), text)
+            XCTAssertFalse(text.contains(pskHex), text)
+        }
+    }
+
+    /// The bluetooth write (which carries the PIN) failing: neither the error nor any
+    /// log line shows the PIN.
+    func testFailedPinWriteNeverShowsThePin() async throws {
+        let (rig, executor) = await makeRig()
+        // set_channel 0, begin, lora, position, bluetooth.
+        let faults = MockAdminFaults(node: rig.node, failAt: 4, fault: .reject(3))
+        faults.install(on: rig.transport)
+        await rig.startAndWaitReady()
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig) { try await executor.apply(crewKey: crewKey, options: options) }
+        }
+        let e = try XCTUnwrap(error as? NodeConfigError)
+        guard case .transactionDiscarded(let step, _, _) = e else { return XCTFail("\(e)") }
+        XCTAssertEqual(step, "set_config bluetooth")
+        XCTAssertEqual(faults.sent[4].setConfig.bluetooth.fixedPin, UInt32(pin), "the write did carry it")
+        for text in ["\(e)", String(reflecting: e), e.localizedDescription] + rig.events.logs {
+            XCTAssertFalse(text.contains(String(pin)), text)
+        }
+    }
+
+    // MARK: Crew match gate (spec 13.5)
+
+    func testConnectGuardRemovesExtraChannelsOnACrewNodeHighestFirst() async throws {
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.crewKey, extras: [2, 6]) }
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
         await rig.startAndWaitReady()
         await sessionWaitFor { events.items.count >= 1 }
         guard case .removed(let report)? = events.items.first else { return XCTFail("\(events.items)") }
-        XCTAssertEqual(report.differs, ["channel[2].role"])
+        XCTAssertEqual(report.differs, ["channel[2].role", "channel[6].role"])
+        XCTAssertEqual(report.written, ["set_channel 6 DISABLED", "set_channel 2 DISABLED"])
         XCTAssertEqual(report.remaining, [])
-        XCTAssertEqual(rig.node.firmware.channels[2].role, .disabled)
+        XCTAssertEqual(adminVariants(rig.node), ["set_channel 6 DISABLED", "set_channel 2 DISABLED"])
 
         // A crash during an SOS: the public channel is there at the next connect.
         var fw = rig.node.firmware
@@ -331,11 +408,336 @@ final class NodeConfigExecutorTests: XCTestCase {
         NodeConfigStep.apply(NodeConfigSOS.add, to: &fw.channels[1])
         rig.node.firmware = fw
         rig.emit(rig.node.restart(.inPlace))
+        await sessionWaitFor { events.items.contains { if case .removed(let r) = $0 { r.differs == ["channel[1].role"] } else { false } } }
+        await sessionWaitFor { rig.node.firmware.channels[1].role == .disabled }
+        await executor.stopConnectGuard()
+    }
+
+    func testConnectGuardLeavesAnotherCrewsNodeAlone() async throws {
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.otherCrewKey, extras: [1, 3]) }
+        let before = rig.node.firmware
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
+        await rig.startAndWaitReady()
+        await sessionWaitFor { events.items.count >= 1 }
+        XCTAssertEqual(events.items.first, .notConfiguredForCrew)
+        let removal = await sessionThrownError { [crewKey] in try await executor.removeExtraChannels(crewKey: crewKey) }
+        XCTAssertEqual(removal as? NodeConfigError, .notConfiguredForCrew)
+        // Check-only writes nothing either.
+        let check = try await executor.check(crewKey: crewKey, options: options)
+        XCTAssertTrue(check.differs.contains("channel[1].role"))
+        await executor.stopConnectGuard()
+        XCTAssertTrue(rig.node.adminReceived.isEmpty)
+        XCTAssertEqual(rig.node.firmware, before)
+    }
+
+    func testConnectGuardLeavesAFactoryNodeAlone() async throws {
+        let (rig, executor) = await makeRig()
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
+        await rig.startAndWaitReady()
+        await sessionWaitFor { events.items.count >= 1 }
+        XCTAssertEqual(events.items, [.notConfiguredForCrew])
+        await executor.stopConnectGuard()
+        XCTAssertTrue(rig.node.adminReceived.isEmpty)
+    }
+
+    /// Spec 13.4: a pending discard reboot is the first write after the reconnect; the
+    /// guard's check runs only after the reboot's handshake, on the saved state.
+    func testConnectGuardWaitsForThePendingDiscardReboot() async throws {
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.crewKey) }
+        // begin, lora, position (the link drops), bluetooth, telemetry, commit.
+        let faults = MockAdminFaults(node: rig.node, failAt: 2, fault: .dropLink)
+        faults.onFail { [node = rig.node] in
+            // Another client adds a channel while our link is down; it is saved.
+            var fw = node.firmware
+            fw.channels[3].role = .secondary
+            fw.channels[3].settings.name = "x3"
+            fw.channels[3].settings.psk = Data([0x01])
+            fw.saved?.channels[3] = fw.channels[3]
+            node.firmware = fw
+        }
+        faults.install(on: rig.transport)
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
+        await rig.startAndWaitReady()
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig) { try await executor.apply(crewKey: crewKey, options: options) }
+        }
+        XCTAssertEqual(
+            error as? NodeConfigError,
+            .transactionDiscarded(step: "set_config position", reason: "link lost", rebootConfirmed: true))
+        await sessionWaitFor { events.items.contains { if case .removed = $0 { true } else { false } } }
+        guard case .removed(let report)? = events.items.first(where: { if case .removed = $0 { true } else { false } })
+        else { return XCTFail("\(events.items)") }
+        XCTAssertEqual(report.differs, ["channel[3].role"])
+        XCTAssertEqual(rig.transport.connectCount, 2)
+        XCTAssertEqual(nodeConfigAdminNames(faults.sent), [
+            "begin", "config lora", "config position", "reboot 2", "set_channel 3 DISABLED",
+        ])
+        XCTAssertEqual(rig.node.firmware.channels[3].role, .disabled)
+        XCTAssertFalse(rig.node.firmware.inTransaction)
+        await executor.stopConnectGuard()
+    }
+
+    /// Spec 13.5 runs the check after a connect or a restart, not after the executor's
+    /// own re-read of the config on a live link.
+    func testConnectGuardSkipsTheExecutorsOwnReReads() async throws {
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.crewKey, extras: [2]) }
+        // The guard's removal of 2; the SOS adds 1, then its removal is refused.
+        let faults = MockAdminFaults(node: rig.node, failAt: 2, fault: .reject(3))
+        faults.install(on: rig.transport)
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
+        await rig.startAndWaitReady()
+        await sessionWaitFor { events.items.count >= 1 }
+        guard case .removed(let first)? = events.items.first else { return XCTFail("\(events.items)") }
+        XCTAssertEqual(first.differs, ["channel[2].role"])
+
+        let sos = try await driving(rig) { try await executor.sendSOS("SOS test") }
+        XCTAssertFalse(sos.channelRemoved)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(rig.node.firmware.channels[1].role, .secondary, "the SOS readback re-read was not checked")
+        XCTAssertEqual(nodeConfigAdminNames(faults.sent), [
+            "set_channel 2 DISABLED", "set_channel 1 SECONDARY", "set_channel 1 DISABLED",
+        ])
+
+        // A node restart is checked.
+        rig.emit(rig.node.restart(.inPlace))
         await sessionWaitFor { events.items.count >= 2 }
         guard case .removed(let second)? = events.items.last else { return XCTFail("\(events.items)") }
         XCTAssertEqual(second.differs, ["channel[1].role"])
         XCTAssertEqual(rig.node.firmware.channels[1].role, .disabled)
+        XCTAssertEqual(events.items.count, 2)
         await executor.stopConnectGuard()
+    }
+
+    func testConnectGuardStartedOnAReadySessionChecksAtOnce() async throws {
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.crewKey, extras: [4]) }
+        await rig.startAndWaitReady()
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
+        await sessionWaitFor { events.items.count >= 1 }
+        guard case .removed(let report)? = events.items.first else { return XCTFail("\(events.items)") }
+        XCTAssertEqual(report.differs, ["channel[4].role"])
+        await executor.stopConnectGuard()
+    }
+
+    func testCheckOnlyOnACrewNodeWithExtrasWritesNothing() async throws {
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.crewKey, extras: [4]) }
+        await rig.startAndWaitReady()
+        let report = try await executor.check(crewKey: crewKey, options: options)
+        XCTAssertTrue(report.differs.contains("channel[4].role"))
+        XCTAssertTrue(rig.node.adminReceived.isEmpty)
+        XCTAssertEqual(rig.node.firmware.channels[4].role, .secondary)
+    }
+
+    func testExplicitApplyOverwritesAnotherCrewsNode() async throws {
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.otherCrewKey, extras: [3]) }
+        await rig.startAndWaitReady()
+        let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
+        XCTAssertTrue(report.isConfigured)
+        XCTAssertEqual(Array(adminVariants(rig.node).prefix(2)), ["set_channel 0 PRIMARY", "set_channel 3 DISABLED"])
+        XCTAssertEqual(rig.node.firmware.channels[0].settings.name, crewKey.channelName)
+        XCTAssertEqual(rig.node.firmware.channels[3].role, .disabled)
+    }
+
+    // MARK: A write that fails inside the transaction (spec 13.4)
+
+    private static let factorySteps = [
+        "set_channel 0", "begin_edit_settings", "set_config lora", "set_config position", "set_config bluetooth",
+        "set_module_config telemetry", "set_owner owner", "commit_edit_settings",
+    ]
+    private var ownerOptions: NodeConfigOptions {
+        NodeConfigOptions(blePin: pin, ownerLongName: "Crew tracker A", ownerShortName: "FSTA")
+    }
+
+    /// An unanswered commit is not a failure (spec 13.4): see the commit tests below.
+    func testFailureAtEachTransactionStepRebootsAndNeverCommits() async throws {
+        for (index, step) in Self.factorySteps.enumerated() where index >= 1 {
+            for fault in [MockAdminFaults.Fault.reject(3), .silent]
+            where !(step == "commit_edit_settings" && fault == .silent) {
+                let (rig, executor) = await makeRig()
+                let faults = MockAdminFaults(node: rig.node, failAt: index, fault: fault)
+                faults.install(on: rig.transport)
+                await rig.startAndWaitReady()
+                let error = await sessionThrownError { [crewKey, ownerOptions] in
+                    try await self.driving(rig) { try await executor.apply(crewKey: crewKey, options: ownerOptions) }
+                }
+                let reason = fault == .silent ? "no QueueStatus for \(step)" : "refused by the node (3)"
+                XCTAssertEqual(
+                    error as? NodeConfigError, .transactionDiscarded(step: step, reason: reason, rebootConfirmed: true),
+                    "\(step) \(fault)")
+                let names = nodeConfigAdminNames(faults.sent)
+                XCTAssertEqual(names.count, index + 2, "\(step): \(names)")
+                XCTAssertEqual(names.last, "reboot 2", step)
+                XCTAssertEqual(names.filter { $0 == "commit" }.count, step == "commit_edit_settings" ? 1 : 0, step)
+                XCTAssertFalse(rig.node.adminReceived.contains { $0.commitEditSettings }, "\(step): the node committed")
+                let fw = rig.node.firmware
+                XCTAssertEqual(fw, faults.firmwareBeforeBegin, "\(step): the open transaction survived the reboot")
+                XCTAssertEqual(fw.channels[0].settings.name, crewKey.channelName, "channel writes before it stay")
+                XCTAssertEqual(fw.position.positionBroadcastSecs, 3600, "\(step): a section write was saved")
+                XCTAssertEqual(rig.node.wantConfigNonces.count, 2, "\(step): one handshake after the reboot")
+                await rig.stop()
+            }
+        }
+    }
+
+    // set_channel 0, begin, lora, position, bluetooth, telemetry, commit.
+    private static let commitIndex = 6
+
+    func testRefusedCommitSendsTheDiscardReboot() async throws {
+        let (rig, executor) = await makeRig()
+        let faults = MockAdminFaults(node: rig.node, failAt: Self.commitIndex, fault: .reject(3))
+        faults.install(on: rig.transport)
+        await rig.startAndWaitReady()
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig) { try await executor.apply(crewKey: crewKey, options: options) }
+        }
+        XCTAssertEqual(
+            error as? NodeConfigError,
+            .transactionDiscarded(step: "commit_edit_settings", reason: "refused by the node (3)", rebootConfirmed: true))
+        XCTAssertEqual(Array(nodeConfigAdminNames(faults.sent).suffix(2)), ["commit", "reboot 2"])
+        XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin)
+    }
+
+    /// The node commits and reboots but the commit's QueueStatus is lost: no discard
+    /// reboot, and the readback after the new handshake decides.
+    func testUnansweredCommitFollowedByARebootIsReadBackWithoutADiscard() async throws {
+        for reboot in [MockNode.AdminReboot.inPlace, .dropLink] {
+            let (rig, executor) = await makeRig { $0.adminReboot = reboot }
+            let faults = MockAdminFaults(node: rig.node, failAt: Self.commitIndex, fault: .answerLost)
+            faults.install(on: rig.transport)
+            await rig.startAndWaitReady()
+            let report = try await driving(rig) { [crewKey, options] in
+                try await executor.apply(crewKey: crewKey, options: options)
+            }
+            XCTAssertEqual(report.written.last, "commit_edit_settings", "\(reboot)")
+            XCTAssertEqual(report.remaining, [], "\(reboot)")
+            XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "commit", "\(reboot): no discard reboot")
+            XCTAssertNil(rig.node.firmware.saved, "\(reboot): committed")
+            XCTAssertEqual(rig.node.wantConfigNonces.count, 2, "\(reboot): one handshake after the reboot")
+            await rig.stop()
+        }
+    }
+
+    /// No answer and no reboot: the outcome stays unknown, so it is reported and no
+    /// discard reboot is sent.
+    func testUnansweredCommitWithNoRebootIsUnconfirmedAndNotDiscarded() async throws {
+        // The node never took it, or took it (saved) and did not reboot.
+        let cases: [(MockAdminFaults.Fault, MockNode.AdminReboot, Bool)] = [
+            (.silent, .inPlace, false), (.answerLost, .never, true),
+        ]
+        for (fault, reboot, nodeCommitted) in cases {
+            let (rig, executor) = await makeRig { $0.adminReboot = reboot }
+            let faults = MockAdminFaults(node: rig.node, failAt: Self.commitIndex, fault: fault)
+            faults.install(on: rig.transport)
+            await rig.startAndWaitReady()
+            let error = await sessionThrownError { [crewKey, options] in
+                try await self.driving(rig, stepMs: 1000) { try await executor.apply(crewKey: crewKey, options: options) }
+            }
+            XCTAssertEqual(
+                error as? NodeConfigError, .commitUnconfirmed(reason: "no QueueStatus for commit_edit_settings"), "\(fault)")
+            XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "commit", "\(fault): no discard reboot")
+            XCTAssertEqual(rig.node.firmware.inTransaction, !nodeCommitted, "\(fault)")
+            XCTAssertEqual(rig.node.wantConfigNonces.count, 1, "\(fault): no re-read")
+            await rig.stop()
+        }
+    }
+
+    /// The link drops at the commit and never comes back: unknown, so no discard.
+    func testCommitWhoseLinkDropsForGoodIsUnconfirmed() async throws {
+        let (rig, executor) = await makeRig()
+        let faults = MockAdminFaults(node: rig.node, failAt: Self.commitIndex, fault: .dropLink)
+        faults.onFail { [transport = rig.transport] in transport.connectError = "out of range" }
+        faults.install(on: rig.transport)
+        await rig.startAndWaitReady()
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig, stepMs: 1000) { try await executor.apply(crewKey: crewKey, options: options) }
+        }
+        XCTAssertEqual(error as? NodeConfigError, .commitUnconfirmed(reason: "link lost"))
+        XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "commit")
+        XCTAssertTrue(rig.node.firmware.inTransaction)
+    }
+
+    func testFailedChannelWriteEndsTheRunWithoutAReboot() async throws {
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.otherCrewKey, extras: [2, 5]) }
+        // set_channel 0, set_channel 5 DISABLED (fails), ...
+        let faults = MockAdminFaults(node: rig.node, failAt: 1, fault: .reject(4))
+        faults.install(on: rig.transport)
+        await rig.startAndWaitReady()
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig) { try await executor.apply(crewKey: crewKey, options: options) }
+        }
+        XCTAssertEqual(error as? NodeConfigError, .writeRejected(step: "set_channel 5 DISABLED", code: 4))
+        XCTAssertEqual(nodeConfigAdminNames(faults.sent), ["set_channel 0 PRIMARY", "set_channel 5 DISABLED"])
+        XCTAssertEqual(rig.node.firmware.channels[0].settings.name, crewKey.channelName, "not undone")
+        XCTAssertEqual(rig.node.wantConfigNonces.count, 1)
+    }
+
+    func testLinkDownAtTheFailureSendsTheRebootAfterReconnecting() async throws {
+        let (rig, executor) = await makeRig()
+        let faults = MockAdminFaults(node: rig.node, failAt: 4, fault: .dropLink)  // set_config bluetooth
+        faults.install(on: rig.transport)
+        await rig.startAndWaitReady()
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig) { try await executor.apply(crewKey: crewKey, options: options) }
+        }
+        XCTAssertEqual(
+            error as? NodeConfigError,
+            .transactionDiscarded(step: "set_config bluetooth", reason: "link lost", rebootConfirmed: true))
+        XCTAssertEqual(Array(nodeConfigAdminNames(faults.sent).suffix(2)), ["config bluetooth", "reboot 2"])
+        XCTAssertEqual(rig.transport.connectCount, 2)
+        XCTAssertEqual(rig.node.wantConfigNonces.count, 3, "the reconnect, then the reboot")
+        XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin)
+    }
+
+    func testLinkThatNeverComesBackReportsTheTransactionMayStayOpen() async throws {
+        let (rig, executor) = await makeRig()
+        let faults = MockAdminFaults(node: rig.node, failAt: 3, fault: .dropLink)  // set_config position
+        faults.onFail { [transport = rig.transport] in transport.connectError = "out of range" }
+        faults.install(on: rig.transport)
+        await rig.startAndWaitReady()
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig, stepMs: 500) { try await executor.apply(crewKey: crewKey, options: options) }
+        }
+        XCTAssertEqual(
+            error as? NodeConfigError,
+            .transactionDiscarded(
+                step: "set_config position",
+                reason: "link lost; reboot not sent: the link did not come back; the node may still hold the open transaction until it restarts",
+                rebootConfirmed: false))
+        XCTAssertFalse(nodeConfigAdminNames(faults.sent).contains("reboot 2"))
+        XCTAssertTrue(rig.node.firmware.inTransaction, "nothing told the node")
+    }
+
+    func testRefusedRebootIsReportedUnconfirmed() async throws {
+        let (rig, executor) = await makeRig()
+        let faults = MockAdminFaults(node: rig.node, failAt: 2, fault: .reject(3))  // set_config lora
+        faults.onFail { [node = rig.node] in node.adminRejectWith = 5 }
+        faults.install(on: rig.transport)
+        await rig.startAndWaitReady()
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig) { try await executor.apply(crewKey: crewKey, options: options) }
+        }
+        XCTAssertEqual(
+            error as? NodeConfigError,
+            .transactionDiscarded(
+                step: "set_config lora",
+                reason: "refused by the node (3); reboot refused by the node (code 5); the node may still hold the open transaction until it restarts",
+                rebootConfirmed: false))
+        XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "reboot 2")
+    }
+
+    func testRebootThatNeverRestartsTheNodeIsUnconfirmed() async throws {
+        let (rig, executor) = await makeRig { $0.adminReboot = .never }
+        let faults = MockAdminFaults(node: rig.node, failAt: 2, fault: .reject(3))
+        faults.install(on: rig.transport)
+        await rig.startAndWaitReady()
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig, stepMs: 1000) { try await executor.apply(crewKey: crewKey, options: options) }
+        }
+        XCTAssertEqual(
+            error as? NodeConfigError,
+            .transactionDiscarded(
+                step: "set_config lora",
+                reason: "refused by the node (3); the node did not restart; the node may still hold the open transaction until it restarts",
+                rebootConfirmed: false))
     }
 
     // MARK: SOS (spec 13.6)
@@ -397,16 +799,12 @@ final class NodeConfigExecutorTests: XCTestCase {
     // MARK: Direct-packet guard (Session, spec 13.5)
 
     func testDirectPacketsAreRefusedWhileAnExtraChannelIsEnabled() async throws {
-        let (rig, executor) = await makeRig { node in
-            var fw = node.firmware
-            fw.channels[1].role = .secondary
-            node.firmware = fw
-        }
+        let (rig, executor) = await makeRig { Self.crewNode($0, key: self.crewKey, extras: [1]) }
         await rig.startAndWaitReady()
         let direct = await sessionThrownError { try await rig.sendPacket(to: Fixtures.friendNodeNum, wantAck: false) }
         XCTAssertEqual(direct as? PacketSendError, .extraChannelEnabled)
         _ = try await rig.sendPacket(to: MeshKit.broadcastNode, wantAck: false)
-        _ = try await driving(rig) { try await executor.removeExtraChannels() }
+        _ = try await driving(rig) { [crewKey] in try await executor.removeExtraChannels(crewKey: crewKey) }
         _ = try await rig.sendPacket(to: Fixtures.friendNodeNum, wantAck: false)
     }
 
@@ -429,14 +827,5 @@ final class NodeConfigExecutorTests: XCTestCase {
             portNum: Int(PortNum.adminApp.rawValue), payload: try disable.serializedData(), to: rig.ownNum))
         await rig.senderEvents.waitForOutcome(id, .handedToNode)
         _ = try await rig.sendPacket(to: Fixtures.friendNodeNum, wantAck: false)
-    }
-}
-
-private final class DoneFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var flag = false
-    var value: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return flag }
-        set { lock.lock(); defer { lock.unlock() }; flag = newValue }
     }
 }

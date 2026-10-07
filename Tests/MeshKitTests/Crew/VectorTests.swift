@@ -200,13 +200,23 @@ final class VectorTests: XCTestCase {
         let openErrors = try Self.array(file, "open_errors")
         let sealErrors = try Self.array(file, "seal_errors")
         requireAtLeast(35, sealOpen, "envelope.seal_open")
-        requireAtLeast(46, openOk, "envelope.open_ok")
-        requireAtLeast(152, openErrors, "envelope.open_errors")
-        requireAtLeast(27, sealErrors, "envelope.seal_errors")
+        requireAtLeast(53, openOk, "envelope.open_ok")
+        requireAtLeast(153, openErrors, "envelope.open_errors")
+        requireAtLeast(28, sealErrors, "envelope.seal_errors")
         for c in sealOpen { try checkSealOpen(c) }
         for c in openOk { try checkOpenOk(c) }
         for c in openErrors { try checkOpenError(c) }
         for c in sealErrors { try checkSealError(c) }
+    }
+
+    /// Open enforces no size limit (spec 3.2 rule 12): envelopes at, around and past
+    /// every send ceiling are in `open_ok`, and `checkOpenOk` must have accepted them.
+    func testOpenOkCoversEnvelopesAboveTheSendLimits() throws {
+        let openOk = try Self.array(try load("envelope.json"), "open_ok")
+        let sizes = Set(try openOk.map { try Self.hex($0, "envelope").count })
+        for size in [214, 219, 220, 231, 232, 233, 234, 244] {
+            XCTAssertTrue(sizes.contains(size), "open_ok has no \(size)-byte envelope")
+        }
     }
 
     /// Decoder tolerance: non-canonical but valid input must open to exactly this result.
@@ -258,7 +268,7 @@ final class VectorTests: XCTestCase {
 
         // (3) length bookkeeping.
         XCTAssertEqual(Int(try Self.int(c, "envelope_length")), expectedEnvelope.count, "\(name): envelope_length")
-        XCTAssertLessThanOrEqual(expectedEnvelope.count, 233, "\(name): <= 233")
+        XCTAssertLessThanOrEqual(expectedEnvelope.count, 212, "\(name): <= 212 (spec 6.2)")
     }
 
     private func checkOpenError(_ c: [String: Any]) throws {

@@ -21,7 +21,11 @@ from . import protobuf_min as pb
 from .crew import CrewKey
 
 VERSION = 1
-MAX_PAYLOAD = 233
+MAX_ENVELOPE_BYTES = 219
+MAX_BROADCAST_PAYLOAD = 231
+MAX_DIRECT_PAYLOAD = 219
+MAX_TORADIO_PAYLOAD = 233
+BROADCAST_NODE = 0xFFFFFFFF
 NONCE_LEN = 12
 TAG_LEN = 16
 MAX_SENT_AT_MS = 1 << 42  # exclusive
@@ -29,7 +33,7 @@ MAX_SENT_AT_MS = 1 << 42  # exclusive
 TYPE_IDS = {"text": 1, "receipts": 2, "roster_announce": 3}
 TYPE_NAMES = {v: k for k, v in TYPE_IDS.items()}
 
-MAX_TEXT_BYTES = 180
+MAX_TEXT_BYTES = 160
 MAX_RECEIPTS = 10
 MAX_UID_BYTES = 64
 MAX_NAME_BYTES = 32
@@ -97,6 +101,23 @@ def validate_body(type_name: str, body: Any) -> None:
         node = body.get("node_num")
         if not (_u(node, 32) and node != 0):
             raise bad
+
+
+def validate_send_payload_size(payload_len: int, to_node: int, own_node: int) -> None:
+    """Section 6.3 send limits; raise ValueError if payload_len must be refused."""
+    if not _is_int(payload_len) or payload_len < 0:
+        raise ValueError("payload_len must be a non-negative integer")
+    if not _u(to_node, 32):
+        raise ValueError("to_node must be a uint32")
+    if not _u(own_node, 32):
+        raise ValueError("own_node must be a uint32")
+    if payload_len > MAX_TORADIO_PAYLOAD:
+        raise ValueError(f"payload exceeds ToRadio limit ({MAX_TORADIO_PAYLOAD})")
+    if to_node == BROADCAST_NODE:
+        if payload_len > MAX_BROADCAST_PAYLOAD:
+            raise ValueError(f"payload exceeds broadcast limit ({MAX_BROADCAST_PAYLOAD})")
+    elif to_node != own_node and payload_len > MAX_DIRECT_PAYLOAD:
+        raise ValueError(f"payload exceeds direct limit ({MAX_DIRECT_PAYLOAD})")
 
 
 # ---- body encoding / decoding ------------------------------------------------
@@ -220,11 +241,11 @@ def msg_id_from_nonce(nonce: bytes) -> int:
 
 
 def encode_envelope(type_id: int, key_id: int, nonce: bytes, ciphertext: bytes) -> bytes:
-    """Canonical envelope (spec 3.1); raises payloadTooLarge above MAX_PAYLOAD."""
+    """Canonical envelope (spec 3.1); raises payloadTooLarge above MAX_ENVELOPE_BYTES."""
     out = pb.encode_varint_field(1, VERSION) + pb.encode_varint_field(2, type_id)
     out += _opt_fixed32(3, key_id)
     out += pb.encode_bytes_field(4, nonce) + pb.encode_bytes_field(5, ciphertext)
-    if len(out) > MAX_PAYLOAD:
+    if len(out) > MAX_ENVELOPE_BYTES:
         raise EnvelopeError("payloadTooLarge")
     return out
 

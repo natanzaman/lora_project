@@ -21,7 +21,7 @@ CHANNEL_SLOTS = 8
 
 # ASCII whitespace as the firmware sees it (spec 13.2); U+00A0 and other Unicode spaces are not.
 _ASCII_WHITESPACE = frozenset(" \t\n\v\f\r")
-_OPTION_KEYS = frozenset(("ble_pin", "owner_long_name", "owner_short_name"))
+_OPTION_KEYS = frozenset(("ble_pin", "owner_long_name", "owner_short_name", "development_keep_node_pin"))
 
 # Name of enum value 0 for every planned enum field: an absent field has this value (spec 10).
 _ENUM_ZERO = {
@@ -44,12 +44,14 @@ _SECTIONS: tuple[tuple[str, str, tuple[tuple[str, Any], ...]], ...] = (
                                 ("broadcast_smart_minimum_distance", 25))),
     ("set_config", "bluetooth", (("enabled", True), ("mode", "FIXED_PIN"))),
     ("set_module_config", "telemetry", (("environment_measurement_enabled", False),
-                                        ("environment_screen_enabled", False))),
+                                        ("environment_screen_enabled", False),
+                                        ("device_telemetry_enabled", True),
+                                        ("device_update_interval", 1800))),
 )
 
 
 class NodeConfigError(Exception):
-    """code is one of the exact spec strings (badPin, badOwnerName)."""
+    """code is one of the exact spec strings (missingPin, badPin, badOwnerName)."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -83,10 +85,20 @@ def validate_options(options: dict) -> tuple[int | None, tuple[str, str] | None]
     if unknown:
         raise ValueError(f"unknown options: {sorted(unknown)}")
 
+    keep_pin = options.get("development_keep_node_pin")
+    if keep_pin is None:
+        keep_pin = False
+    if not isinstance(keep_pin, bool):
+        raise ValueError("development_keep_node_pin must be a bool")
+
     pin = options.get("ble_pin")
-    if pin is not None:
+    if pin is None:
+        if not keep_pin:
+            raise NodeConfigError("missingPin")
+    else:
         # bool is an int in Python but never a PIN
-        if not isinstance(pin, int) or isinstance(pin, bool) or not PIN_MIN <= pin <= PIN_MAX:
+        if (not isinstance(pin, int) or isinstance(pin, bool) or
+                not PIN_MIN <= pin <= PIN_MAX or pin == 123456):
             raise NodeConfigError("badPin")
 
     long_name, short_name = options.get("owner_long_name"), options.get("owner_short_name")
@@ -256,3 +268,34 @@ def sos_add_op() -> dict:
 def sos_remove_op() -> dict:
     """Step 4: index 1 back to DISABLED (operation 2)."""
     return removal_op(1)
+
+
+def connect_guard_writes(crew_key: CrewKey, node_state: dict) -> tuple[bool, list[dict]]:
+    """Section 13.5 connect guard: (crew_match, removal writes)."""
+    if not isinstance(node_state, dict):
+        raise TypeError("node state must be a dict")
+    channels = _channels(node_state)
+    channel0 = channels.get(0)
+    if not isinstance(channel0, dict):
+        return False, []
+    if not _same(crew_key.channel_name, channel0.get("name", "")):
+        return False, []
+    psk = channel0.get("psk", "")
+    if not isinstance(psk, str):
+        raise ValueError("channel psk must be hex")
+    if bytes.fromhex(psk) != crew_key.channel_psk:
+        return False, []
+    extra = [i for i in range(1, CHANNEL_SLOTS) if not _same(_CHANNEL_ROLE_ZERO, _channel_role(channels.get(i, {})))]
+    return True, [removal_op(i) for i in reversed(extra)]
+
+
+def transaction_abort_sent(crew_key: CrewKey, options: dict, node_state: dict, fail_at: int) -> list[dict]:
+    """Section 13.4: writes sent when the write at fail_at fails."""
+    _, writes = diff(crew_key, options, node_state)
+    if not isinstance(fail_at, int) or isinstance(fail_at, bool) or fail_at < 0 or fail_at >= len(writes):
+        raise ValueError("fail_at out of range")
+    sent = writes[:fail_at + 1]
+    begin_index = next((i for i, op in enumerate(writes) if op["op"] == "begin_edit_settings"), None)
+    if begin_index is not None and fail_at >= begin_index:
+        sent.append({"op": "reboot", "seconds": 2})
+    return sent

@@ -39,6 +39,9 @@ public actor DeliveryEngine {
     /// Results that beat `sender.send`'s return (so the packet id is not mapped yet).
     private var earlyResults: [UInt32: [PacketOutcome]] = [:]
     private var sendsInFlight = 0
+    /// Texts whose first save has not returned: the attempt loop skips them, since
+    /// `send` fails the text (and throws) if that save fails.
+    private var unsavedMsgIds: Set<UInt64> = []
     /// When the last re-receipt per pair was queued; entries older than the interval are pruned.
     private var reReceiptQueuedAtMs: [PairKey: Int64] = [:]
 
@@ -140,17 +143,20 @@ public actor DeliveryEngine {
             nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce)
         // Table entry and first publish happen together, before any await: the attempt
         // loop can only publish later snapshots, so subscribers never see a record go
-        // backwards. Persisting still precedes the first send: the loop's own persist is
-        // chained after this one and runs before it hands anything to the sender.
+        // backwards. The loop leaves the record alone until this save has succeeded.
+        unsavedMsgIds.insert(msgId)
         records.append(record)
         emit(.outbound(record))
-        guard await persist() else {
+        let saved = await persist()
+        unsavedMsgIds.remove(msgId)
+        guard saved else {
             // Unsaved, so never sent: a restart could not resume it safely.
-            if let index = records.firstIndex(where: { $0.msgId == msgId }),
-               records[index].state == .queued, records[index].attempts == 0 {
+            if let index = records.firstIndex(where: { $0.msgId == msgId }), records[index].state == .queued {
                 var failed = records[index]
                 fail(&failed, .storageFailed)
                 commit(failed, at: index, now: clock.nowMs())
+                // Another save may have written it as queued meanwhile.
+                await persist()
             }
             throw DeliveryError.storageFailed
         }
@@ -355,6 +361,9 @@ public actor DeliveryEngine {
                 record.nextAttemptAtMs = now + config.rejectedDelayMs(random: random())
             }
             // A newer attempt is in flight otherwise: its timer stands.
+        case .tooLarge:
+            // Our own node will never take these bytes, whichever attempt it answers (spec 11).
+            fail(&record, .tooLarge)
         case .failed:
             // Nobody relayed it; the normal backoff timer already covers the retry.
             return
@@ -447,7 +456,7 @@ public actor DeliveryEngine {
 
     private func isDue(_ record: OutboundMessage, now: Int64) -> Bool {
         !record.state.isTerminal && record.attempts < config.maxAttempts
-            && (record.nextAttemptAtMs ?? Int64.max) <= now
+            && (record.nextAttemptAtMs ?? Int64.max) <= now && !unsavedMsgIds.contains(record.msgId)
     }
 
     /// Fails expired and unanswered records, purges old terminal ones. True if anything changed.
@@ -507,7 +516,7 @@ public actor DeliveryEngine {
                 fromNode: myNode, nonce: record.nonce)
         } catch {
             // Unreachable after send()'s validation; fail rather than loop forever.
-            fail(&record, .rejectedByNode)
+            fail(&record, (error as? EnvelopeError) == .payloadTooLarge ? .tooLarge : .rejectedByNode)
             commit(record, at: index, now: now)
             await persist()
             return true
@@ -545,6 +554,18 @@ public actor DeliveryEngine {
             if sendsInFlight == 0 { earlyResults.removeAll() }
             for outcome in early { await apply(outcome, packetId: packetId, msgId: msgId) }
             return true
+        } catch PacketSendError.payloadTooLarge {
+            // Refused before the write (spec 6.3): final, and no attempt is counted.
+            sendsInFlight -= 1
+            if sendsInFlight == 0 { earlyResults.removeAll() }
+            if let index = records.firstIndex(where: { $0.msgId == msgId }), !records[index].state.isTerminal {
+                var refused = records[index]
+                refused.attempts = max(0, refused.attempts - 1)
+                fail(&refused, .tooLarge)
+                commit(refused, at: index, now: clock.nowMs())
+            }
+            await persist()
+            return true
         } catch {
             // It never left the phone: refund the attempt and wait for ready/time.
             sendsInFlight -= 1
@@ -575,7 +596,8 @@ public actor DeliveryEngine {
                 continue
             }
             if record.state == .queued { consider(record.sentAtMs + config.maxOutboundAgeMs + 1) }
-            guard let due = record.nextAttemptAtMs else { continue }
+            // `send` signals the loop once the first save is in: no busy wait meanwhile.
+            guard let due = record.nextAttemptAtMs, !unsavedMsgIds.contains(record.msgId) else { continue }
             if record.attempts >= config.maxAttempts {
                 // The final wait for a receipt runs on its absolute deadline, link or not.
                 consider(due)
@@ -665,8 +687,14 @@ public actor DeliveryEngine {
                 wantAck: false, hopLimit: MeshKit.defaultHopLimit))
             sendsInFlight -= 1
             if sendsInFlight == 0 { earlyResults.removeAll() }
-            let sent = Set(chunk.map { PairKey(node: $0.fromNode, msgId: $0.msgId) })
-            pending.removeAll { sent.contains(PairKey(node: $0.fromNode, msgId: $0.msgId)) }
+            removePending(chunk)
+            await persist()
+            return true
+        } catch EnvelopeError.payloadTooLarge, PacketSendError.payloadTooLarge {
+            // Too large is final (spec 11): retrying the same entries would block receipts forever.
+            sendsInFlight -= 1
+            if sendsInFlight == 0 { earlyResults.removeAll() }
+            removePending(chunk)
             await persist()
             return true
         } catch {
@@ -675,6 +703,11 @@ public actor DeliveryEngine {
             receiptBlockedUntilMs = clock.nowMs() + config.sendErrorRetryDelayMs
             return false
         }
+    }
+
+    private func removePending(_ entries: [PendingReceipt]) {
+        let gone = Set(entries.map { PairKey(node: $0.fromNode, msgId: $0.msgId) })
+        pending.removeAll { gone.contains(PairKey(node: $0.fromNode, msgId: $0.msgId)) }
     }
 
     private struct PairKey: Hashable {

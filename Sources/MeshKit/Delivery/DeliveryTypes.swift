@@ -25,12 +25,16 @@ public enum DeliveryFailure: String, Sendable, Codable, Equatable {
     case noReceipt
     /// Still never handed to a node after `maxOutboundAgeMs`.
     case expired
-    /// The node refused the packet `maxRejects` times over the text's life, or it could not be sealed.
+    /// The node refused the packet `maxRejects` times over the text's life, or it could
+    /// not be sealed for a reason other than its size.
     case rejectedByNode
     /// The node's number changed since we sealed (the AAD binds `fromNode`).
     case nodeChanged
     /// The text could not be saved when it was queued, so it was never sent.
     case storageFailed
+    /// Its envelope is over a send limit, or our own node answered `TOO_LARGE`:
+    /// permanent, so it is not retried (spec 11). Unreachable with valid texts.
+    case tooLarge
 }
 
 /// One text we sent, with its tracked delivery state. Persisted verbatim.

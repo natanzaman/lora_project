@@ -175,6 +175,22 @@ final class CLIEndToEndTests: XCTestCase {
         XCTAssertEqual(d2.node.packetsReceived.first?.to, Fixtures.friendNodeNum)
     }
 
+    func testSendTextDirectLimitDependsOnWhetherTheNodeIsOurOwn() async throws {
+        // Spec 6.3: 233 bytes to our own node, 219 to any other.
+        let own = try makeDriver()
+        let r = try await cliRun(
+            ["send-text", String(repeating: "a", count: 230), "--to", String(Fixtures.ownNodeNum), "--port", own.slavePath])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertEqual(own.node.packetsReceived.first?.decoded.payload.count, 230)
+
+        let other = try makeDriver()
+        let r2 = try await cliRun(
+            ["send-text", String(repeating: "a", count: 220), "--to", String(Fixtures.friendNodeNum), "--port", other.slavePath])
+        XCTAssertEqual(r2.status, 1)
+        XCTAssertTrue(r2.stderr.contains("220 UTF-8 bytes") && r2.stderr.contains("at most 219 in a direct"), r2.stderr)
+        XCTAssertTrue(other.node.packetsReceived.filter { $0.decoded.portnum == .textMessageApp }.isEmpty)
+    }
+
     func testSendTextHandedToNodeIsEnoughWithoutWaitAck() async throws {
         let d = try makeDriver()
         let r = try await cliRun(["send-text", "quiet", "--port", d.slavePath])
@@ -205,6 +221,32 @@ final class CLIEndToEndTests: XCTestCase {
         let r = try await cliRun(["send-text", "lost", "--port", d.slavePath, "--wait-ack", "5"])
         XCTAssertEqual(r.status, 1)
         XCTAssertTrue(r.stdout.contains("failed: MAX_RETRANSMIT"), r.stdout)
+    }
+
+    func testSendTextTooLargeFromTheNodeExitsOne() async throws {
+        let d = try makeDriver { $0.broadcastPayloadLimit = 5 }
+        // The mock's QueueStatus comes first, so only a routing wait sees the TOO_LARGE.
+        let r = try await cliRun(["send-text", "longer than five", "--port", d.slavePath, "--wait-ack", "5"])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(r.stdout.contains("tooLarge (the node refused the packet as too large"), r.stdout)
+    }
+
+    func testCrewSendFailsTooLargeAtOnceOnASmallerNode() async throws {
+        let key = crewKey
+        let d = try makeDriver {
+            $0.crewChannelName = key.channelName
+            $0.broadcastPayloadLimit = 100
+        }
+        let began = Date()
+        let r = try await cliRun([
+            "send-text", String(repeating: "x", count: 120), "--crew-file", try crewFile(), "--port", d.slavePath,
+            "--state-dir", tempDirectory("crew-too-large").path, "--wait", "15",
+        ])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 10, "it fails at once, it does not wait out --wait")
+        XCTAssertTrue(r.stdout.contains("failed (attempt 1) [tooLarge]"), r.stdout)
+        XCTAssertTrue(r.stderr.contains("delivery failed (tooLarge)"), r.stderr)
+        XCTAssertEqual(d.node.packetsReceived.filter { $0.decoded.portnum == .privateApp }.count, 1)
     }
 
     // MARK: send-text --crew

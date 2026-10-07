@@ -17,8 +17,23 @@ struct MockFirmware: Sendable, Equatable {
     var owner = User()
     /// Between `begin_edit_settings` and `commit_edit_settings`.
     var inTransaction = false
+    /// What flash holds while a transaction is open: writes after `begin_edit_settings`
+    /// live in RAM only (`AdminModule::saveChanges` skips the save), so a reboot before
+    /// the commit comes back with this.
+    var saved: Saved?
     /// `security.is_managed`: local admin messages are ignored.
     var isManaged = false
+
+    struct Saved: Sendable, Equatable {
+        var channels: [Channel]
+        var device: Config.DeviceConfig
+        var lora: Config.LoRaConfig
+        var position: Config.PositionConfig
+        var bluetooth: Config.BluetoothConfig
+        var security: Config.SecurityConfig
+        var telemetry: ModuleConfig.TelemetryConfig
+        var owner: User
+    }
 
     /// A T1000-E out of the box after `--set lora.region US` (docs/hardware.md step 3),
     /// including the boot coercion that turned 900 s into 3600 s.
@@ -53,7 +68,9 @@ struct MockFirmware: Sendable, Equatable {
         // Never a real key: a fixed test pattern so redaction can be asserted.
         fw.security.privateKey = Data(repeating: 0x5A, count: 32)
         fw.security.publicKey = Data(repeating: 0x3C, count: 32)
-        fw.telemetry.deviceUpdateInterval = 1800
+        // A factory reset: device telemetry off and "never" (docs/hardware.md, real T1000-E).
+        fw.telemetry.deviceTelemetryEnabled = false
+        fw.telemetry.deviceUpdateInterval = 2_147_483_647
         fw.telemetry.environmentScreenEnabled = true
         fw.owner.longName = longName
         fw.owner.shortName = shortName
@@ -101,11 +118,19 @@ struct MockFirmware: Sendable, Equatable {
             if owner.isLicensed { stripPsks() }
             return .none  // saveChanges(SEGMENT_CHANNELS, false)
         case .beginEditSettings?:
+            if !inTransaction { saved = snapshot() }
             inTransaction = true
             return .none
         case .commitEditSettings?:
             inTransaction = false
+            saved = nil
             return .commit
+        case .rebootSeconds?:
+            // AdminModule::reboot: Power::reboot resets the chip and nothing saves on the way.
+            if let saved { restore(saved) }
+            saved = nil
+            inTransaction = false
+            return .reboot
         case .setConfig(let config)?:
             switch config.payloadVariant {
             case .device(let d)?: device = d
@@ -130,6 +155,23 @@ struct MockFirmware: Sendable, Equatable {
         default:
             return .none
         }
+    }
+
+    private func snapshot() -> Saved {
+        Saved(
+            channels: channels, device: device, lora: lora, position: position, bluetooth: bluetooth,
+            security: security, telemetry: telemetry, owner: owner)
+    }
+
+    private mutating func restore(_ s: Saved) {
+        channels = s.channels
+        device = s.device
+        lora = s.lora
+        position = s.position
+        bluetooth = s.bluetooth
+        security = s.security
+        telemetry = s.telemetry
+        owner = s.owner
     }
 
     /// Channels::ensureLicensedOperation: ham mode forbids encryption.
@@ -196,5 +238,83 @@ struct MockFirmware: Sendable, Equatable {
             m.moduleConfig = module
             return m
         }
+    }
+}
+
+/// Sits in front of a `MockNode` and makes one admin write fail the ways spec 13.4
+/// names (a non-zero `res`, no `QueueStatus`, a link that dies). Records every admin
+/// message the phone wrote, the failed one included (the node never sees that one).
+final class MockAdminFaults: @unchecked Sendable {
+    enum Fault: Sendable, Equatable {
+        /// `QueueStatus.res` = this; not applied.
+        case reject(Int32)
+        /// No QueueStatus at all; not applied.
+        case silent
+        /// The link dies before the node takes it.
+        case dropLink
+        /// The node takes it (and reboots if it would), but its QueueStatus is lost.
+        case answerLost
+    }
+
+    let node: MockNode
+    private let lock = NSLock()
+    private var _failAt: Int?
+    private var _fault: Fault
+    private var _sent: [AdminMessage] = []
+    private var _beforeBegin: MockFirmware?
+    private var _onFail: (@Sendable () -> Void)?
+
+    /// `failAt`: 0-based index of the admin write that fails; nil fails none.
+    init(node: MockNode, failAt: Int?, fault: Fault = .reject(3)) {
+        self.node = node
+        _failAt = failAt
+        _fault = fault
+    }
+
+    /// Every admin message written, in order.
+    var sent: [AdminMessage] { locked { _sent } }
+    /// The node's firmware as `begin_edit_settings` arrived (what a discard must restore).
+    var firmwareBeforeBegin: MockFirmware? { locked { _beforeBegin } }
+    var failAt: Int? {
+        get { locked { _failAt } }
+        set { locked { _failAt = newValue } }
+    }
+
+    /// Runs right after the failing write (for example to keep the link down).
+    func onFail(_ body: (@Sendable () -> Void)?) { locked { _onFail = body } }
+
+    func install(on transport: MockTransport) {
+        transport.responder = { [self] in respond(to: $0) }
+    }
+
+    func respond(to toRadio: ToRadio) -> [MockTransport.Reply] {
+        guard case .packet(let p)? = toRadio.payloadVariant, p.to == node.myNodeNum,
+              case .decoded(let data)? = p.payloadVariant, data.portnum == .adminApp,
+              let admin = try? AdminMessage(serializedBytes: data.payload)
+        else { return node.respond(to: toRadio) }
+        let firmware = node.firmware
+        let (fault, hook): (Fault?, (@Sendable () -> Void)?) = locked {
+            if case .beginEditSettings? = admin.payloadVariant, _beforeBegin == nil { _beforeBegin = firmware }
+            _sent.append(admin)
+            return _sent.count - 1 == _failAt ? (_fault, _onFail) : (nil, nil)
+        }
+        guard let fault else { return node.respond(to: toRadio) }
+        defer { hook?() }
+        switch fault {
+        case .reject(let code): return [.fromRadio(Fixtures.queueStatus(res: code, meshPacketId: p.id))]
+        case .silent: return []
+        case .dropLink: return [.disconnect(reason: "link lost")]
+        case .answerLost:
+            return node.respond(to: toRadio).filter { reply in
+                guard case .fromRadio(let f) = reply, case .queueStatus? = f.payloadVariant else { return true }
+                return false
+            }
+        }
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }

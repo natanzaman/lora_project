@@ -4,17 +4,20 @@ import XCTest
 /// A store whose `save` suspends while closed, to force the actor re-entrancy
 /// interleavings (persist awaits while other engine tasks run).
 actor DeliveryGatedStore: DeliveryStore {
+    struct Unavailable: Error {}
+
     private let inner = InMemoryDeliveryStore()
     private var closed = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [CheckedContinuation<Bool, Never>] = []
 
     func close() { closed = true }
 
-    func open() {
+    /// Resumes the suspended saves, failing them if `failing`; later saves succeed.
+    func open(failing: Bool = false) {
         closed = false
         let pending = waiters
         waiters = []
-        for w in pending { w.resume() }
+        for w in pending { w.resume(returning: failing) }
     }
 
     /// Saves currently suspended.
@@ -23,7 +26,7 @@ actor DeliveryGatedStore: DeliveryStore {
     func load() async throws -> DeliverySnapshot? { try await inner.load() }
 
     func save(_ snapshot: DeliverySnapshot) async throws {
-        if closed { await withCheckedContinuation { waiters.append($0) } }
+        if closed, await withCheckedContinuation({ waiters.append($0) }) { throw Unavailable() }
         try await inner.save(snapshot)
     }
 }
@@ -69,15 +72,15 @@ final class DeliveryOrderingTests: XCTestCase {
         let blocked = await eventually { await gate.waiting == 1 }
         XCTAssertTrue(blocked)
 
-        // The node comes up while that save is stuck: the loop runs ahead and counts attempt 1.
+        // The node comes up while that save is stuck: the loop wakes but leaves the
+        // unsaved text alone (it would be failed if the save failed).
         await h.sender.setState(.ready(myNodeNum: me))
         let id = DeliveryNonces.msgId(1)
-        let attempted = await h.waitRecord(id) { $0.attempts == 1 }
-        XCTAssertTrue(attempted)
-        // Persist-before-send still holds: nothing reached the sender while saves are stuck.
         await h.settle()
         let early = await h.sender.sent.count
         XCTAssertEqual(early, 0)
+        let notAttempted = await h.record(id)
+        XCTAssertEqual(notAttempted?.attempts, 0)
 
         await gate.open()
         _ = try await sending.value
@@ -106,8 +109,9 @@ final class DeliveryOrderingTests: XCTestCase {
         let blocked = await eventually { await gate.waiting >= 1 }
         XCTAssertTrue(blocked)
         await h.sender.setState(.ready(myNodeNum: me))
-        let attempted = await eventually { await engine.outbound().contains { $0.attempts == 1 } }
-        XCTAssertTrue(attempted)
+        await h.settle()
+        let early = await h.sender.sent.count
+        XCTAssertEqual(early, 0, "nothing goes out before its first save")
         await gate.open()
         for t in tasks { _ = try await t.value }
         let sent = await h.waitSent(20)

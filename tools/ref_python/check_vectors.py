@@ -81,6 +81,22 @@ def get(d: dict, key: str) -> Any:
     return d[key]
 
 
+def require_exact_keys(d: dict, required: set[str], where: str) -> None:
+    if not isinstance(d, dict):
+        raise FormatError(f"{where} must be an object")
+    keys = set(d)
+    missing = sorted(required - keys)
+    unknown = sorted(keys - required)
+    if missing:
+        raise FormatError(f"{where} missing key(s): {missing}")
+    if unknown:
+        raise FormatError(f"{where} unknown key(s): {unknown}")
+
+
+def require_top_level_keys(data: dict, keys: set[str], fname: str) -> None:
+    require_exact_keys(data, keys, f"{fname} top-level")
+
+
 def hexbytes(v: Any, field: str, length: int | None = None) -> bytes:
     if not isinstance(v, str) or not _HEX_RE.match(v):
         raise FormatError(f"{field} must be lowercase hex, got {v!r}")
@@ -167,10 +183,12 @@ def expect_error(rep: Reporter, case: str, exc_type: type, code: str, fn: Callab
 # ---- per-file checkers -----------------------------------------------------------
 
 def check_crew_key(data: dict, rep: Reporter) -> None:
+    require_top_level_keys(data, {"format", "cases"}, rep.fname)
     for case in get(data, "cases"):
         name = rep.name_of(case)
 
         def one(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "key_id", "channel_psk", "envelope_key", "channel_name"}, name)
             key = crew_key_of(case)
             key_id_int(get(case, "key_id"))
             expect_eq(rep, name, "key_id", case["key_id"], key.key_id_hex)
@@ -191,10 +209,17 @@ def check_crew_key(data: dict, rep: Reporter) -> None:
 
 
 def check_envelope(data: dict, rep: Reporter) -> None:
+    require_top_level_keys(data, {"format", "seal_open", "open_ok", "open_errors", "seal_errors"}, rep.fname)
     for case in get(data, "seal_open"):
         name = rep.name_of(case)
 
         def seal_open(case: dict = case, name: str = name) -> None:
+            require_exact_keys(
+                case,
+                {"name", "crew_key", "from_node", "nonce", "type", "body", "msg_id",
+                 "body_plaintext", "aad", "ciphertext", "envelope", "envelope_length"},
+                name,
+            )
             key = crew_key_of(case)
             from_node = jint(get(case, "from_node"), "from_node", 32)
             nonce = hexbytes(get(case, "nonce"), "nonce", 12)
@@ -215,8 +240,8 @@ def check_envelope(data: dict, rep: Reporter) -> None:
             expect_eq(rep, name, "open body", get(case, "body"), body_to_json(got_type, got_body))
 
             expect_eq(rep, name, "envelope_length", exp_len, len(exp["envelope"]))
-            if len(exp["envelope"]) > 233:
-                rep.fail(name, "envelope size", "<= 233", len(exp["envelope"]))
+            if len(exp["envelope"]) > 212:
+                rep.fail(name, "seal_open envelope size", "<= 212", len(exp["envelope"]))
 
         rep.run(name, seal_open, "seal_open")
 
@@ -224,6 +249,7 @@ def check_envelope(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def open_ok(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "from_node", "envelope", "type", "msg_id", "body"}, name)
             key = crew_key_of(case)
             from_node = jint(get(case, "from_node"), "from_node", 32)
             data_bytes = hexbytes(get(case, "envelope"), "envelope")
@@ -241,6 +267,7 @@ def check_envelope(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def open_err(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "from_node", "envelope", "expect_error"}, name)
             key = crew_key_of(case)
             from_node = jint(get(case, "from_node"), "from_node", 32)
             data_bytes = hexbytes(get(case, "envelope"), "envelope")
@@ -253,6 +280,7 @@ def check_envelope(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def seal_err(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "from_node", "nonce", "type", "body", "expect_error"}, name)
             key = crew_key_of(case)
             from_node = jint(get(case, "from_node"), "from_node", 32)
             nonce = hexbytes(get(case, "nonce"), "nonce")
@@ -273,10 +301,12 @@ def check_envelope(data: dict, rep: Reporter) -> None:
 
 
 def check_qr(data: dict, rep: Reporter) -> None:
+    require_top_level_keys(data, {"format", "encode", "decode_ok", "decode_errors"}, rep.fname)
     for case in get(data, "encode"):
         name = rep.name_of(case)
 
         def enc(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "crew_name", "qr"}, name)
             key = crew_key_of(case)
             expect_eq(rep, name, "qr", get(case, "qr"), qr.encode_invite(key, get(case, "crew_name")))
 
@@ -286,6 +316,7 @@ def check_qr(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def dec(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "qr", "crew_key", "key_id", "crew_name"}, name)
             key, crew_name = qr.decode_invite(get(case, "qr"))
             expect_eq(rep, name, "crew_key", get(case, "crew_key"), key.key_bytes.hex())
             expect_eq(rep, name, "key_id", get(case, "key_id"), key.key_id_hex)
@@ -299,6 +330,7 @@ def check_qr(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def dec_err(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "qr", "expect_error"}, name)
             expect_error(rep, name, qr.InviteError, get(case, "expect_error"),
                          lambda: qr.decode_invite(get(case, "qr")))
 
@@ -306,6 +338,7 @@ def check_qr(data: dict, rep: Reporter) -> None:
 
 
 def check_replay(data: dict, rep: Reporter) -> None:
+    require_top_level_keys(data, {"format", "max_age_ms", "max_future_ms", "scenarios"}, rep.fname)
     def consts() -> None:
         expect_eq(rep, "constants", "max_age_ms", get(data, "max_age_ms"), replay.MAX_AGE_MS)
         expect_eq(rep, "constants", "max_future_ms", get(data, "max_future_ms"), replay.MAX_FUTURE_MS)
@@ -316,9 +349,11 @@ def check_replay(data: dict, rep: Reporter) -> None:
         name = rep.name_of(sc)
 
         def scenario(sc: dict = sc, name: str = name) -> None:
+            require_exact_keys(sc, {"name", "capacity", "steps"}, name)
             win = replay.ReplayWindow(capacity=jint(get(sc, "capacity"), "capacity"))
             for i, step in enumerate(get(sc, "steps")):
                 label = f"{name} step {i}"
+                require_exact_keys(step, {"from_node", "msg_id", "sent_at_ms", "now_ms", "expect", "expect_size"}, label)
                 verdict = win.check(
                     jint(get(step, "from_node"), "from_node", 32),
                     msg_id_int(get(step, "msg_id")),
@@ -376,12 +411,19 @@ def apply_node_writes(node: dict, writes: list[dict]) -> dict:
             state.setdefault("module_config", {}).setdefault(op["section"], {}).update(op["fields"])
         elif kind == "set_owner":
             state.setdefault("owner", {}).update(op["fields"])
+        elif kind == "reboot":
+            continue
         elif kind not in ("begin_edit_settings", "commit_edit_settings"):
             raise ValueError(f"not a write operation: {kind!r}")
     return state
 
 
 def check_node_config(data: dict, rep: Reporter) -> None:
+    require_top_level_keys(
+        data,
+        {"format", "layout", "plan", "plan_errors", "diff", "connect", "transaction_abort", "sos"},
+        rep.fname,
+    )
     def layout() -> None:
         expect_eq(rep, "layout", "layout", nc.LAYOUT, get(data, "layout"))
 
@@ -391,6 +433,7 @@ def check_node_config(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def plan(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "options", "steps"}, name)
             expected = ops_of(get(case, "steps"), "steps")
             expect_ops(rep, name, "step", expected, nc.build_plan(crew_key_of(case), options_of(case)))
 
@@ -400,9 +443,10 @@ def check_node_config(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def plan_err(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "options", "expect_error"}, name)
             code = get(case, "expect_error")
-            if code not in ("badPin", "badOwnerName"):
-                raise FormatError(f"expect_error must be badPin or badOwnerName, got {code!r}")
+            if code not in ("missingPin", "badPin", "badOwnerName"):
+                raise FormatError(f"expect_error must be missingPin, badPin or badOwnerName, got {code!r}")
             key, options = crew_key_of(case), options_of(case)
             expect_error(rep, name, nc.NodeConfigError, code, lambda: nc.build_plan(key, options))
 
@@ -412,6 +456,7 @@ def check_node_config(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def diff(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "options", "node", "differs", "writes"}, name)
             key, options, node = crew_key_of(case), options_of(case), get(case, "node")
             exp_differs = get(case, "differs")
             if not isinstance(exp_differs, list) or not all(isinstance(s, str) for s in exp_differs):
@@ -430,6 +475,35 @@ def check_node_config(data: dict, rep: Reporter) -> None:
 
         rep.run(name, diff, "diff")
 
+    for case in get(data, "connect"):
+        name = rep.name_of(case)
+
+        def connect(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "node", "crew_match", "writes"}, name)
+            key, node = crew_key_of(case), get(case, "node")
+            exp_match = get(case, "crew_match")
+            if not isinstance(exp_match, bool):
+                raise FormatError("crew_match must be a bool")
+            exp_writes = ops_of(get(case, "writes"), "writes")
+            got_match, got_writes = nc.connect_guard_writes(key, node)
+            expect_eq(rep, name, "crew_match", exp_match, got_match)
+            expect_ops(rep, name, "write", exp_writes, got_writes)
+
+        rep.run(name, connect, "connect")
+
+    for case in get(data, "transaction_abort"):
+        name = rep.name_of(case)
+
+        def abort(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "options", "node", "fail_at", "sent"}, name)
+            key, options, node = crew_key_of(case), options_of(case), get(case, "node")
+            fail_at = jint(get(case, "fail_at"), "fail_at")
+            exp_sent = ops_of(get(case, "sent"), "sent")
+            got_sent = nc.transaction_abort_sent(key, options, node, fail_at)
+            expect_ops(rep, name, "sent", exp_sent, got_sent)
+
+        rep.run(name, abort, "transaction_abort")
+
     def sos() -> None:
         ops = get(data, "sos")
         expect_ops(rep, "sos", "add", [get(ops, "add")], [nc.sos_add_op()])
@@ -442,10 +516,10 @@ def check_node_config(data: dict, rep: Reporter) -> None:
 # disappears) must fail, not pass with zero cases.
 MINIMUMS: dict[str, dict[str, int]] = {
     "crew_key.json": {"cases": 11},
-    "envelope.json": {"seal_open": 35, "open_ok": 46, "open_errors": 152, "seal_errors": 27},
+    "envelope.json": {"seal_open": 35, "open_ok": 50, "open_errors": 153, "seal_errors": 28},
     "qr.json": {"encode": 17, "decode_ok": 38, "decode_errors": 97},
     "replay.json": {"scenarios": 19},
-    "node_config.json": {"plan": 20, "plan_errors": 29, "diff": 54, "sos": 1},
+    "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 14, "transaction_abort": 11, "sos": 1},
 }
 
 CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {

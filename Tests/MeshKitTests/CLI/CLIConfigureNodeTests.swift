@@ -83,9 +83,13 @@ final class CLIConfigureNodeTests: XCTestCase {
 
     func testCheckOnlyReportsAndWritesNothing() async throws {
         let d = try makeDriver()
-        let r = try await cliRun(["configure-node", "--port", d.slavePath, "--crew-file", try crewFile(), "--check-only"])
+        let r = try await cliRun([
+            "configure-node", "--port", d.slavePath, "--crew-file", try crewFile(), "--check-only",
+            "--ble-pin-file", try file("pin", "\(pin)"),
+        ])
         XCTAssertEqual(r.status, 1, r.stderr)
         XCTAssertTrue(r.stdout.contains("differs: channel[0].name, channel[0].psk"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("bluetooth.fixed_pin"), r.stdout)
         XCTAssertTrue(r.stdout.contains("check-only: nothing written"), r.stdout)
         XCTAssertTrue(d.node.adminReceived.isEmpty)
         assertNoSecrets(r)
@@ -94,18 +98,74 @@ final class CLIConfigureNodeTests: XCTestCase {
     func testCheckOnlyOnAConfiguredNodeExitsZeroAndJSON() async throws {
         let d = try makeDriver()
         let crew = try crewFile()
-        let first = try await cliRun(["configure-node", "--port", d.slavePath, "--crew-file", crew])
+        let pinFile = try file("pin", "\(pin)")
+        let first = try await cliRun(["configure-node", "--port", d.slavePath, "--crew-file", crew, "--ble-pin-file", pinFile])
         XCTAssertEqual(first.status, 0, first.stderr)
         d.stop()
         let d2 = try makeDriver { $0.firmware = d.node.firmware }
-        let r = try await cliRun(["configure-node", "--port", d2.slavePath, "--crew-file", crew, "--check-only", "--json"])
+        let r = try await cliRun([
+            "configure-node", "--port", d2.slavePath, "--crew-file", crew, "--check-only", "--json", "--ble-pin-file", pinFile,
+        ])
         XCTAssertEqual(r.status, 0, r.stderr)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any])
         XCTAssertEqual(json["configured"] as? Bool, true)
         XCTAssertEqual(json["checkOnly"] as? Bool, true)
         XCTAssertEqual(json["layout"] as? String, "crew-only")
         XCTAssertEqual(json["differs"] as? [String], [])
+        XCTAssertEqual(json["developmentKeepNodePin"] as? Bool, false)
         XCTAssertTrue(d2.node.adminReceived.isEmpty)
+        assertNoSecrets(r)
+    }
+
+    func testRefusesWithoutAPinFile() async throws {
+        let crew = try crewFile()
+        for extra in [[], ["--check-only"]] {
+            let r = try await cliRun(["configure-node", "--port", "/nonexistent", "--crew-file", crew] + extra)
+            XCTAssertEqual(r.status, 2, "\(extra)")
+            XCTAssertTrue(r.stderr.contains("needs --ble-pin-file"), r.stderr)
+        }
+    }
+
+    func testDevKeepNodePinWarnsAndKeepsTheNodePin() async throws {
+        let d = try makeDriver()
+        let factoryPin = d.node.firmware.bluetooth.fixedPin
+        let r = try await cliRun(["configure-node", "--port", d.slavePath, "--crew-file", try crewFile(), "--dev-keep-node-pin"])
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        XCTAssertTrue(r.stderr.contains("--dev-keep-node-pin is for development only"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("the node keeps its current BLE PIN"), r.stderr)
+        XCTAssertTrue(r.stdout.contains("readback: configured"), r.stdout)
+        XCTAssertFalse(r.stdout.contains("bluetooth.fixed_pin"), r.stdout)
+        XCTAssertEqual(d.node.firmware.bluetooth.fixedPin, factoryPin)
+        XCTAssertEqual(d.node.firmware.bluetooth.mode, .fixedPin)
+    }
+
+    func testPinFileWithTheFirmwareDefaultIsRefused() async throws {
+        let r = try await cliRun([
+            "configure-node", "--port", "/nonexistent", "--crew-file", try crewFile(),
+            "--ble-pin-file", try file("pin", "123456\n"),
+        ])
+        XCTAssertEqual(r.status, 2)
+        XCTAssertTrue(r.stderr.contains("firmware's default PIN"), r.stderr)
+        XCTAssertFalse(r.stdout.contains("123456") || r.stderr.contains("123456"), r.stderr)
+    }
+
+    func testFailedWriteInsideTheTransactionIsDiscardedAndReported() async throws {
+        let d = try makeDriver()
+        // set_channel 0, begin, lora, position, bluetooth (carries the PIN): refused.
+        let faults = MockAdminFaults(node: d.node, failAt: 4, fault: .reject(3))
+        d.setResponder { faults.respond(to: $0) }
+        let r = try await cliRun([
+            "configure-node", "--port", d.slavePath, "--crew-file", try crewFile(),
+            "--ble-pin-file", try file("pin", "\(pin)"),
+        ])
+        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
+        XCTAssertTrue(r.stderr.contains("set_config bluetooth failed inside the configuration transaction"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("nothing was committed"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("The node rebooted"), r.stderr)
+        XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "reboot 2")
+        XCTAssertFalse(d.node.adminReceived.contains { $0.commitEditSettings })
+        XCTAssertEqual(d.node.firmware, faults.firmwareBeforeBegin)
+        assertNoSecrets(r)
     }
 
     func testUsageErrorsNeverEchoThePin() async throws {
@@ -120,9 +180,12 @@ final class CLIConfigureNodeTests: XCTestCase {
         XCTAssertEqual(layout.status, 2)
         XCTAssertTrue(layout.stderr.contains("only 'crew-only'"), layout.stderr)
 
-        let owner = try await cliRun(["configure-node", "--port", "/nonexistent", "--crew-file", crew, "--owner", "A"])
+        let owner = try await cliRun([
+            "configure-node", "--port", "/nonexistent", "--crew-file", crew, "--owner", "A", "--ble-pin-file", try file("pin", "\(pin)"),
+        ])
         XCTAssertEqual(owner.status, 2)
         XCTAssertTrue(owner.stderr.contains("--owner and --short go together"), owner.stderr)
+        XCTAssertFalse(owner.stderr.contains(String(pin)))
 
         let noCrew = try await cliRun(["configure-node", "--port", "/nonexistent"])
         XCTAssertEqual(noCrew.status, 2)
@@ -130,6 +193,65 @@ final class CLIConfigureNodeTests: XCTestCase {
 
         let bothStdin = try await cliRun(["configure-node", "--crew-file", "-", "--ble-pin-file", "-"])
         XCTAssertEqual(bothStdin.status, 2)
+    }
+
+    /// Spec 13.2: exactly six ASCII digits; a file may drop one trailing line ending.
+    func testPinFileTextRule() async throws {
+        let crew = try crewFile()
+        let refused = [
+            "+12345", "+104711", "-104711", " 104711", "104711 ", "104711\t", "104711\n\n", "104711\r", "104711\r\n\r\n",
+            "\n104711", "104 711", "104_711", "١٠٤٧١١", "۱۰۴۷۱۱", "１０４７１１", "\u{FEFF}104711", "0104711", "1047110",
+            "10471", "", "\n", "012345",
+        ]
+        for text in refused {
+            let r = try await cliRun([
+                "configure-node", "--port", "/nonexistent", "--crew-file", crew, "--ble-pin-file", try file("pin", text),
+            ])
+            XCTAssertEqual(r.status, 2, "\(text.debugDescription): \(r.stderr)")
+            XCTAssertTrue(r.stderr.contains("--ble-pin-file must hold exactly 6 digits"), "\(text.debugDescription): \(r.stderr)")
+            for leak in ["104711", "12345", "104 711", "١٠٤٧١١", "１０４７１１"] {
+                XCTAssertFalse(r.stderr.contains(leak) || r.stdout.contains(leak), "\(text.debugDescription) leaks")
+            }
+        }
+        for text in ["104711", "104711\n", "104711\r\n"] {
+            let d = try makeDriver()
+            let r = try await cliRun([
+                "configure-node", "--port", d.slavePath, "--crew-file", crew, "--ble-pin-file", try file("pin", text),
+            ])
+            XCTAssertEqual(r.status, 0, "\(text.debugDescription): \(r.stderr)")
+            XCTAssertEqual(d.node.firmware.bluetooth.fixedPin, 104_711, text.debugDescription)
+            XCTAssertFalse(r.stdout.contains("104711") || r.stderr.contains("104711"), text.debugDescription)
+        }
+    }
+
+    /// The node's stored PIN, read from its dump, is never shown either (spec 13.2).
+    func testTheNodesStoredPinIsNeverShown() async throws {
+        let stored: UInt32 = 987_654
+        let crew = try crewFile()
+        let d = try makeDriver { node in
+            var fw = node.firmware
+            fw.bluetooth.fixedPin = stored
+            node.firmware = fw
+        }
+        let check = try await cliRun([
+            "configure-node", "--port", d.slavePath, "--crew-file", crew, "--check-only", "--json",
+            "--ble-pin-file", try file("pin", "\(pin)"),
+        ])
+        XCTAssertEqual(check.status, 1, check.stderr)
+        XCTAssertTrue(check.stdout.contains("bluetooth.fixed_pin"), check.stdout)
+        d.stop()
+        let d2 = try makeDriver { $0.firmware = d.node.firmware }
+        let dev = try await cliRun(["configure-node", "--port", d2.slavePath, "--crew-file", crew, "--dev-keep-node-pin"])
+        XCTAssertEqual(dev.status, 0, dev.stderr + dev.stdout)
+        XCTAssertEqual(d2.node.firmware.bluetooth.fixedPin, stored)
+        for r in [check, dev] {
+            XCTAssertFalse(r.stdout.contains(String(stored)) || r.stderr.contains(String(stored)), r.stdout + r.stderr)
+            assertNoSecrets(r)
+        }
+        // Not persisted: the next run needs a PIN again.
+        let next = try await cliRun(["configure-node", "--port", "/nonexistent", "--crew-file", crew])
+        XCTAssertEqual(next.status, 2)
+        XCTAssertTrue(next.stderr.contains("needs --ble-pin-file"), next.stderr)
     }
 
     // MARK: sos

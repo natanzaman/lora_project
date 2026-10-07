@@ -152,6 +152,41 @@ final class DeliveryPersistenceTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// The attempt loop runs while `send` waits for the first save. If that save
+    /// fails, `send` throws `storageFailed`, so the text must never go out, even when
+    /// the loop's own later save succeeds.
+    func testATextWhoseFirstSaveFailedIsNeverSentWhenTheStoreRecovers() async throws {
+        let gate = DeliveryGatedStore()
+        let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me), store: DeliveryStoreBox(custom: gate))
+        await h.startEngine()
+        await h.settle()
+        await gate.close()
+        let engine: DeliveryEngine = h.engine
+        let sending = Task { try await engine.send(text: "unsaved") }
+        let blocked = await eventually { await gate.waiting == 1 }
+        XCTAssertTrue(blocked)
+        // Wake the attempt loop while the record is in the table but not on disk.
+        await h.sender.setState(.ready(myNodeNum: DeliveryHarness.me))
+        await h.settle()
+        let early = await h.record(DeliveryNonces.msgId(1))
+        XCTAssertEqual(early?.attempts, 0, "no attempt before the text is on disk")
+        await gate.open(failing: true)
+        let result = await sending.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertEqual($0 as? DeliveryError, .storageFailed) }
+        await h.settle()
+        await h.advance(13 * 3_600_000)
+        await h.settle()
+        let sent = await h.sender.sent.count
+        XCTAssertEqual(sent, 0)
+        let records = await h.engine.outbound()
+        XCTAssertEqual(records.map(\.state), [.failed])
+        XCTAssertEqual(records.first?.failure, .storageFailed)
+        XCTAssertEqual(records.first?.attempts, 0)
+        let saved = await h.store.snapshot()?.outbound.map(\.state)
+        XCTAssertEqual(saved, [.failed], "the failure is saved once the store works again")
+        await h.engine.stop()
+    }
+
     /// `sealedFromNode` must be on disk before the nonce leaves the phone.
     func testNothingIsSentUntilTheSealedNodeIsOnDisk() async throws {
         let flaky = DeliveryFlakyStore()
@@ -278,6 +313,21 @@ final class DeliveryPersistenceTests: XCTestCase {
         let loaded = try await FileDeliveryStore(url: url).load()   // a fresh instance, like a relaunch
         XCTAssertEqual(loaded, snapshot)
         XCTAssertEqual(loaded?.outbound.first?.msgId, 0xFFFF_FFFF_FFFF_FFFF)
+    }
+
+    func testEveryFailureReasonRoundTripsThroughTheFileStore() async throws {
+        let all: [DeliveryFailure] = [.noReceipt, .expired, .rejectedByNode, .nodeChanged, .storageFailed, .tooLarge]
+        XCTAssertEqual(DeliveryFailure.tooLarge.rawValue, "tooLarge")
+        let url = try tempDir().appendingPathComponent("delivery.json")
+        let records = all.enumerated().map { i, reason in
+            OutboundMessage(
+                msgId: UInt64(i + 1), text: "t", sentAtMs: 1, state: .failed, failure: reason,
+                updatedAtMs: 2, nonce: Data(repeating: UInt8(i), count: 12))
+        }
+        try await FileDeliveryStore(url: url).save(DeliverySnapshot(outbound: records))
+        let loaded = try await FileDeliveryStore(url: url).load()
+        XCTAssertEqual(loaded?.outbound.compactMap(\.failure), all)
+        XCTAssertTrue(String(decoding: try Data(contentsOf: url), as: UTF8.self).contains("\"tooLarge\""))
     }
 
     func testFileStoreWritesAtomicallyAndLeavesNoTempFiles() async throws {

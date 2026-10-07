@@ -79,6 +79,16 @@ final class MockNode: @unchecked Sendable {
         /// The neighbour that "relays" broadcasts for `ackAll`.
         var relayNode: UInt32 = 0xBEEF_0001
 
+        /// Payload ceilings (spec 6.1, measured on 2.7.26): a broadcast or direct packet
+        /// above its ceiling gets `QueueStatus.res` 7 and a routing `TOO_LARGE` from this
+        /// node; above `toRadioPayloadLimit` the packet is dropped without any answer.
+        /// Lower them to play a smaller node.
+        var broadcastPayloadLimit = MeshKit.maxBroadcastPayloadBytes
+        var directPayloadLimit = MeshKit.maxDirectPayloadBytes
+        var toRadioPayloadLimit = MeshKit.maxToRadioPayloadBytes
+        /// The routing `TOO_LARGE` before the QueueStatus instead of after it.
+        var tooLargeRoutingFirst = false
+
         /// Serve the config dump from `firmware` and apply admin messages to it
         /// (NodeConfig tests). Off: the fixed Phase 1 handshake.
         var emulatesAdmin = false
@@ -222,6 +232,10 @@ final class MockNode: @unchecked Sendable {
 
     private func accept(_ packet: MeshPacket) -> [MockTransport.Reply] {
         var p = packet
+        let size: Int
+        if case .decoded(let data)? = packet.payloadVariant { size = data.payload.count } else { size = 0 }
+        // The firmware cannot even decode the ToRadio: no QueueStatus, no routing result.
+        guard size <= locked({ settings.toRadioPayloadLimit }) else { return [] }
         let s: Settings = locked {
             if p.id == 0 {
                 // The firmware assigns an id to id-less packets and reports it in QueueStatus.
@@ -235,12 +249,21 @@ final class MockNode: @unchecked Sendable {
            data.portnum == .adminApp {
             return acceptAdmin(p, data: data, settings: s)
         }
+        let isDirect = p.to != MeshKit.broadcastNode && p.to != s.myNodeNum
+        let tooLarge = (p.to == MeshKit.broadcastNode && size > s.broadcastPayloadLimit)
+            || (isDirect && size > s.directPayloadLimit)
         var out: [MockTransport.Reply] = []
         if s.sendsQueueStatus {
+            let res = tooLarge ? Int32(Routing.Error.tooLarge.rawValue) : s.rejectWith ?? 0
             out.append(
                 .fromRadio(
-                    Fixtures.queueStatus(
-                        res: s.rejectWith ?? 0, free: s.queueFree, maxlen: s.queueMaxLen, meshPacketId: p.id)))
+                    Fixtures.queueStatus(res: res, free: s.queueFree, maxlen: s.queueMaxLen, meshPacketId: p.id)))
+        }
+        if tooLarge {
+            // `Router::send` returns TOO_LARGE, `sendToMesh` puts it in the QueueStatus, and
+            // the routing packet follows (spec 6.1; the order is UNVERIFIED on a node).
+            let routing = fail(packetId: p.id, error: .tooLarge)
+            return s.tooLargeRoutingFirst ? routing + out : out + routing
         }
         if s.rejectWith != nil {
             // Refused: it never entered the queue, so no routing result will follow.

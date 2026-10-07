@@ -116,6 +116,11 @@ enum CLIArguments {
     static let crewFlagWarning =
         "warning: --crew is for development only: the crew key is now in the process list and your shell history. Use --crew-file PATH (or --crew-file - to read stdin)."
 
+    static let devKeepNodePinWarning =
+        "warning: --dev-keep-node-pin is for development only: the node keeps its current BLE PIN, which on a factory node is the public default anyone can guess. Use --ble-pin-file PATH."
+    static let devKeepNodePinWithFileWarning =
+        "warning: --dev-keep-node-pin is for development only; the PIN from --ble-pin-file is used."
+
     /// `warnings` collects what to print on stderr, whether or not parsing succeeds.
     static func parse(_ args: [String], warnings: inout [String]) -> Result<CLICommand, CLIUsageError> {
         do { return .success(try parseThrowing(args, warnings: &warnings)) } catch let error as CLIUsageError {
@@ -268,8 +273,12 @@ enum CLIArguments {
         let parsed = try scan(
             rest,
             values: connectionValues + ["--crew", "--crew-file", "--layout", "--owner", "--short", "--ble-pin-file", "--timeout"],
-            bools: ["--check-only", "--json"])
+            bools: ["--check-only", "--json", "--dev-keep-node-pin"])
         warnIfCrewFlag(parsed, &warnings)
+        let keepNodePin = parsed.bools.contains("--dev-keep-node-pin")
+        if keepNodePin {
+            warnings.append(parsed.values["--ble-pin-file"] == nil ? devKeepNodePinWarning : devKeepNodePinWithFileWarning)
+        }
         if parsed.help { return .help }
         try noPositionals(parsed, command: "configure-node")
         if let layout = parsed.values["--layout"], layout != NodeConfigLayout.crewOnly.rawValue {
@@ -281,19 +290,27 @@ enum CLIArguments {
         guard let invite = try crew(parsed) else {
             throw CLIUsageError("configure-node needs --crew-file PATH (or --crew-file - to read the link from stdin)")
         }
+        // Spec 13.2: check-only builds the same plan, so it needs the PIN too.
+        if parsed.values["--ble-pin-file"] == nil, !keepNodePin {
+            throw CLIUsageError(
+                "configure-node needs --ble-pin-file PATH (or - for stdin) holding the node's new BLE PIN: 6 digits, 100000...999999, not the firmware default")
+        }
         var o = ConfigureNodeOptions(crew: invite)
         o.connection = try connection(parsed)
         o.timeoutSeconds = try handshakeTimeout(parsed, o.connection)
         o.checkOnly = parsed.bools.contains("--check-only")
         o.json = parsed.bools.contains("--json")
         if let file = parsed.values["--ble-pin-file"] { o.node.blePin = try blePin(file) }
+        o.node.developmentKeepNodePin = keepNodePin
         o.node.ownerLongName = parsed.values["--owner"]
         o.node.ownerShortName = parsed.values["--short"]
         do {
             try o.node.validate()
-        } catch {
+        } catch NodeConfigError.badOwnerName {
             throw CLIUsageError(
                 "--owner and --short go together: long name 1...39 UTF-8 bytes, short name 1...4, no control characters, not only spaces")
+        } catch let error as NodeConfigError {
+            throw CLIUsageError(CLIConfigureNodeCommand.describe(error))
         }
         return .configureNode(o)
     }
@@ -308,11 +325,21 @@ enum CLIArguments {
             data = FileManager.default.contents(atPath: (file as NSString).expandingTildeInPath)
         }
         guard let data else { throw CLIUsageError("--ble-pin-file: cannot read \(file)") }
-        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count == 6, text.allSatisfy({ $0.isASCII && $0.isNumber }), let pin = Int(text),
+        // Spec 13.2: exactly six ASCII digits after dropping one trailing LF or CRLF;
+        // no other trimming, so a sign, a space or another script's digits are refused.
+        var bytes = [UInt8](data)
+        if bytes.last == 0x0A {
+            bytes.removeLast()
+            if bytes.last == 0x0D { bytes.removeLast() }
+        }
+        let digits = bytes.allSatisfy { (0x30...0x39).contains($0) }
+        guard bytes.count == 6, digits, let pin = Int(String(decoding: bytes, as: UTF8.self)),
               (100_000...999_999).contains(pin) else {
             throw CLIUsageError(
-                "--ble-pin-file must hold exactly 6 digits from 100000 to 999999 (the firmware drops a leading zero)")
+                "--ble-pin-file must hold exactly 6 digits from 100000 to 999999 (ASCII 0-9 only, at most one trailing line ending; the firmware drops a leading zero)")
+        }
+        guard pin != 123_456 else {
+            throw CLIUsageError("--ble-pin-file holds the firmware's default PIN, which anyone can guess; choose another")
         }
         return pin
     }
@@ -526,14 +553,21 @@ enum CLIUsage {
                                      Print the crew channel PSK as base64:<...> (for meshtastic --ch-set psk).
           channel-name --crew-file PATH|-
                                      Print the crew channel name (fm + keyId hex).
-          configure-node --crew-file PATH|-
+          configure-node --crew-file PATH|- --ble-pin-file PATH|-
                                      Set the node up for the crew (layout crew-only: the crew channel
                                      alone at index 0), writing only what differs, then read it back.
                                      The node reboots once if any setting outside the channels changes.
+                                     If a write fails mid-way, nothing is committed: the node is
+                                     rebooted to drop the half-written settings (channels stay).
+            --ble-pin-file PATH|-      Required: the fixed BLE PIN, 6 digits 100000...999999 and not
+                                       the firmware default 123456, read from a file or stdin
+                                       (never printed).
+            --dev-keep-node-pin        Development only (warns): no PIN file; the node keeps its current
+                                       PIN, which on a factory node is the public default.
             --layout crew-only         The only supported layout (default).
             --owner NAME --short NAME  Also set the owner names (together; 1...39 and 1...4 bytes).
-            --ble-pin-file PATH|-      Fixed BLE PIN, 6 digits 100000...999999, read from a file or stdin.
             --check-only               Compare and report; write nothing (exit 1 if anything differs).
+                                       Needs the same PIN input.
             --json                     One JSON object (setting names only, never values).
             --timeout SECONDS          Handshake deadline (default 30; 90 with --ble).
           sos "<text>"               Add the public LongFast channel, broadcast the text on it (anyone

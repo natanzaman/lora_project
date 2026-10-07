@@ -54,6 +54,9 @@ enum CLIConfigureNodeCommand {
             return 1
         }
 
+        if report.developmentKeepNodePin {
+            env.out.err("warning: development option: the node keeps its current BLE PIN (on a factory node the public default)")
+        }
         if o.json {
             env.out.out(json(report))
         } else {
@@ -111,7 +114,18 @@ enum CLIConfigureNodeCommand {
 
     static func describe(_ error: NodeConfigError) -> String {
         switch error {
-        case .badPin: return "the BLE PIN must be 100000...999999"
+        case .missingPin: return "no BLE PIN: pass --ble-pin-file PATH"
+        case .badPin: return "the BLE PIN must be 100000...999999 and not the firmware default"
+        case .notConfiguredForCrew:
+            return "the node is not configured for this crew (channel 0 is not the crew channel); nothing was written"
+        case .transactionDiscarded(let step, let reason, let confirmed):
+            return "\(step) failed inside the configuration transaction (\(reason)); nothing was committed. "
+                + (confirmed
+                    ? "The node rebooted and dropped the half-written settings (channel writes before them stay); run --check-only to see its state"
+                    : "The discard reboot was NOT confirmed: restart the node (power cycle) to drop the open transaction, then run --check-only")
+        case .commitUnconfirmed(let reason):
+            return "commit_edit_settings was sent but not confirmed (\(reason)) and the node did not reboot and reconnect in time; "
+                + "it may or may not have saved the settings. Restart the node (power cycle), then run --check-only"
         case .badOwnerName: return "bad owner names"
         case .notReady: return "the node link is not ready"
         case .extraChannelsPresent:
@@ -134,12 +148,14 @@ enum CLIConfigureNodeCommand {
             var differs: [String]
             var written: [String]
             var remaining: [String]
+            var developmentKeepNodePin: Bool
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let out = Out(
             layout: report.layout.rawValue, checkOnly: report.checkOnly, configured: report.isConfigured,
-            differs: report.differs, written: report.written, remaining: report.remaining)
+            differs: report.differs, written: report.written, remaining: report.remaining,
+            developmentKeepNodePin: report.developmentKeepNodePin)
         return (try? String(decoding: encoder.encode(out), as: UTF8.self)) ?? "{}"
     }
 }
