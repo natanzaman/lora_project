@@ -7,7 +7,7 @@ final class ScaffoldTests: XCTestCase {
         XCTAssertEqual(MeshKit.wireVersion, 1)
     }
 
-    /// Guards the pinned protobufs (v2.8.1): the constants the spec relies on.
+    /// Guards the pinned protobufs (v2.7.26): the constants the spec relies on.
     func testMeshtasticConstantsMatchSpec() {
         XCTAssertEqual(Constants.dataPayloadLen.rawValue, 233)
         XCTAssertEqual(PortNum.privateApp.rawValue, 256)

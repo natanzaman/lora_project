@@ -11,7 +11,7 @@ Status: Draft 2. Everything here is verified by software only (Swift tests, Pyth
 - Timestamps are `int64` milliseconds since the Unix epoch (UTC). Coordinates, where they appear, are WGS84 `lat`/`lng` doubles (this version carries none; positions are native Meshtastic).
 - Node numbers are Meshtastic `uint32` node numbers (`MeshPacket.from`).
 - Text is UTF-8. Lengths are always in **bytes**, never characters. "Valid UTF-8" means RFC 3629: no overlong forms, no surrogate code points (U+D800 to U+DFFF), nothing above U+10FFFF, no truncated or stray continuation bytes. Noncharacters (such as U+FFFF) and U+FEFF are valid and are kept.
-- Protobuf schema: `proto/festy_mesh.proto`. Meshtastic schema: `proto/meshtastic/` pinned to release tag `v2.8.1`.
+- Protobuf schema: `proto/festy_mesh.proto`. Meshtastic schema: `proto/meshtastic/` pinned to release tag `v2.7.26` (the stable firmware the nodes run).
 
 ## 1. Layering (informative)
 

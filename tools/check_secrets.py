@@ -100,7 +100,7 @@ def scan_text(text: str, allowed: set[bytes]) -> list[tuple[int, str]]:
     return hits
 
 
-# Capture frames (`RecordingTransport`): FromRadio / ToRadio protobufs, Meshtastic v2.8.1
+# Capture frames (`RecordingTransport`): FromRadio / ToRadio protobufs, Meshtastic v2.7.26
 # field numbers. Secrets must arrive zeroed (`CaptureRedaction`).
 def _fields(buf: bytes) -> list[tuple[int, int, object]] | None:
     """(field number, wire type, value) or None if `buf` is not a protobuf message."""

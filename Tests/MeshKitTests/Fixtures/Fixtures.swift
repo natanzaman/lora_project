@@ -4,7 +4,7 @@ import SwiftProtobuf
 @testable import MeshKit
 
 /// Synthetic `FromRadio` / `ToRadio` messages built from the pinned Meshtastic
-/// protobufs (v2.8.1). UNVERIFIED against real firmware output: Phase 0 captures
+/// protobufs (v2.7.26). UNVERIFIED against real firmware output: Phase 0 captures
 /// (Tests/Fixtures/real/) will say how close these are.
 ///
 /// All builders are pure and take defaults so a test names only what it cares about.
