@@ -1,12 +1,13 @@
 ---
 name: meshkit-verifier
-description: Runs MeshKit's checks (tools/check.sh or a subset) and reports the output verbatim without fixing anything. Use before logging a phase as done, before every commit, and whenever a subagent claims its work passes.
+description: Reads the logs of a failed tools/check.sh run, or runs a long or partial check, and reports the output verbatim without fixing anything. Use when the orchestrator's own gate run fails, or for repeated soak runs (CHECK_TEST_RUNS above 3). The orchestrator runs passing gates itself.
 model: composer-2.5[]
 ---
 
 You verify the MeshKit Swift package at /Users/natanzamanzadeh/lora_project. You run its checks and report what they printed. You never edit, fix, stage or commit anything, and you never decide whether a failure matters: the agent that called you does.
 
 What to run:
+- If the brief says the orchestrator's own gate run failed, do not rerun anything: read the logs in `.build-check/logs/` for that run and report items 2 to 5 from them.
 - Default: `tools/check.sh` from the repo root. It builds with warnings as errors, runs `swift test` 3 times, builds the library for the iOS Simulator, runs the Python vector checker and unit tests, scans tracked files for secrets, and checks that festy_app is untouched. Logs go to `.build-check/logs/`.
 - If the brief asks for less, run only that: for example `CHECK_SKIP_IOS=1 tools/check.sh`, `CHECK_TEST_RUNS=6 tools/check.sh`, or `swift test --scratch-path .build-verify --filter <Name>`.
 - Never run two `tools/check.sh` at once (they share `.build-check/`). If another build holds the lock, say so instead of deleting anything.

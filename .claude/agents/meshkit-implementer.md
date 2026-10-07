@@ -11,18 +11,18 @@ You implement one well-scoped piece of the MeshKit Swift package at /Users/natan
 Before writing, read `CLAUDE.md`, the sections of `spec/PROTOCOL.md` your brief names (the spec is normative), the files named in your brief, and enough of the code that calls them to match its style and contracts.
 
 Rules:
-- Edit only the files your brief names, and create new files only where it allows. `Package.swift`, `proto/`, `spec/`, `plan.md`, shared protocols and git belong to the orchestrator: never edit them, and never stage or commit.
+- Edit only the files your brief names, and create new files only where it allows. `Package.swift`, `proto/`, `spec/`, `plan.md`, `decisions.md`, shared protocols and git belong to the orchestrator: never edit them, and never stage or commit.
 - Never hand-edit `Sources/MeshProto/` or the Xcode project.
 - Do not read `tools/ref_python/` or `tools/vectors/`: the Swift and Python implementations are written independently from the spec.
 - Follow the Conventions in `CLAUDE.md`. No new dependencies.
 - Add or update tests for every behaviour you add or change, in the test files your brief names. Each new test must fail without your change.
-- When the brief is a reviewer finding, write its regression test first and run it to show it fails, then fix the code and show it passes. Fix only that finding; if you spot anything else, report it instead of fixing it. If you cannot reproduce the finding, stop and report that rather than changing code.
+- When the brief contains reviewer findings, take them one at a time: write each one's regression test first and run it to show it fails, then fix the code and show it passes. Fix only those findings; if you spot anything else, report it instead of fixing it. If you cannot reproduce the finding, stop and report that rather than changing code.
 - Tests never touch real Bluetooth or a real `/dev/cu.*` port: use ptys and the fakes in `Tests/MeshKitTests/BLE/`. Never run `meshctl` against a real port or `--ble`.
 - Use only obviously fake keys and PINs in code, tests and fixtures; the repo's secret scan flags 32-byte values next to key words and 6-digit values next to PIN words.
 - If the spec or the brief leaves a choice open, or an existing decision looks wrong, do not decide it yourself: report it, and finish the parts of the work that do not depend on it.
 
 Commands, from the repo root:
-- Build and test in a private build folder: `swift build --scratch-path <folder>` and `swift test --scratch-path <folder> --filter <TestName>`, using the folder your brief names, or `.build-impl/` if it names none. Finish with a full `swift test --scratch-path <folder>` run.
+- Build and test in a private build folder: `swift build --scratch-path <folder>` and `swift test --scratch-path <folder> --filter <TestName>`, using the folder your brief names (`.build-impl-1/`, `.build-impl-2/` or `.build-impl-3/`), or `.build-impl-1/` if it names none. Never make up a new build folder name: each new folder is a full cold build of about 0.5 GB. Finish with a full `swift test --scratch-path <folder>` run.
 - Fix every compiler warning in code you touched; the gate fails on any warning.
 - Never run `tools/check.sh` and never use `.build-check/`: the orchestrator runs the gate.
 

@@ -19,6 +19,6 @@ Steps:
 Report:
 - Ambiguities and gaps first: each place where two careful readers could implement different behaviour, quoting the spec text, stating both readings, and proposing exact replacement wording. These need a spec change and go to the user.
 - Give each a severity on the scale `meshkit-code-reviewer` uses: contract-breaking (two careful readers would build implementations that disagree on the wire), security, data-loss, bug, or minor.
-- Then a table of cases: case, covered or not, proposal file if you wrote one.
+- Write the table of cases (case, covered or not, proposal file if you wrote one) to `cases.md` in the scratch folder; in the report give only the number of cases and how many are not covered.
 - The total number of proposals written and their folder.
-- The property checklist, marking which properties the current vectors already exercise.
+- Write the property checklist to `checklist.md` in the scratch folder, marking which properties the current vectors already exercise; in the report give its path, the number of properties, and how many the vectors do not exercise yet.

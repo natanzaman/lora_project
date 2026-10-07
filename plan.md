@@ -19,7 +19,7 @@ Source of truth for the lora_project. Copied from the approved Cursor plan (`mes
 
 ## Key decisions
 
-- **The phone is the only interface; the LoRa node is a radio modem.** Reading and writing messages, the map and crew management all live in the app. The node only has to send and receive reliably (RF, routing, dedupe), and track and broadcast its own GPS position. So screenless nodes are fine: the target crew device is the Seeed SenseCAP Card Tracker T1000-E (screenless, single-band GPS, about 700 mAh). The newer MeshTracker X1 (dual-band GPS, 1100 mAh) is the preferred upgrade once it's in stock, and the code must not depend on either model. The T-Echo is the debug and relay node, and its screen shows link state, GPS fix and nearby nodes.
+Moved to `decisions.md`.
 
 ## First hardware set (about $150, 915 MHz US versions)
 
@@ -65,8 +65,6 @@ flowchart LR
   Transport --> Mock
   Node --> Mesh
 ```
-
-
 
 ## Location source
 
@@ -227,36 +225,7 @@ Read from the Meshtastic firmware at tag `v2.7.26.54e0d8d`. Source reading only:
 
 ## Deferred findings
 
-One line each: finding (severity), owner, when to revisit.
-
-- **M3** `meshctl --ble NAME` takes the first advertised match (minor). Owner: next meshctl/BLE chat. Revisit: two nodes with the same name in range.
-- **M6** Silent wait of up to 30 s for the Bluetooth permission prompt or power-on (minor). Owner: next meshctl/BLE chat. Revisit: first live BLE session.
-- **M7** The 90 s BLE handshake deadline may be short for a first pairing (minor). Owner: live session. Revisit: first real pairing (`--timeout` is the workaround).
-- **B1** The CoreBluetooth peripheral cache grows without bound (minor). Owner: Phase 3 app chat. Revisit: long-running app sessions.
-- **M9** The pairing hint points to `docs/hardware.md`, which is not committed yet (minor). Owner: live session / Phase 0 chat. Revisit: when Phase 0 commits `docs/hardware.md`.
-- **N1** The connect guard (spec 13.5) runs only where `NodeConfigExecutor.startConnectGuard()` is called: `meshctl configure-node` removes extras as part of the plan, but `watch`/`send-text`/`nodes` do not (they never write to the node); the Session's direct-packet guard still blocks direct sends there (minor). Owner: Phase 3 app chat (wire the guard into the app's session). Revisit: Phase 3.
-- **N2** An SOS that fails to remove the public channel leaves it enabled until the next connect or `configure-node`; the Session blocks direct packets meanwhile, but positions and NodeInfo still go out on channel 0 only (minor). Owner: Phase 3 app chat (retry and UI warning). Revisit: SOS UI.
-- **N3** `set_owner` keeps `is_licensed` as the node has it; a licensed node loses its PSKs and the readback reports `channel[0].psk` but nothing clears the flag (minor). Owner: user decision. Revisit: if a crew node is ever licensed.
-- **N4** The SOS text format and the app-level "where are you" ping are unspecified (spec section 14). Owner: Phase 3. Revisit: SOS UI.
-- **N5** RESOLVED in Phase 2c (user decision): a BLE PIN is required (100000 to 999999, not 123456); without one, `configure-node` refuses unless the development-only `--dev-keep-node-pin` is passed, which warns. Still open for Phase 3: per-node random PINs and how the app shows the PIN (spec section 14).
-- **N6** RESOLVED in Phase 2c (user decision): the connect removal and the guard act only on a node configured for this crew (channel 0 named `fm<keyId>` with the crew's channel PSK); any other node gets `notConfiguredForCrew` and nothing is written. An explicit `configure-node` still overwrites (spec 13.5).
-- **N7** RESOLVED in Phase 2c (user decision): a failed write inside the transaction stops the run, never commits, and sends `reboot_seconds` 2 to discard what the node holds in RAM, then reports the failure (spec 13.4).
-- **N8** (spec review f, minor) Real dumps with a duplicate channel index or an index outside 0 to 7 are unspecified (Session keeps the last one; the vectors forbid them). Owner: spec owner. Revisit: if Phase 0 ever sees one.
-- **N9** (minor) `meshctl` gets its arguments through `CommandLine.arguments`, which replaces invalid UTF-8 with U+FFFD, so an owner name with a lone surrogate is repaired rather than refused (spec 13.2). The library cannot see one (Swift strings are valid Unicode). Owner: next meshctl chat. Revisit: if names come from anywhere but typed arguments.
-- **N10** RESOLVED in Phase 2c: the cause was `IntegrationMesh.quiesce` deciding "quiet" after about 3 ms of wall time, so a woken engine loop that had not been scheduled yet ran after the clock jumped. Soak runs now put every task on one serial executor (`IntegrationSerialExecutor`, through the runtime's enqueue hooks, test code only) and `quiesce` waits until nothing is runnable. 68 of 68 sweeps under heavy CPU load gave the same hash (`7cfd807f9f474257`, 7681 of 8000), against 11 of 12 that differed before; the sweep takes about 5 s instead of 44 s. The old "signal 5" was the test runner failing to open a deleted build folder, not MeshKit.
-- **N11** (security, user decision) The spec does not say what a client may send while its node is not configured for this crew (13.5 only forbids writes on connect). On a factory node channel 0 is the public channel, so envelope metadata and position requests would go out under the public key. Recommendation: no `FestyEnvelope` and no direct packets until the crew match holds; configuration, check-only and SOS still allowed. Owner: user decision, then spec. Revisit: Phase 3, before the app sends on a freshly paired node.
-- **N12** (minor, user decision) The crew match ignores the role, so a DISABLED slot 0 holding the crew name and PSK matches, and the connect removal can leave the node with no enabled channel. Option: also require role PRIMARY. Owner: user decision. Revisit: Phase 3.
-- **N13** (minor) Phase 0 did not record the `QueueStatus` for a `TOO_LARGE` packet; the firmware source says `res` = 7 and the spec now treats that as `TOO_LARGE` (UNVERIFIED). Owner: live session (`meshctl watch --json` while sending a 232-byte plain broadcast through the Python CLI). Revisit: first live session.
-- **N14** (minor) A link that drops at the commit and simply comes back looks like the reboot that confirms it (spec 13.4: "the link went down and a new handshake completed"), but the node then saved nothing and its dump still shows the unsaved settings, so the readback can say "configured". The discard reboot's confirmation has the same weakness. A fix would require `MyNodeInfo.reboot_count` to change; whether 2.7.26 bumps it on a reboot that saves nothing is UNVERIFIED. Owner: live session (read `reboot_count` before and after a commit and a discard reboot), then spec. Revisit: first live session.
-- **N15** (minor) A discard reboot that could not be sent before the reconnect deadline is not kept pending across runs, so a later connect lets the guard's removal write into a transaction that may still be open (its `set_channel` is then held in RAM only, per the firmware source). Owner: Phase 3 app chat (persist "discard pending" per node). Revisit: Phase 3.
-- **N16** (security, user decision; live-session spec adversary #7) On a node whose crew match holds, the send gate allows a `PRIVATE_APP` packet on any channel index, so an envelope written with `channel` 1 between SOS steps 2 and 4 would go out on public LongFast (header readable). MeshKit's engine writes envelopes on the crew channel index it looked up (0 in crew-only), so this needs a buggy or future caller. Option: section 1 says `channel = 0` and a new final refusal `notCrewChannel` (vector `crew_node__envelope_broadcast_ch1` would flip). Owner: user decision, then spec. Revisit: Phase 3 (SOS UI).
-- **N17** (data-loss, minor in practice; adversary #9) The engine seals a text for the node number of the session it first tries, before the send gate runs; a text first tried on another (non-matching) node is then bound to that node's number and fails with "node changed" on the crew node. Fix: the engine asks the gate before sealing. Owner: Phase 3 app chat. Revisit: before the app can switch nodes.
-- **N18** (bug, user decision; adversary #12) An SOS interrupted on a node whose crew match does not hold leaves public LongFast at index 1, which the connect removal never deletes (crew nodes only), and every later SOS then fails its precondition. Option: on a non-matching node, accept exactly the SOS channel at index 1 as step 1's precondition and let step 4 remove it. Owner: user decision. Revisit: SOS UI.
-- **N19** (security, low; adversary #5 and #6) A `set_channel` 0 that breaks the match counts only once accepted, and nothing stops the engine from writing in the 2 s after a discard reboot was written. Option: a breaking write counts from the moment it is written; the gate also refuses while a discard reboot is pending or sent. Owner: Phase 3 app chat with N15. Revisit: Phase 3.
-- **N20** (minor; adversary #4, #11) No vectors for the order of events (handshake, own channel writes, link loss, `FromRadio.rebooted`, refresh) that make the gate's "current view"; the adversary's `send_gate_sequence` and `needs_decision` proposals are kept in `tools/validation_proposals/` (not adopted; its 17 `send_gate_current_text` cases were adopted, and `tools/vectors/generate.py` reads them from that folder). Owner: spec owner. Revisit: when the spec is finalised.
-- **N21** (minor, spec gap, user decision; exit review) A text already handed to the node (`handedToNode`/`heardOnMesh`) whose node then fails the crew match is never attempted again and never ends: the 12 h expiry covers only `queued` texts, and the attempt limit is never reached. Same for a handed text whose link stays down. Option: any unfinished text fails `expired` 12 h after `sent_at_ms` (a later attempt would be `stale` at receivers after 24 h anyway). Owner: user decision, then spec 11. Revisit: Phase 3.
-- **N22** (minor; exit review) One crew per `Session`: the last `requireCrew` wins, while spec 13.5 says the crew of a `PRIVATE_APP` packet is the crew that sealed it; and a `Session` with no crew sends `PRIVATE_APP` ungated. No caller has two crews or sends envelopes without the engine. Option: carry the sealing crew per packet, and refuse `PRIVATE_APP` while no crew is set. Owner: Phase 3 app chat. Revisit: multi-crew support or a second envelope sender (roster).
-- **N23** (minor; exit review) A dump that lost its slot-0 frame keeps the send gate shut for the whole connection, and `send-text` then says "not configured for this crew". Option: re-read the dump once when a crew is set and slot 0 is missing (as 13.4 does for the plan). Owner: Phase 3 app chat. Revisit: if the live session or the app ever sees it over BLE.
+Moved to `decisions.md`.
 
 ## Live-session checklist (Phase 2b NodeConfig, needs the user and real nodes)
 
@@ -355,16 +324,9 @@ Newest last. One line per session: date, phase, what is done, what is UNVERIFIED
     - the discard reboot and whether `reboot_count` changes;
     - the crew-match gate;
     - device telemetry on air.
+- **2026-10-07, agent cost pass (tooling only, no code change).** Split Key decisions, the Phase 2a spec decisions and Deferred findings into `decisions.md` (reviewers read it instead of the 65 KB `plan.md`); briefs name the spec sections to read; `meshkit-code-reviewer` effort `high` by default in Claude Code (`xhigh` for `Crew/` or wire-format phases); in Claude Code the exit review runs only `meshkit-code-reviewer` (the cross-reviewer stays in Cursor); one implementer for all confirmed fixes; fix re-checks skip the reading list; the orchestrator runs the gate itself and sends `meshkit-verifier` only to read the logs of a failed run; implementers use `.build-impl-1` to `-3`; the handoff report records each subagent's tokens.
 
 ## Spec decisions made while writing PROTOCOL.md (Phase 2a)
 
-These refine the plan's "App envelope" section; they are in `spec/PROTOCOL.md`.
-
-- **No separate `msgId` field.** `msgId` is the first 8 bytes (BE) of the 12-byte random nonce. This saved 9 bytes so the plan's 180-byte text cap still fit, with a max text envelope of 232 of 233 bytes (1 byte headroom). **Reversed by hardware evidence (Phase 0 step 6, applied in Phase 2c):** the node sends at most 231 bytes in a broadcast and 219 in a direct packet, so the 232-byte envelope never left the node; the text cap is now 160 bytes and the largest envelope 212 (19 bytes under 231, 7 under 219).
-- **Key separation.** The crew key is never used directly: the channel PSK, the AES-GCM key and the 4-byte `keyId` all come from HKDF-SHA256 (empty salt, `info` `festy-mesh/v1/channel-psk`, `.../envelope-key` and `.../key-id`). The channel PSK was the crew key itself until Draft 2 (2026-10-07).
-- **AAD** = version, type, keyId (BE), and the Meshtastic `from` node number, so a ciphertext cannot be replayed as another node's.
-- **Every body starts with `sent_at_ms`** (< 2^42) and the replay window rejects anything older than 24 h or more than 10 min ahead, so recorded RF packets cannot be replayed after the cache forgets them. Dedupe cache is 4096 entries keyed by `(fromNode, msgId)`.
-- **Limits:** text 1 to 160 UTF-8 bytes (180 until Phase 2c); receipts 1 to 10 per envelope; uid 1 to 64 bytes; display name 1 to 32 bytes.
-- **Crew channel name** for the node = `fm` + keyId as 8 hex digits (10 chars, under the firmware's 12-byte limit including terminator).
-- **QR** = `festymesh://join?v=1&id=<keyId hex>&k=<base64url key>&n=<percent-encoded name>`.
+Moved to `decisions.md`.
 

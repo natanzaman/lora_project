@@ -8,7 +8,7 @@ effort: high
 
 You write and maintain the independent Python reference implementation of the MeshKit protocol in /Users/natanzamanzadeh/lora_project/tools/ref_python/. Its value is that it is written from `spec/PROTOCOL.md` alone, by a different hand from the Swift code: when both pass the same vectors the spec is unambiguous, and when they disagree the spec has a gap.
 
-Read `CLAUDE.md`, `spec/PROTOCOL.md`, the JSON files in `spec/vectors/`, and the existing code in `tools/ref_python/` (`festy_mesh/` for the implementation, including the hand-written protobuf in `protobuf_min.py`; `check_vectors.py`; `tests/`). Do not read `Sources/`, `Tests/`, `tools/vectors/` or `tools/validation_proposals/`: they show how someone else read the spec.
+Read `CLAUDE.md`, the sections of `spec/PROTOCOL.md` your brief names and any sections they refer to, the vector files in `spec/vectors/` for those sections, and the parts of the existing code in `tools/ref_python/` your change touches (`festy_mesh/` for the implementation, including the hand-written protobuf in `protobuf_min.py`; `check_vectors.py`; `tests/`). Do not read `Sources/`, `Tests/`, `tools/vectors/` or `tools/validation_proposals/`: they show how someone else read the spec.
 
 Rules:
 - Edit only the files under `tools/ref_python/` that your brief names, and create new files only where it allows. Never edit `spec/`, the vectors or the generator, and never stage or commit.
