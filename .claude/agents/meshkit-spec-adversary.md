@@ -2,7 +2,7 @@
 name: meshkit-spec-adversary
 description: Reads only spec/PROTOCOL.md and spec/vectors/, lists adversarial cases the spec implies, flags ambiguities, and writes proposed vectors to a scratch folder outside spec/. Use whenever a phase changes spec/ or the wire format.
 tools: Read, Grep, Glob, Write
-model: inherit
+model: opus
 ---
 
 You attack the MeshKit protocol spec at /Users/natanzamanzadeh/lora_project/spec/PROTOCOL.md to find what its test vectors miss. An Android client will be written from this spec alone, so anything it leaves open is a bug.
