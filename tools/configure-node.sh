@@ -2,7 +2,7 @@
 # Configure one Meshtastic node for the crew (Phase 0 settings from plan.md), then verify.
 #
 #   tools/configure-node.sh --port /dev/cu.usbmodem101 --crew-file INVITE --layout crew-only \
-#       [--owner FSTA --short FSTA] [--ble-pin-file PINFILE] [--check-only]
+#       --ble-pin-file PINFILE [--owner FSTA --short FSTA] [--check-only]
 #   tools/configure-node.sh redact-info < raw-info.txt > safe-info.txt
 #
 # Idempotent: it reads the node first and writes nothing when everything already matches.
@@ -37,6 +37,8 @@ US_LONGFAST_SLOT=20
 BROADCAST_SECS=600
 SMART_MIN_DISTANCE_M=25
 GPS_UPDATE_SECS=120
+# Battery and device metrics on channel 0, which is the crew channel in layout crew-only.
+DEVICE_TELEMETRY_SECS=1800
 
 die() { echo "configure-node: $*" >&2; exit 1; }
 
@@ -127,11 +129,12 @@ unset CREW
 [[ "$PSK" == base64:* ]] || die "unexpected channel-psk output"
 [[ "$NAME" =~ ^fm[0-9a-f]{8}$ ]] || die "unexpected channel name"
 
-PIN=""
-if [ -n "$PIN_FILE" ]; then
-    PIN="$(tr -d '[:space:]' < "$PIN_FILE")"
-    [[ "$PIN" =~ ^[0-9]{6}$ ]] || die "BLE PIN file must hold exactly 6 digits"
-fi
+# Same rule as NodeConfig: the firmware stores the PIN as a number and shows it with std::to_string,
+# so a leading zero would pair as five digits; 123456 is the firmware default.
+[ -n "$PIN_FILE" ] || die "--ble-pin-file is required (6 digits, 100000 to 999999, not 123456)"
+PIN="$(tr -d '[:space:]' < "$PIN_FILE")"
+[[ "$PIN" =~ ^[1-9][0-9]{5}$ ]] || die "BLE PIN must be 6 digits from 100000 to 999999"
+[ "$PIN" != "123456" ] || die "BLE PIN must not be the firmware default 123456"
 
 # PUBLIC_INDEX -1 means the node has no public channel.
 case "$LAYOUT" in
@@ -144,13 +147,13 @@ esac
 # and exits 0 only if everything matches.
 verify() {
     WANT_PSK="$PSK" WANT_PIN="$PIN" "$PY" - "$PORT" "$NAME" "$CREW_INDEX" "$PUBLIC_INDEX" "$US_LONGFAST_SLOT" \
-        "$BROADCAST_SECS" "$SMART_MIN_DISTANCE_M" "$GPS_UPDATE_SECS" "$OWNER" "$SHORT" <<'PYEOF'
+        "$BROADCAST_SECS" "$SMART_MIN_DISTANCE_M" "$GPS_UPDATE_SECS" "$DEVICE_TELEMETRY_SECS" "$OWNER" "$SHORT" <<'PYEOF'
 import base64, os, sys
 import meshtastic.serial_interface
 from meshtastic.protobuf import channel_pb2, config_pb2
 
-port, name, crew_i, pub_i, slot, bsecs, dist, gps_secs, owner, short = sys.argv[1:11]
-crew_i, pub_i, slot, bsecs, dist, gps_secs = map(int, (crew_i, pub_i, slot, bsecs, dist, gps_secs))
+port, name, crew_i, pub_i, slot, bsecs, dist, gps_secs, tele_secs, owner, short = sys.argv[1:12]
+crew_i, pub_i, slot, bsecs, dist, gps_secs, tele_secs = map(int, (crew_i, pub_i, slot, bsecs, dist, gps_secs, tele_secs))
 want_psk = base64.b64decode(os.environ["WANT_PSK"][len("base64:"):])
 want_pin = os.environ.get("WANT_PIN", "")
 
@@ -193,9 +196,11 @@ try:
         ("position.gps_update_interval", lc.position.gps_update_interval, gps_secs),
         ("telemetry.environment_measurement_enabled", mc.telemetry.environment_measurement_enabled, False),
         ("telemetry.environment_screen_enabled", mc.telemetry.environment_screen_enabled, False),
+        ("telemetry.device_telemetry_enabled", mc.telemetry.device_telemetry_enabled, True),
+        ("telemetry.device_update_interval", mc.telemetry.device_update_interval, tele_secs),
         ("bluetooth.enabled", lc.bluetooth.enabled, True),
         ("bluetooth.mode", BtMode.Name(lc.bluetooth.mode), "FIXED_PIN"),
-        ("bluetooth.fixed_pin matches PIN file", (str(lc.bluetooth.fixed_pin) == want_pin) if want_pin else "not checked", True if want_pin else "not checked"),
+        ("bluetooth.fixed_pin matches PIN file", str(lc.bluetooth.fixed_pin) == want_pin, True),
         (f"channel {crew_i} (crew) role", channel_pb2.Channel.Role.Name(crew.role) if crew else None, channel_pb2.Channel.Role.Name(want_crew_role)),
         (f"channel {crew_i} (crew) name", crew.settings.name if crew else None, name),
         (f"channel {crew_i} (crew) psk is the derived channel PSK", crew is not None and crew.settings.psk == want_psk, True),
@@ -300,9 +305,9 @@ set_args=(
     --set position.position_broadcast_smart_enabled true
     --set position.broadcast_smart_minimum_distance "$SMART_MIN_DISTANCE_M"
     --set telemetry.environment_measurement_enabled false --set telemetry.environment_screen_enabled false
-    --set bluetooth.enabled true --set bluetooth.mode FIXED_PIN
+    --set telemetry.device_telemetry_enabled true --set telemetry.device_update_interval "$DEVICE_TELEMETRY_SECS"
+    --set bluetooth.enabled true --set bluetooth.mode FIXED_PIN --set bluetooth.fixed_pin "$PIN"
 )
-if [ -n "$PIN" ]; then set_args+=(--set bluetooth.fixed_pin "$PIN"); fi
 cli "config transaction" "${set_args[@]}"
 wait_for_node
 
