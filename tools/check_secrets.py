@@ -223,10 +223,10 @@ def self_test() -> int:
     allowed = {key}
     must_hit = {
         "invite": f"festymesh://join?v=1&id=00000000&k={b64}&n=x",
-        "channel url": "https://meshtastic.org/e/#CgMSAQESBggBQANIAQ",
-        "psk base64": "meshtastic --ch-set psk base64:AAECAwQFBgcICQoLDA0ODw== --ch-index 1",
-        "psk hex": "psk: 0x000102030405060708090a0b0c0d0e0f",
-        "pin": "meshtastic --set bluetooth.fixed_pin 482913",
+        "channel url": "https://meshtastic.org/e/#CgMSAQESBggBQANIAQ",  # check-secrets: allow
+        "psk base64": "meshtastic --ch-set psk base64:AAECAwQFBgcICQoLDA0ODw== --ch-index 1",  # check-secrets: allow
+        "psk hex": "psk: 0x000102030405060708090a0b0c0d0e0f",  # check-secrets: allow
+        "pin": "meshtastic --set bluetooth.fixed_pin 482913",  # check-secrets: allow
         "hex key": f'let crewKey = "{other.hex()}"',
         "b64 key": f"PSK={base64.b64encode(other).decode()}",
     }
