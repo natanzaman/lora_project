@@ -36,6 +36,10 @@ struct CLIMain {
     var environment: [String: String]
     var scanPorts: @Sendable () -> [String]
     var makeTransport: @Sendable (_ path: String, _ baud: Int?) -> MeshTransport
+    /// Called at most once, and only by a command that uses Bluetooth: creating the
+    /// real central is what makes macOS ask for Bluetooth permission.
+    var makeCentral: @Sendable () -> any BLECentral
+    var makeBLETransport: @Sendable (_ central: any BLECentral, _ peripheral: BLEPeripheralID) -> MeshTransport
 
     func run(_ arguments: [String]) async -> Int32 {
         let command: CLICommand
@@ -64,6 +68,8 @@ struct CLIMain {
             if ports.isEmpty { out.err("no candidate serial ports found") }
             for port in ports { out.out(port) }
             return 0
+        case .bleScan(let options):
+            return await CLIBLEScanCommand.run(options, central: makeCentral(), env: env)
         case .decode(let options):
             return CLIDecodeCommand.run(options, env: env)
         case .channelPSK(let options):
@@ -74,26 +80,38 @@ struct CLIMain {
             out.out(options.crew.crewKey.channelName)
             return 0
         case .nodes(let options):
-            return await withTransport(options.connection) { await CLINodesCommand.run(options, transport: $0, env: env) }
+            return await withTransport(options.connection, env) { await CLINodesCommand.run(options, transport: $0, env: env) }
         case .sendText(let options):
             // A text that can never be sent is a usage error, whatever the port situation.
             if CLISendTextCommand.validationError(options, nowMs: clock.nowMs()) != nil {
                 return await CLISendTextCommand.run(options, transport: NoTransport(), env: env)
             }
-            return await withTransport(options.connection) { await CLISendTextCommand.run(options, transport: $0, env: env) }
+            return await withTransport(options.connection, env) { await CLISendTextCommand.run(options, transport: $0, env: env) }
         case .watch(let options):
-            return await withTransport(options.connection) { await CLIWatchCommand.run(options, transport: $0, env: env) }
+            return await withTransport(options.connection, env) { await CLIWatchCommand.run(options, transport: $0, env: env) }
         case .record(let options):
             if CLIRecordCommand.isProtectedDirectory(options.outDirectory) {
                 return await CLIRecordCommand.run(options, transport: NoTransport(), env: env)
             }
-            return await withTransport(options.connection) { await CLIRecordCommand.run(options, transport: $0, env: env) }
+            return await withTransport(options.connection, env) { await CLIRecordCommand.run(options, transport: $0, env: env) }
         }
     }
 
     private func withTransport(
-        _ connection: CLIConnection, _ body: (MeshTransport) async -> Int32
+        _ connection: CLIConnection, _ env: CLIEnvironment, _ body: (MeshTransport) async -> Int32
     ) async -> Int32 {
+        if let target = connection.ble {
+            let central = makeCentral()
+            switch await CLIBLE.resolve(target, scanSeconds: connection.bleScanSeconds, central: central, env: env) {
+            case .failure(let failure):
+                out.err("error: \(failure.message)")
+                return 1
+            case .success(let node):
+                out.err("connecting over Bluetooth to \(node.label)")
+                out.err(CLIBLE.pairingHint)
+                return await body(makeBLETransport(central, node.id))
+            }
+        }
         let candidates = CLIPorts.candidates(environment: environment, scan: scanPorts)
         switch CLIPorts.resolve(requested: connection.port, candidates: candidates) {
         case .failure(let failure):

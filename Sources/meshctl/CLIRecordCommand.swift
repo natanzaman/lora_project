@@ -56,7 +56,9 @@ enum CLIRecordCommand {
             return 1
         }
 
-        let session = Session(transport: recording, clock: env.clock)
+        let session = Session(
+            transport: recording, clock: env.clock,
+            config: SessionConfig(handshakeTimeoutMs: o.connection.sessionHandshakeTimeoutMs))
         let events = await session.sessionEvents()
         env.out.err("recording to \(directory.path)")
         await session.start()

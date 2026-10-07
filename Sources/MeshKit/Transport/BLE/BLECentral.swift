@@ -10,7 +10,10 @@ import Foundation
 //   read; every other update is a notification on `BLEPeripheral.events`.
 // - Per characteristic, at most one read, one write and one notify change are
 //   outstanding at a time; a second concurrent one throws `BLEError.busy`.
-//   Different characteristics may overlap.
+//   Different characteristics may overlap. The same holds for `discover`.
+// - One connect attempt per peripheral at a time (a second one fails). A
+//   `connect` while a handle for that peripheral is live supersedes it: the old
+//   handle ends with `.disconnected`, the link itself stays up.
 // - When a link drops, every pending operation throws `BLEError.disconnected`
 //   and `events` yields one `.disconnected` and finishes. The relative order of
 //   those two is not defined.

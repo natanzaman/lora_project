@@ -7,7 +7,9 @@ import XCTest
 /// The built `meshctl` binary, driven as a subprocess without any node attached.
 /// Every run sets `MESHCTL_AUTO_PORTS`, so none of these can touch a real serial port.
 final class CLIBasicTests: XCTestCase {
-    static let commands = ["ports", "nodes", "send-text", "watch", "record", "decode", "channel-psk", "channel-name"]
+    static let commands = [
+        "ports", "ble-scan", "nodes", "send-text", "watch", "record", "decode", "channel-psk", "channel-name",
+    ]
 
     override func setUpWithError() throws {
         _ = try CLIProcess.requireBinary()
@@ -25,7 +27,7 @@ final class CLIBasicTests: XCTestCase {
 
     func testHelpMentionsEveryFlag() async throws {
         let r = try await cliRun(["--help"])
-        for flag in ["--port", "--to", "--channel", "--wait-ack", "--crew", "--state-dir", "--wait", "--duration",
+        for flag in ["--port", "--baud", "--ble", "--ble-timeout", "--to", "--channel", "--wait-ack", "--crew", "--state-dir", "--wait", "--duration",
                      "--json", "--debug", "--out", "--timeout", "--version"] {
             XCTAssertTrue(r.stdout.contains(flag), "help misses \(flag)")
         }

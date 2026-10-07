@@ -33,7 +33,9 @@ enum CLIWatchCommand {
     /// runs a `DeliveryEngine`, so this Mac is a real crew peer (reads texts, sends receipts).
     static func run(_ o: WatchOptions, transport: MeshTransport, env: CLIEnvironment) async -> Int32 {
         // Keeps reconnecting on its own: a watch should survive a cable wiggle.
-        let session = Session(transport: transport, clock: env.clock)
+        let session = Session(
+            transport: transport, clock: env.clock,
+            config: SessionConfig(handshakeTimeoutMs: o.connection.sessionHandshakeTimeoutMs))
         let printer = CLIEventPrinter(env: env, json: o.json, debug: o.debug)
         let events = await session.sessionEvents()
         // Subscribed before `start()` so nothing between start and handshake is missed.

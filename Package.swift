@@ -52,7 +52,7 @@ let package = Package(
         ),
         .testTarget(
             name: "MeshKitTests",
-            dependencies: ["MeshKit", "MeshProto"]
+            dependencies: ["MeshKit", "MeshProto", "meshctl"]
         ),
     ]
 )

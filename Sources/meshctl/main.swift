@@ -12,7 +12,9 @@ let cliMain = CLIMain(
     scanPorts: { SerialTransport.availablePorts() },
     makeTransport: { path, baud in
         baud.map { SerialTransport(path: path, baudRate: $0) } ?? SerialTransport(path: path)
-    })
+    },
+    makeCentral: { CoreBluetoothCentral() },
+    makeBLETransport: { central, peripheral in BLETransport(central: central, peripheralID: peripheral) })
 let cliExitCode = await cliMain.run(Array(CommandLine.arguments.dropFirst()))
 withExtendedLifetime(cliSignals) { exit(cliExitCode) }
 #else

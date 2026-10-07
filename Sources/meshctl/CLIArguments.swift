@@ -2,9 +2,23 @@ import Foundation
 import MeshKit
 
 struct CLIConnection: Equatable {
+    /// The serial handshake deadline, and the BLE one: the first BLE connect waits
+    /// for the user in the macOS pairing dialog.
+    static let serialHandshakeTimeoutSeconds = 30.0
+    static let bleHandshakeTimeoutSeconds = 90.0
+
     /// A path, or `auto` for the only port found.
     var port = "auto"
     var baud: Int?
+    /// Set: Bluetooth LE instead of serial. `auto`, a peripheral id or an advertised name.
+    var ble: String?
+    /// How long to scan when resolving `ble`.
+    var bleScanSeconds = 10.0
+
+    /// For sessions that keep reconnecting on their own (`watch`, `record`).
+    var sessionHandshakeTimeoutMs: Int64 {
+        ble == nil ? SessionConfig.defaultHandshakeTimeoutMs : CLITime.ms(Self.bleHandshakeTimeoutSeconds)
+    }
 }
 
 struct NodesOptions: Equatable {
@@ -47,6 +61,11 @@ struct DecodeOptions: Equatable {
     var directory = ""
 }
 
+struct BLEScanOptions: Equatable {
+    var durationSeconds = 5.0
+    var json = false
+}
+
 /// `channel-psk` / `channel-name`: values for node configuration scripts.
 struct CrewChannelOptions: Equatable {
     var crew: CrewInvite
@@ -56,6 +75,7 @@ enum CLICommand: Equatable {
     case help
     case version
     case ports
+    case bleScan(BLEScanOptions)
     case nodes(NodesOptions)
     case sendText(SendTextOptions)
     case watch(WatchOptions)
@@ -69,7 +89,7 @@ enum CLICommand: Equatable {
 /// after positionals; `--flag value` and `--flag=value` both work; `--` ends flags.
 enum CLIArguments {
     static let commandNames = [
-        "ports", "nodes", "send-text", "watch", "record", "decode", "channel-psk", "channel-name", "help",
+        "ports", "ble-scan", "nodes", "send-text", "watch", "record", "decode", "channel-psk", "channel-name", "help",
     ]
 
     static let crewFlagWarning =
@@ -100,13 +120,21 @@ enum CLIArguments {
             if parsed.help { return .help }
             try noPositionals(parsed, command: first)
             return .ports
+        case "ble-scan":
+            let parsed = try scan(rest, values: ["--duration"], bools: ["--json"])
+            if parsed.help { return .help }
+            try noPositionals(parsed, command: first)
+            var o = BLEScanOptions()
+            if let d = parsed.values["--duration"] { o.durationSeconds = try seconds("--duration", d, allowZero: false) }
+            o.json = parsed.bools.contains("--json")
+            return .bleScan(o)
         case "nodes":
             let parsed = try scan(rest, values: connectionValues + ["--timeout"], bools: ["--json"])
             if parsed.help { return .help }
             try noPositionals(parsed, command: first)
             var o = NodesOptions()
             o.connection = try connection(parsed)
-            if let t = parsed.values["--timeout"] { o.timeoutSeconds = try seconds("--timeout", t, allowZero: false) }
+            o.timeoutSeconds = try handshakeTimeout(parsed, o.connection)
             o.json = parsed.bools.contains("--json")
             return .nodes(o)
         case "send-text":
@@ -178,7 +206,7 @@ enum CLIArguments {
         o.text = parsed.positionals[0]
         o.connection = try connection(parsed)
         o.crew = try crew(parsed)
-        if let t = parsed.values["--timeout"] { o.timeoutSeconds = try seconds("--timeout", t, allowZero: false) }
+        o.timeoutSeconds = try handshakeTimeout(parsed, o.connection)
         if o.crew != nil {
             for plain in ["--to", "--channel", "--wait-ack"] where parsed.values[plain] != nil {
                 throw CLIUsageError("\(plain) does not apply to crew texts (they are broadcast on the crew channel)")
@@ -198,7 +226,7 @@ enum CLIArguments {
 
     // MARK: Scanning
 
-    private static let connectionValues = ["--port", "--baud"]
+    private static let connectionValues = ["--port", "--baud", "--ble", "--ble-timeout"]
 
     private struct Scanned {
         var positionals: [String] = []
@@ -296,6 +324,20 @@ enum CLIArguments {
 
     private static func connection(_ parsed: Scanned) throws -> CLIConnection {
         var c = CLIConnection()
+        if let target = parsed.values["--ble"] {
+            for serial in ["--port", "--baud"] where parsed.values[serial] != nil {
+                throw CLIUsageError("\(serial) is for serial; pass --port/--baud or --ble, not both")
+            }
+            guard !target.trimmingCharacters(in: .whitespaces).isEmpty else {
+                throw CLIUsageError("--ble needs 'auto', a peripheral id (see ble-scan) or a node name")
+            }
+            c.ble = target
+            if let t = parsed.values["--ble-timeout"] {
+                c.bleScanSeconds = try seconds("--ble-timeout", t, allowZero: false)
+            }
+            return c
+        }
+        if parsed.values["--ble-timeout"] != nil { throw CLIUsageError("--ble-timeout needs --ble") }
         if let p = parsed.values["--port"] {
             guard !p.isEmpty else { throw CLIUsageError("--port needs a path or 'auto'") }
             c.port = p
@@ -305,6 +347,13 @@ enum CLIArguments {
             c.baud = n
         }
         return c
+    }
+
+    /// `--timeout` as given, else the default for the link.
+    private static func handshakeTimeout(_ parsed: Scanned, _ connection: CLIConnection) throws -> Double {
+        if let t = parsed.values["--timeout"] { return try seconds("--timeout", t, allowZero: false) }
+        return connection.ble == nil
+            ? CLIConnection.serialHandshakeTimeoutSeconds : CLIConnection.bleHandshakeTimeoutSeconds
     }
 
     private static func seconds(_ flag: String, _ text: String, allowZero: Bool) throws -> Double {
@@ -346,21 +395,25 @@ enum CLIArguments {
 
 enum CLIUsage {
     static let text = """
-        meshctl: desktop test tool for MeshKit (Meshtastic nodes over USB serial)
+        meshctl: desktop test tool for MeshKit (Meshtastic nodes over USB serial or Bluetooth LE)
 
         Usage:
           meshctl <command> [options]
 
         Commands:
           ports                      List candidate serial ports (opens nothing).
+          ble-scan                   List Meshtastic nodes over Bluetooth LE (id, name, RSSI),
+                                     including ones already connected to this Mac.
+            --duration SECONDS         How long to scan (default 5).
+            --json                     One JSON object per node.
           nodes                      Connect, handshake, print my node and the NodeDB, exit.
-            --timeout SECONDS          Handshake deadline (default 30).
+            --timeout SECONDS          Handshake deadline (default 30; 90 with --ble).
             --json                     One JSON object instead of a table.
           send-text "<text>"         Send a text message and report what the node says about it.
             --to !hex|decimal|broadcast  Destination (default broadcast).
             --channel N                Channel index 0...7 (default 0).
             --wait-ack SECONDS         Keep listening for the mesh ack (default 0: only the node hand-off).
-            --timeout SECONDS          Handshake deadline (default 30).
+            --timeout SECONDS          Handshake deadline (default 30; 90 with --ble).
             --crew-file PATH|-         Send a tracked crew text (encrypted envelope, delivery receipts),
                                        with the crew link read from PATH, or from stdin for '-'.
             --state-dir DIR            Crew mode: delivery state directory
@@ -388,6 +441,17 @@ enum CLIUsage {
         Options for every command that talks to a node:
           --port PATH|auto           Serial device (default auto: the only port found).
           --baud N                   Serial speed (default 115200).
+          --ble auto|ID|NAME         Bluetooth LE instead of serial (not with --port/--baud):
+                                     auto (the only Meshtastic node found), a peripheral id
+                                     as ble-scan prints it, or the advertised name (exact, any case).
+          --ble-timeout SECONDS      How long to scan for the --ble node (default 10).
+
+        Bluetooth on macOS:
+          Allow the app meshctl runs in (Terminal, iTerm, Cursor ...) under System Settings >
+          Privacy & Security > Bluetooth. The first connect to a node with PIN pairing shows
+          the macOS pairing dialog; the handshake deadline is 90 s over Bluetooth to leave time
+          for it. Nodes are matched by the id that ble-scan prints, which is specific to this
+          Mac (another computer or phone sees another id for the same node).
 
         Other:
           --help, help               This text.
