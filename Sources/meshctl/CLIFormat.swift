@@ -1,0 +1,469 @@
+import Foundation
+import MeshKit
+import MeshProto
+import SwiftProtobuf
+
+/// Proto enum case names. SwiftProtobuf keeps its name table internal, so the
+/// name is read back through the public text format (value 0 is never printed
+/// there, hence the explicit zero names).
+enum CLIProtoNames {
+    static func portNum(_ raw: Int) -> String {
+        if raw == 0 { return "UNKNOWN_APP" }
+        guard let port = PortNum(rawValue: raw) else { return "PORT_\(raw)" }
+        var data = DataMessage()
+        data.portnum = port
+        return name(of: "portnum", in: data.textFormatString(), fallback: "PORT_\(raw)")
+    }
+
+    static func routingError(_ error: Routing.Error) -> String {
+        if error.rawValue == 0 { return "NONE" }
+        var routing = Routing()
+        routing.errorReason = error
+        return name(of: "error_reason", in: routing.textFormatString(), fallback: "ERROR_\(error.rawValue)")
+    }
+
+    private static func name(of field: String, in text: String, fallback: String) -> String {
+        let prefix = "\(field): "
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix(prefix) else { continue }
+            let value = String(trimmed.dropFirst(prefix.count))
+            return Int(value) != nil ? fallback : value
+        }
+        return fallback
+    }
+}
+
+/// Pure formatting: everything here maps values to strings (or JSON-ready
+/// dictionaries) and never touches the clock, the disk or a transport.
+enum CLIFormat {
+    // MARK: Small pieces
+
+    static func nodeId(_ num: UInt32) -> String { String(format: "!%08x", num) }
+    static func numHex(_ num: UInt32) -> String { String(format: "0x%08x", num) }
+    static func packetId(_ id: UInt32) -> String { String(format: "0x%08x", id) }
+    static func msgId(_ id: UInt64) -> String { String(format: "0x%016llx", id) }
+
+    static func destination(_ num: UInt32) -> String {
+        num == MeshKit.broadcastNode ? "broadcast" : nodeId(num)
+    }
+
+    /// Local wall-clock time of day with milliseconds.
+    static func timestamp(_ ms: Int64) -> String {
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+        let c = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
+        let milli = Int(((ms % 1000) + 1000) % 1000)
+        return String(format: "%02d:%02d:%02d.%03d", c.hour ?? 0, c.minute ?? 0, c.second ?? 0, milli)
+    }
+
+    static func relativeTime(_ ms: Int64?, nowMs: Int64) -> String {
+        guard let ms else { return "-" }
+        let seconds = max(0, (nowMs - ms) / 1000)
+        switch seconds {
+        case 0..<5: return "just now"
+        case 5..<60: return "\(seconds)s ago"
+        case 60..<3600: return "\(seconds / 60)m ago"
+        case 3600..<86_400: return "\(seconds / 3600)h ago"
+        default: return "\(seconds / 86_400)d ago"
+        }
+    }
+
+    static func battery(_ level: Int?) -> String {
+        guard let level else { return "-" }
+        return level > 100 ? "pwr" : "\(level)%"
+    }
+
+    static func coordinate(_ value: Double?) -> String {
+        guard let value else { return "-" }
+        return String(format: "%.5f", value)
+    }
+
+    static func snr(_ value: Float?) -> String {
+        guard let value else { return "-" }
+        return String(format: "%.1f", value)
+    }
+
+    /// One printable line: control characters (names come from strangers) become spaces.
+    static func clean(_ text: String) -> String {
+        String(text.unicodeScalars.map { $0.value < 0x20 || $0.value == 0x7F ? " " : Character($0) })
+    }
+
+    static func quoted(_ text: String) -> String {
+        "\"" + clean(text).replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    static func hexString(_ data: Data, limit: Int = 24) -> String {
+        let head = data.prefix(limit).map { String(format: "%02x", $0) }.joined()
+        return data.count > limit ? head + "..." : head
+    }
+
+    // MARK: Node table
+
+    static let tableHeader = ["", "NUM", "ID", "LONG", "SHORT", "HW", "BATT", "LAT", "LNG", "HOPS", "SNR", "HEARD"]
+
+    static func nodeRow(_ node: MeshNode, nowMs: Int64) -> [String] {
+        [
+            node.isMe ? "*" : "",
+            numHex(node.num),
+            clean(node.user?.id ?? "-"),
+            clean(node.user?.longName ?? "-"),
+            clean(node.user?.shortName ?? "-"),
+            clean(node.user?.hwModel ?? "-"),
+            battery(node.batteryLevel),
+            coordinate(node.position?.lat),
+            coordinate(node.position?.lng),
+            node.hopsAway.map(String.init) ?? "-",
+            snr(node.snr),
+            relativeTime(node.lastHeardMs, nowMs: nowMs),
+        ]
+    }
+
+    /// Header plus one row per node, columns padded to the widest cell.
+    static func nodeTable(_ nodes: [MeshNode], nowMs: Int64) -> [String] {
+        let rows = [tableHeader] + nodes.map { nodeRow($0, nowMs: nowMs) }
+        var widths = [Int](repeating: 0, count: tableHeader.count)
+        for row in rows {
+            for (i, cell) in row.enumerated() { widths[i] = max(widths[i], cell.count) }
+        }
+        return rows.map { row in
+            let padded = row.enumerated().map { i, cell in
+                cell + String(repeating: " ", count: widths[i] - cell.count)
+            }
+            return padded.joined(separator: "  ").trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    static func myNodeLine(_ me: MyNodeSummary?) -> String {
+        guard let me else { return "my node: unknown" }
+        var parts = ["my node: \(nodeId(me.nodeNum)) (\(numHex(me.nodeNum)))"]
+        if let hw = me.hwModel { parts.append("hw \(hw)") }
+        if let fw = me.firmwareVersion { parts.append("firmware \(fw)") }
+        parts.append("reboots \(me.rebootCount)")
+        return parts.joined(separator: ", ")
+    }
+
+    // MARK: JSON
+
+    /// Rounded so a Float does not print as 6.300000190734863.
+    static func round2(_ value: Float) -> Double {
+        (Double(value) * 100).rounded() / 100
+    }
+
+    static func nodeJSON(_ node: MeshNode) -> [String: Any] {
+        var d: [String: Any] = [
+            "num": Int(node.num), "numHex": numHex(node.num), "isMe": node.isMe,
+        ]
+        if let user = node.user {
+            d["id"] = user.id
+            d["longName"] = user.longName
+            d["shortName"] = user.shortName
+            d["hwModel"] = user.hwModel
+        }
+        if let v = node.batteryLevel { d["batteryLevel"] = v }
+        if let v = node.voltage { d["voltage"] = round2(v) }
+        if let p = node.position {
+            d["lat"] = p.lat
+            d["lng"] = p.lng
+            if let alt = p.altitudeM { d["altitudeM"] = Int(alt) }
+        }
+        if let v = node.hopsAway { d["hopsAway"] = v }
+        if let v = node.snr { d["snr"] = round2(v) }
+        if let v = node.lastHeardMs { d["lastHeardMs"] = v }
+        return d
+    }
+
+    static func channelJSON(_ channel: ChannelSummary) -> [String: Any] {
+        ["index": channel.index, "role": channel.role, "name": channel.name, "hasPsk": channel.hasPsk]
+    }
+
+    static func myNodeJSON(_ me: MyNodeSummary?) -> [String: Any] {
+        guard let me else { return [:] }
+        var d: [String: Any] = [
+            "num": Int(me.nodeNum), "id": nodeId(me.nodeNum), "rebootCount": Int(me.rebootCount),
+        ]
+        if let v = me.firmwareVersion { d["firmwareVersion"] = v }
+        if let v = me.hwModel { d["hwModel"] = v }
+        return d
+    }
+
+    /// One compact line with stable key order.
+    static func jsonLine(_ object: [String: Any]) -> String {
+        guard JSONSerialization.isValidJSONObject(object),
+            let data = try? JSONSerialization.data(
+                withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    // MARK: Packets
+
+    /// What a packet carries, in one phrase. Never throws: bad payloads say so.
+    static func packetSummary(portNum: Int, payload: Data) -> String {
+        switch portNum {
+        case PortNum.textMessageApp.rawValue:
+            return "text " + quoted(String(decoding: payload, as: UTF8.self))
+        case PortNum.positionApp.rawValue:
+            guard let p = try? Position(serializedBytes: payload) else { return "undecodable position" }
+            guard p.latitudeI != 0 || p.longitudeI != 0 else { return "position without a fix" }
+            var s = "position " + String(format: "%.5f, %.5f", Double(p.latitudeI) * 1e-7, Double(p.longitudeI) * 1e-7)
+            if p.hasAltitude { s += " alt \(p.altitude)m" }
+            return s
+        case PortNum.nodeinfoApp.rawValue:
+            guard let u = try? User(serializedBytes: payload) else { return "undecodable nodeinfo" }
+            return "nodeinfo long \(quoted(u.longName)) short \(quoted(u.shortName))"
+        case PortNum.telemetryApp.rawValue:
+            guard let t = try? Telemetry(serializedBytes: payload) else { return "undecodable telemetry" }
+            if case .deviceMetrics(let m)? = t.variant {
+                var parts: [String] = []
+                if m.hasBatteryLevel { parts.append("battery \(battery(Int(m.batteryLevel)))") }
+                if m.hasVoltage { parts.append(String(format: "%.2fV", m.voltage)) }
+                return "telemetry " + (parts.isEmpty ? "device metrics" : parts.joined(separator: " "))
+            }
+            return "telemetry (other metrics)"
+        case PortNum.routingApp.rawValue:
+            guard let r = try? Routing(serializedBytes: payload) else { return "undecodable routing" }
+            switch r.variant {
+            case .errorReason(let e)?: return "routing " + CLIProtoNames.routingError(e)
+            case .routeRequest?: return "routing route request"
+            case .routeReply?: return "routing route reply"
+            case nil: return "routing"
+            }
+        case MeshKit.privateAppPort:
+            return "\(payload.count) bytes \(hexString(payload))"
+        default:
+            return "\(payload.count) bytes"
+        }
+    }
+
+    static func packetLine(_ p: ReceivedPacket) -> String {
+        var parts = [
+            "packet", CLIProtoNames.portNum(p.portNum), "from \(nodeId(p.from))", "to \(destination(p.to))",
+            "id=\(packetId(p.id))", "ch=\(p.channel)", "hops=\(p.hopsAway.map(String.init) ?? "?")",
+            "snr=\(String(format: "%.1f", p.rxSnr))",
+        ]
+        parts.append(packetSummary(portNum: p.portNum, payload: p.payload))
+        return parts.joined(separator: " ")
+    }
+
+    // MARK: Session events
+
+    static func stateText(_ state: SessionState) -> String {
+        switch state {
+        case .stopped: return "stopped"
+        case .connecting: return "connecting"
+        case .handshaking: return "handshaking"
+        case .ready(let num): return "ready (\(nodeId(num)))"
+        case .waitingToReconnect(let attempt): return "waiting to reconnect (attempt \(attempt))"
+        }
+    }
+
+    /// The text for one event, without a timestamp. Nil for events not shown.
+    static func eventLine(_ event: SessionEvent, debug: Bool) -> String? {
+        switch event {
+        case .state(let s):
+            return "state \(stateText(s))"
+        case .handshakeComplete(let me):
+            return "handshake complete: " + myNodeLine(me)
+        case .nodeUpdated(let node):
+            var s = "node updated \(nodeId(node.num))"
+            if let name = node.user?.longName, !name.isEmpty { s += " \(quoted(name))" }
+            if let b = node.batteryLevel { s += " battery \(battery(b))" }
+            if let h = node.hopsAway { s += " hops=\(h)" }
+            return s
+        case .nodesReloaded(let nodes):
+            return "nodes reloaded: \(nodes.count) nodes"
+        case .position(let p):
+            var s = "position \(nodeId(p.nodeNum)) " + String(format: "%.5f, %.5f", p.lat, p.lng)
+            if let alt = p.altitudeM { s += " alt \(alt)m" }
+            return s
+        case .packet(let p):
+            return packetLine(p)
+        case .queueStatus(let free, let maxlen):
+            return "queue free \(free)/\(maxlen)"
+        case .debugText(let text):
+            return debug ? "node: " + clean(text) : nil
+        case .log(let message):
+            return "log: " + clean(message)
+        }
+    }
+
+    static func eventJSON(_ event: SessionEvent, nowMs: Int64, debug: Bool) -> [String: Any]? {
+        var d: [String: Any] = ["t": nowMs]
+        switch event {
+        case .state(let s):
+            d["event"] = "state"
+            d["state"] = stateText(s)
+            if case .ready(let num) = s { d["node"] = nodeId(num) }
+        case .handshakeComplete(let me):
+            d["event"] = "handshakeComplete"
+            d["myNode"] = myNodeJSON(me)
+        case .nodeUpdated(let node):
+            d["event"] = "nodeUpdated"
+            d["node"] = nodeJSON(node)
+        case .nodesReloaded(let nodes):
+            d["event"] = "nodesReloaded"
+            d["count"] = nodes.count
+        case .position(let p):
+            d["event"] = "position"
+            d["node"] = nodeId(p.nodeNum)
+            d["lat"] = p.lat
+            d["lng"] = p.lng
+            if let alt = p.altitudeM { d["altitudeM"] = Int(alt) }
+        case .packet(let p):
+            d["event"] = "packet"
+            d["port"] = CLIProtoNames.portNum(p.portNum)
+            d["portNum"] = p.portNum
+            d["from"] = nodeId(p.from)
+            d["to"] = destination(p.to)
+            d["id"] = Int(p.id)
+            d["channel"] = Int(p.channel)
+            d["hopLimit"] = Int(p.hopLimit)
+            d["hopStart"] = Int(p.hopStart)
+            if let h = p.hopsAway { d["hops"] = h }
+            d["snr"] = round2(p.rxSnr)
+            d["rssi"] = Int(p.rxRssi)
+            d["payloadBytes"] = p.payload.count
+            d["summary"] = packetSummary(portNum: p.portNum, payload: p.payload)
+        case .queueStatus(let free, let maxlen):
+            d["event"] = "queueStatus"
+            d["free"] = free
+            d["maxlen"] = maxlen
+        case .debugText(let text):
+            guard debug else { return nil }
+            d["event"] = "debugText"
+            d["text"] = text
+        case .log(let message):
+            d["event"] = "log"
+            d["message"] = message
+        }
+        return d
+    }
+
+    // MARK: Delivery
+
+    static func deliveryStateText(_ record: OutboundMessage) -> String {
+        var s = record.state.rawValue
+        if record.attempts > 0 { s += " (attempt \(record.attempts))" }
+        if !record.deliveredTo.isEmpty { s += " to " + record.deliveredTo.map(nodeId).joined(separator: ", ") }
+        if let f = record.failure { s += " [\(f.rawValue)]" }
+        return s
+    }
+
+    static func deliveryLine(_ update: DeliveryUpdate) -> String {
+        switch update {
+        case .outbound(let r):
+            return "outbound \(msgId(r.msgId)) \(deliveryStateText(r))"
+        case .incomingText(let t):
+            var s = "text from \(nodeId(t.fromNode)) (msg \(msgId(t.msgId))) \(quoted(t.text))"
+            if let h = t.hopsAway { s += " hops=\(h)" }
+            return s
+        case .roster(let node, let announce):
+            return "roster announce from \(nodeId(node)): \(quoted(announce.displayName)) uid \(quoted(announce.uid)) node \(nodeId(announce.nodeNum))"
+        case .dropped(let node, let reason):
+            return "dropped envelope from \(nodeId(node)): \(reason)"
+        }
+    }
+
+    static func deliveryJSON(_ update: DeliveryUpdate, nowMs: Int64) -> [String: Any] {
+        var d: [String: Any] = ["t": nowMs]
+        switch update {
+        case .outbound(let r):
+            d["event"] = "outbound"
+            d["msgId"] = msgId(r.msgId)
+            d["state"] = r.state.rawValue
+            d["attempts"] = r.attempts
+            d["deliveredTo"] = r.deliveredTo.map(nodeId)
+            if let f = r.failure { d["failure"] = f.rawValue }
+        case .incomingText(let t):
+            d["event"] = "incomingText"
+            d["from"] = nodeId(t.fromNode)
+            d["msgId"] = msgId(t.msgId)
+            d["text"] = t.text
+            d["sentAtMs"] = t.sentAtMs
+            if let h = t.hopsAway { d["hops"] = h }
+        case .roster(let node, let announce):
+            d["event"] = "roster"
+            d["from"] = nodeId(node)
+            d["uid"] = announce.uid
+            d["displayName"] = announce.displayName
+            d["node"] = nodeId(announce.nodeNum)
+        case .dropped(let node, let reason):
+            d["event"] = "dropped"
+            d["from"] = nodeId(node)
+            d["reason"] = reason
+        }
+        return d
+    }
+
+    // MARK: Capture entries
+
+    static func fromRadioSummary(_ m: FromRadio) -> String {
+        switch m.payloadVariant {
+        case .packet(let p)?:
+            guard case .decoded(let data)? = p.payloadVariant else {
+                return "packet from \(nodeId(p.from)) (encrypted, \(p.encrypted.count) bytes)"
+            }
+            let port = data.portnum.rawValue
+            return "packet \(CLIProtoNames.portNum(port)) from \(nodeId(p.from)) to \(destination(p.to)) id=\(packetId(p.id)) "
+                + packetSummary(portNum: port, payload: data.payload)
+        case .myInfo(let i)?:
+            return "my_info node \(nodeId(i.myNodeNum)) reboots \(i.rebootCount)"
+        case .nodeInfo(let n)?:
+            return "node_info \(nodeId(n.num))" + (n.hasUser ? " \(quoted(n.user.longName))" : "")
+        case .channel(let c)?:
+            return "channel \(c.index) \(CLIRoleName.of(c.role))" + (c.hasSettings ? " \(quoted(c.settings.name))" : "")
+        case .config?: return "config"
+        case .moduleConfig?: return "module_config"
+        case .metadata(let md)?: return "metadata firmware \(md.firmwareVersion)"
+        case .configCompleteID(let nonce)?: return "config_complete_id \(nonce)"
+        case .rebooted(let flag)?: return "rebooted \(flag)"
+        case .queueStatus(let q)?:
+            return "queue_status res \(q.res) free \(q.free)/\(q.maxlen) packet \(packetId(q.meshPacketID))"
+        case .logRecord(let r)?: return "log_record \(quoted(r.message))"
+        case .fileInfo(let f)?: return "file_info \(f.fileName)"
+        default: return "other"
+        }
+    }
+
+    static func toRadioSummary(_ m: ToRadio) -> String {
+        switch m.payloadVariant {
+        case .wantConfigID(let nonce)?: return "want_config_id \(nonce)"
+        case .packet(let p)?:
+            guard case .decoded(let data)? = p.payloadVariant else { return "packet to \(destination(p.to)) (encrypted)" }
+            let port = data.portnum.rawValue
+            return "packet \(CLIProtoNames.portNum(port)) to \(destination(p.to)) id=\(packetId(p.id)) ch=\(p.channel) "
+                + packetSummary(portNum: port, payload: data.payload)
+        case .heartbeat?: return "heartbeat"
+        case .disconnect?: return "disconnect"
+        default: return "other"
+        }
+    }
+
+    static func captureLine(_ entry: CaptureEntry) -> String {
+        var prefix = String(format: "#%06d ", entry.seq) + timestamp(entry.tMs) + " " + entry.dir.rawValue.padding(toLength: 5, withPad: " ", startingAt: 0)
+        switch entry.dir {
+        case .from:
+            prefix += " \(entry.bytes)B "
+            if let data = entry.data, let m = try? FromRadio(serializedBytes: data) { return prefix + fromRadioSummary(m) }
+            return prefix + "undecodable"
+        case .to:
+            prefix += " \(entry.bytes)B "
+            if let data = entry.data, let m = try? ToRadio(serializedBytes: data) { return prefix + toRadioSummary(m) }
+            return prefix + "undecodable"
+        case .state, .debug:
+            return prefix + " " + clean(entry.note ?? "")
+        }
+    }
+}
+
+/// Channel role names for capture lines.
+enum CLIRoleName {
+    static func of(_ role: Channel.Role) -> String {
+        switch role {
+        case .disabled: return "DISABLED"
+        case .primary: return "PRIMARY"
+        case .secondary: return "SECONDARY"
+        case .UNRECOGNIZED(let n): return "UNKNOWN(\(n))"
+        }
+    }
+}

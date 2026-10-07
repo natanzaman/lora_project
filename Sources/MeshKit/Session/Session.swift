@@ -85,6 +85,23 @@ public actor Session: PacketSender {
     private var pending: [PendingPacket] = []
     /// Free slots in the node's TX queue from its last QueueStatus; nil = unknown.
     private var freeSlots: Int?
+    /// The node's queue length from its last QueueStatus; caps slots given back.
+    private var queueMaxlen: Int?
+
+    /// A write whose QueueStatus has not arrived yet. The node's `free` in a later
+    /// status does not yet count the writes sent after the one it answers.
+    private struct UnansweredWrite {
+        var id: UInt32
+        var seq: Int
+        var sentAtMs: Int64
+    }
+
+    /// Oldest first.
+    private var unanswered: [UnansweredWrite] = []
+    private var nextWriteSeq = 0
+    /// Highest `seq` a QueueStatus has answered; an older answer is stale.
+    private var highestAnsweredSeq = -1
+    private var unansweredExpiryTask: Task<Void, Never>?
 
     private struct SlotWaiter {
         var id: Int
@@ -93,6 +110,7 @@ public actor Session: PacketSender {
     }
 
     private var slotWaiters: [SlotWaiter] = []
+    private var wakeInFlight = false
     private var nextWaiterId = 0
 
     /// FIFO mutex around `transport.send`: the transport call hops off the actor, so
@@ -246,8 +264,8 @@ public actor Session: PacketSender {
     public func send(_ packet: OutgoingPacket) async throws -> UInt32 {
         guard case .ready = sessionState else { throw PacketSendError.notReady }
         guard packet.payload.count <= CrewCipher.maxPayloadBytes else { throw PacketSendError.payloadTooLarge }
-        try await acquireQueueSlot()
-        return try await write(packet)
+        let woken = try await acquireQueueSlot()
+        return try await write(packet, afterSlotWake: woken)
     }
 
     // MARK: Subscribers and events
@@ -408,6 +426,12 @@ public actor Session: PacketSender {
         heartbeatTask = nil
         handshake = nil
         freeSlots = nil
+        queueMaxlen = nil
+        unanswered.removeAll()
+        highestAnsweredSeq = -1
+        unansweredExpiryTask?.cancel()
+        unansweredExpiryTask = nil
+        wakeInFlight = false
         let waiters = slotWaiters
         slotWaiters.removeAll()
         for waiter in waiters {
@@ -738,7 +762,25 @@ public actor Session: PacketSender {
     }
 
     private func handle(queueStatus q: QueueStatus) {
-        freeSlots = Int(q.free)
+        expireUnanswered()
+        queueMaxlen = Int(q.maxlen)
+        // The node's `free` was true when the packet it answers arrived; writes
+        // sent after that one are already on the wire but not counted in it.
+        // An answer older than one already seen is stale and says nothing new.
+        if let answered = unanswered.first(where: { $0.id == q.meshPacketID }), q.meshPacketID != 0 {
+            unanswered.removeAll { $0.id == answered.id }
+            if answered.seq > highestAnsweredSeq {
+                highestAnsweredSeq = answered.seq
+                let later = unanswered.filter { $0.seq > answered.seq }.count
+                freeSlots = max(0, Int(q.free) - later)
+            }
+        } else {
+            freeSlots = max(0, Int(q.free) - unanswered.count)
+        }
+        if unanswered.isEmpty {
+            unansweredExpiryTask?.cancel()
+            unansweredExpiryTask = nil
+        }
         emit(.queueStatus(free: Int(q.free), maxlen: Int(q.maxlen)))
         prunePending()
         if q.meshPacketID != 0, let index = pending.firstIndex(where: { $0.id == q.meshPacketID }) {
@@ -757,6 +799,37 @@ public actor Session: PacketSender {
         wakeSlotWaiters()
     }
 
+    /// Writes the node never answered stop counting, and give their slot back.
+    private func expireUnanswered() {
+        let cutoff = clock.nowMs() - config.unansweredWriteExpiryMs
+        let expired = unanswered.filter { $0.sentAtMs <= cutoff }
+        guard !expired.isEmpty else { return }
+        unanswered.removeAll { $0.sentAtMs <= cutoff }
+        // Older than an answer already seen: that status's `free` counted it, and
+        // our estimate was rebuilt from it, so there is nothing to give back.
+        for entry in expired where entry.seq > highestAnsweredSeq { releaseSlot() }
+        wakeSlotWaiters()
+    }
+
+    /// While senders wait on a full queue, the unanswered writes that may be the
+    /// reason need a timer: nothing else would ever re-check them.
+    private func armUnansweredExpiry() {
+        guard unansweredExpiryTask == nil, !slotWaiters.isEmpty, let oldest = unanswered.first else { return }
+        let delay = max(0, oldest.sentAtMs + config.unansweredWriteExpiryMs - clock.nowMs())
+        let epoch = linkEpoch
+        unansweredExpiryTask = Task { [weak self, clock] in
+            do { try await clock.sleep(forMs: delay) } catch { return }
+            await self?.unansweredExpiryFired(epoch: epoch)
+        }
+    }
+
+    private func unansweredExpiryFired(epoch: Int) {
+        guard epoch == linkEpoch else { return }
+        unansweredExpiryTask = nil
+        expireUnanswered()
+        armUnansweredExpiry()
+    }
+
     /// Drops entries nobody will ever answer, so `pending` cannot grow forever.
     private func prunePending() {
         let cutoff = clock.nowMs() - config.pendingResultExpiryMs
@@ -772,10 +845,13 @@ public actor Session: PacketSender {
     // MARK: Outbound
 
     /// Waits (FIFO) until the node's queue has room, then reserves one slot.
-    private func acquireQueueSlot() async throws {
-        if slotWaiters.isEmpty, (freeSlots ?? 1) > 0 {
+    /// Returns true if it had to wait, in which case the caller must pass that on to
+    /// `acquireWriteLock(settlesWake:)`.
+    private func acquireQueueSlot() async throws -> Bool {
+        expireUnanswered()
+        if slotWaiters.isEmpty, !wakeInFlight, (freeSlots ?? 1) > 0 {
             reserveSlot()
-            return
+            return false
         }
         let waiterId = nextWaiterId
         nextWaiterId += 1
@@ -786,10 +862,12 @@ public actor Session: PacketSender {
                     await self?.expireSlotWaiter(waiterId)
                 }
                 slotWaiters.append(SlotWaiter(id: waiterId, continuation: continuation, timer: timer))
+                armUnansweredExpiry()
             }
         } onCancel: {
             Task { await self.cancelSlotWaiter(waiterId) }
         }
+        return true
     }
 
     /// Taken before the write, not after: a concurrent `send` must see this slot as
@@ -799,16 +877,25 @@ public actor Session: PacketSender {
     }
 
     private func releaseSlot() {
-        if let free = freeSlots { freeSlots = free + 1 }
+        if let free = freeSlots { freeSlots = min(free + 1, queueMaxlen ?? Int.max) }
     }
 
+    /// Wakes one waiter at a time. Resumed tasks are not guaranteed to run in the
+    /// order they were resumed, so the next waiter is only woken once this one has
+    /// taken its place in the write queue (`slotWakeSettled`).
     private func wakeSlotWaiters() {
-        while let waiter = slotWaiters.first, (freeSlots ?? 1) > 0 {
-            slotWaiters.removeFirst()
-            waiter.timer?.cancel()
-            reserveSlot()
-            waiter.continuation.resume()
-        }
+        guard !wakeInFlight, let waiter = slotWaiters.first, (freeSlots ?? 1) > 0 else { return }
+        slotWaiters.removeFirst()
+        waiter.timer?.cancel()
+        reserveSlot()
+        wakeInFlight = true
+        waiter.continuation.resume()
+    }
+
+    private func slotWakeSettled() {
+        guard wakeInFlight else { return }
+        wakeInFlight = false
+        wakeSlotWaiters()
     }
 
     private func expireSlotWaiter(_ id: Int) {
@@ -824,13 +911,17 @@ public actor Session: PacketSender {
         waiter.continuation.resume(throwing: CancellationError())
     }
 
-    private func acquireWriteLock() async {
+    /// `settlesWake`: the caller was just woken from the slot queue, and its place in
+    /// line is fixed as soon as this call has queued, so the next waiter may go.
+    private func acquireWriteLock(settlesWake: Bool = false) async {
         if !writeBusy {
             writeBusy = true
+            if settlesWake { slotWakeSettled() }
             return
         }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             writeWaiters.append(continuation)
+            if settlesWake { slotWakeSettled() }
         }
     }
 
@@ -850,8 +941,8 @@ public actor Session: PacketSender {
         try await transport.send(bytes)
     }
 
-    private func write(_ packet: OutgoingPacket) async throws -> UInt32 {
-        await acquireWriteLock()
+    private func write(_ packet: OutgoingPacket, afterSlotWake: Bool) async throws -> UInt32 {
+        await acquireWriteLock(settlesWake: afterSlotWake)
         defer { releaseWriteLock() }
         // Time passed while we queued: the link may be gone.
         guard case .ready = sessionState else {
@@ -890,10 +981,14 @@ public actor Session: PacketSender {
         // `transport.send` is still returning.
         pending.append(PendingPacket(id: id, wantAck: packet.wantAck, sentAtMs: clock.nowMs()))
         while pending.count > max(1, config.maxPendingResults) { pending.removeFirst() }
+        expireUnanswered()
+        unanswered.append(UnansweredWrite(id: id, seq: nextWriteSeq, sentAtMs: clock.nowMs()))
+        nextWriteSeq += 1
         do {
             try await transport.send(bytes)
         } catch {
             pending.removeAll { $0.id == id }
+            unanswered.removeAll { $0.id == id }
             releaseSlot()
             throw PacketSendError.transportFailed(Self.describe(error))
         }

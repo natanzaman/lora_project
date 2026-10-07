@@ -456,7 +456,7 @@ final class SessionQueueTests: XCTestCase {
         }
         rig.emit(queueStatusReply(free: 3))
         for task in tasks { _ = try await task.value }
-        XCTAssertEqual(rig.sentPackets.dropFirst().map(payloadOf), [Data([1]), Data([2]), Data([3])])
+        XCTAssertEqual(rig.sentPackets.dropFirst().map { Array(payloadOf($0)) }, [[UInt8(1)], [UInt8(2)], [UInt8(3)]])
         await rig.stop()
     }
 
@@ -482,7 +482,7 @@ final class SessionQueueTests: XCTestCase {
         XCTAssertEqual(rig.sentPackets.count, 3)
         rig.emit(queueStatusReply(free: 1))
         _ = try await c.value
-        XCTAssertEqual(rig.sentPackets.dropFirst().map(payloadOf), [Data([1]), Data([2]), Data([3])])
+        XCTAssertEqual(rig.sentPackets.dropFirst().map { Array(payloadOf($0)) }, [[UInt8(1)], [UInt8(2)], [UInt8(3)]])
         await rig.stop()
     }
 
@@ -601,7 +601,8 @@ final class SessionQueueTests: XCTestCase {
         await rig.settle()
         XCTAssertEqual(rig.sentPackets.count, 2)
 
-        rig.emit(queueStatusReply(free: 1))
+        // Two writes are unanswered, so a status of 3 leaves room for exactly one.
+        rig.emit(queueStatusReply(free: 3))
         _ = try await third.value
         XCTAssertEqual(rig.sentPackets.count, 3)
         await rig.stop()

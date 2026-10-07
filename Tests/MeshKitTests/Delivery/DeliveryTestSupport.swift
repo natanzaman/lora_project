@@ -296,6 +296,12 @@ struct DeliveryStoreBox: Sendable {
         self.memory = memory
     }
 
+    /// Any other store; `snapshot()` reads it back through `load()`.
+    init(custom: DeliveryStore) {
+        self.store = custom
+        self.memory = nil
+    }
+
     init(file: FileDeliveryStore) {
         self.store = file
         self.memory = nil

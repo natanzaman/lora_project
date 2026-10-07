@@ -138,9 +138,13 @@ public actor DeliveryEngine {
         let record = OutboundMessage(
             msgId: msgId, text: text, sentAtMs: now, state: .queued, attempts: 0,
             nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce)
+        // Table entry and first publish happen together, before any await: the attempt
+        // loop can only publish later snapshots, so subscribers never see a record go
+        // backwards. Persisting still precedes the first send: the loop's own persist is
+        // chained after this one and runs before it hands anything to the sender.
         records.append(record)
-        await persist()
         emit(.outbound(record))
+        await persist()
         attemptSignal.signal()
         return record
     }
@@ -354,7 +358,9 @@ public actor DeliveryEngine {
         record.nextAttemptAtMs = nil
     }
 
-    /// Stores `record` (stamping `updatedAtMs`) and tells subscribers.
+    /// Stores `record` (stamping `updatedAtMs`) and tells subscribers. Every caller reads
+    /// the record from `records` and commits it with no `await` in between, so what is
+    /// published is always the newest in-memory state and updates for one msgId are causal.
     private func commit(_ record: OutboundMessage, at index: Int, now: Int64) {
         var record = record
         record.updatedAtMs = now

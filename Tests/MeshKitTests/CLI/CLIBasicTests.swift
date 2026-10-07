@@ -1,0 +1,191 @@
+import Foundation
+import MeshProto
+import XCTest
+
+@testable import MeshKit
+
+/// The built `meshctl` binary, driven as a subprocess without any node attached.
+/// Every run sets `MESHCTL_AUTO_PORTS`, so none of these can touch a real serial port.
+final class CLIBasicTests: XCTestCase {
+    static let commands = ["ports", "nodes", "send-text", "watch", "record", "decode"]
+
+    override func setUpWithError() throws {
+        _ = try CLIProcess.requireBinary()
+    }
+
+    func testHelpMentionsEveryCommand() async throws {
+        for args in [["--help"], ["help"], [], ["nodes", "--help"]] {
+            let r = try await cliRun(args)
+            XCTAssertEqual(r.status, 0, "args \(args)")
+            for command in Self.commands {
+                XCTAssertTrue(r.stdout.contains(command), "help for \(args) misses \(command)")
+            }
+        }
+    }
+
+    func testHelpMentionsEveryFlag() async throws {
+        let r = try await cliRun(["--help"])
+        for flag in ["--port", "--to", "--channel", "--wait-ack", "--crew", "--state-dir", "--wait", "--duration",
+                     "--json", "--debug", "--out", "--timeout", "--version"] {
+            XCTAssertTrue(r.stdout.contains(flag), "help misses \(flag)")
+        }
+    }
+
+    func testVersionPrintsWireVersion() async throws {
+        let r = try await cliRun(["--version"])
+        XCTAssertEqual(r.status, 0)
+        XCTAssertTrue(r.stdout.contains("wire v\(MeshKit.wireVersion)"), r.stdout)
+    }
+
+    func testUnknownCommandIsUsageError() async throws {
+        let r = try await cliRun(["frobnicate"])
+        XCTAssertEqual(r.status, 2)
+        XCTAssertTrue(r.stderr.contains("unknown command 'frobnicate'"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("--help"), r.stderr)
+        XCTAssertEqual(r.stdout, "")
+    }
+
+    func testUnknownFlagIsUsageError() async throws {
+        for args in [["--frob"], ["nodes", "--frob"], ["send-text", "hi", "--frob=1"], ["ports", "--json"]] {
+            let r = try await cliRun(args)
+            XCTAssertEqual(r.status, 2, "args \(args)")
+            XCTAssertTrue(r.stderr.contains("--help"), r.stderr)
+        }
+    }
+
+    func testBadFlagValuesAreUsageErrors() async throws {
+        let cases: [[String]] = [
+            ["nodes", "--timeout", "abc"],
+            ["nodes", "--timeout", "0"],
+            ["nodes", "--timeout"],
+            ["nodes", "--baud", "fast"],
+            ["nodes", "extra"],
+            ["send-text"],
+            ["send-text", "a", "b"],
+            ["send-text", "hi", "--channel", "9"],
+            ["send-text", "hi", "--to", "nobody"],
+            ["send-text", "hi", "--to", "0"],
+            ["send-text", "hi", "--wait-ack", "-1"],
+            ["send-text", "hi", "--crew", "not-a-qr"],
+            ["send-text", "hi", "--state-dir", "/tmp/x"],
+            ["send-text", "hi", "--wait", "5"],
+            ["watch", "--duration", "0"],
+            ["watch", "--state-dir", "/tmp/x"],
+            ["record"],
+            ["record", "--out", ""],
+            ["decode"],
+            ["decode", "a", "b"],
+        ]
+        for args in cases {
+            let r = try await cliRun(args)
+            XCTAssertEqual(r.status, 2, "args \(args): \(r.stderr)")
+        }
+    }
+
+    func testPortsListsAndExitsZero() async throws {
+        // Without the override this only scans /dev; it opens nothing.
+        let process = try CLIProcess(["ports"], env: ["MESHCTL_AUTO_PORTS": "/dev/cu.usbmodemA:/dev/cu.usbmodemB"])
+        let exitStatus = await process.waitForExit()
+        XCTAssertEqual(exitStatus, 0)
+        XCTAssertEqual(process.stdoutLines, ["/dev/cu.usbmodemA", "/dev/cu.usbmodemB"])
+
+        let scan = try CLIProcess(["ports"])
+        let scanStatus = await scan.waitForExit()
+        XCTAssertEqual(scanStatus, 0)
+        let plain = try await cliRun(["ports"])
+        XCTAssertEqual(plain.status, 0)
+    }
+
+    func testNodesWithNoPortExitsOneWithAdvice() async throws {
+        let r = try await cliRun(["nodes"])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(r.stderr.contains("no serial port found"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("--port"), r.stderr)
+        XCTAssertEqual(r.stdout, "")
+    }
+
+    func testSeveralPortsAreListedNotGuessed() async throws {
+        for command in [["nodes"], ["watch"], ["send-text", "hi"], ["record", "--out", NSTemporaryDirectory() + "meshctl-unused"]] {
+            let r = try await cliRun(command, env: ["MESHCTL_AUTO_PORTS": "/dev/cu.usbmodemA:/dev/cu.usbmodemB"])
+            XCTAssertEqual(r.status, 1, "\(command)")
+            XCTAssertTrue(r.stderr.contains("/dev/cu.usbmodemA") && r.stderr.contains("/dev/cu.usbmodemB"), r.stderr)
+        }
+    }
+
+    func testMissingPortPathFailsClearly() async throws {
+        let r = try await cliRun(["nodes", "--port", "/dev/does-not-exist-meshctl", "--timeout", "5"])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(r.stderr.contains("could not connect"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("/dev/does-not-exist-meshctl"), r.stderr)
+    }
+
+    func testOverlongTextsAreUsageErrorsBeforeAnyPortIsUsed() async throws {
+        let plain = try await cliRun(["send-text", String(repeating: "a", count: 234), "--port", "/dev/does-not-exist-meshctl"])
+        XCTAssertEqual(plain.status, 2)
+        XCTAssertTrue(plain.stderr.contains("234 bytes"), plain.stderr)
+
+        let empty = try await cliRun(["send-text", "", "--port", "/dev/does-not-exist-meshctl"])
+        XCTAssertEqual(empty.status, 2)
+
+        let qr = try CrewInvite(crewKey: CrewKey.generate(), crewName: "Crew").encoded()
+        let crew = try await cliRun(["send-text", String(repeating: "b", count: 181), "--crew", qr])
+        XCTAssertEqual(crew.status, 2)
+        XCTAssertTrue(crew.stderr.contains("181"), crew.stderr)
+        XCTAssertFalse(crew.stderr.contains("no serial port"), "no port was needed to reject it: \(crew.stderr)")
+    }
+
+    func testRecordRefusesTheRealFixturesDirectory() async throws {
+        let base = NSTemporaryDirectory() + "meshctl-protected-\(UUID().uuidString)"
+        for path in [
+            "Tests/Fixtures/real/run1", base + "/Tests/Fixtures/real", base + "/Tests/Fixtures/real/../real/x",
+        ] {
+            let r = try await cliRun(["record", "--out", path, "--port", "/dev/does-not-exist-meshctl"])
+            XCTAssertEqual(r.status, 2, path)
+            XCTAssertTrue(r.stderr.contains("Tests/Fixtures/real"), r.stderr)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: base))
+    }
+
+    func testFlagsMayComeBeforeOrAfterThePositional() async throws {
+        // Both orders reach the same place: a connect failure, not a usage error.
+        let before = try await cliRun(["send-text", "--port", "/dev/does-not-exist-meshctl", "--timeout", "3", "hi"])
+        let after = try await cliRun(["send-text", "hi", "--timeout=3", "--port=/dev/does-not-exist-meshctl"])
+        XCTAssertEqual(before.status, 1, before.stderr)
+        XCTAssertEqual(after.status, 1, after.stderr)
+    }
+
+    func testDecodeReadsACapture() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("meshctl-decode-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let mock = MockTransport()
+        let node = MockNode()
+        node.install(on: mock)
+        let recording = RecordingTransport(wrapping: mock, directory: directory)
+        try await recording.connect()
+        try await recording.send(Fixtures.toRadioWantConfig(nonce: 1234).fixtureWire)
+        mock.emit(Fixtures.textPacket(text: "hello decode"))
+        mock.emit(Fixtures.positionPacket())
+        mock.emit(Fixtures.privateAppPacket())
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await recording.disconnect()
+
+        let r = try await cliRun(["decode", directory.path])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertTrue(r.stdout.contains("want_config_id 1234"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("my_info node !11110001"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("TEXT_MESSAGE_APP"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("\"hello decode\""), r.stdout)
+        XCTAssertTrue(r.stdout.contains("POSITION_APP"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("PRIVATE_APP"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("config_complete_id 1234"), r.stdout)
+        XCTAssertEqual(r.stdoutLineCount, try RecordingTransport.readCapture(directory: directory).count)
+
+        let missing = try await cliRun(["decode", directory.path + "-nope"])
+        XCTAssertEqual(missing.status, 1)
+        XCTAssertTrue(missing.stderr.contains("cannot read a capture"), missing.stderr)
+    }
+}
+
+private extension CLIRunResult {
+    var stdoutLineCount: Int { stdout.split(separator: "\n", omittingEmptySubsequences: true).count }
+}

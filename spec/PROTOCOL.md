@@ -21,7 +21,7 @@ Status: Draft 1. Everything here is verified by software only (Swift tests, Pyth
 | Native `POSITION_APP` packets | Locations, broadcast by the node itself | Channel PSK only; not part of this spec |
 | `PRIVATE_APP` (portnum 256) packets | One `FestyEnvelope` per packet: text, receipts, roster | Channel PSK, plus AES-256-GCM from this spec (end-to-end between phones) |
 
-Packet profile for `FestyEnvelope` packets (what a client sets on the Meshtastic `MeshPacket`): `portnum = 256`, `channel =` the crew channel index, `to = 0xFFFFFFFF` (broadcast), `hop_limit = 3`. `Data.payload` is the serialized `FestyEnvelope`, at most **233 bytes** (`Constants.DATA_PAYLOAD_LEN`, firmware limit). `want_ack` handling, retries and receipt timing are policy, not wire format, and are specified in a later revision (see section 11).
+Packet profile for `FestyEnvelope` packets (what a client sets on the Meshtastic `MeshPacket`): `portnum = 256`, `channel =` the crew channel index, `to = 0xFFFFFFFF` (broadcast), `hop_limit = 3`. `Data.payload` is the serialized `FestyEnvelope`, at most **233 bytes** (`Constants.DATA_PAYLOAD_LEN`, firmware limit). `want_ack` handling, retries and receipt timing are policy, not wire format, and are described in section 11.
 
 ## 2. Crew key and derived values
 
@@ -213,9 +213,26 @@ Files in `spec/vectors/`, all JSON, UTF-8. Top-level key `"format": 1`. Hex fiel
 
 **`replay.json`**: `{"format":1, "max_age_ms", "max_future_ms", "scenarios":[{"name", "capacity", "steps":[{"now_ms", "from_node", "msg_id", "sent_at_ms", "expect", "expect_size"}]}]}`. Each scenario starts with an empty window of the given `capacity`; for each step the checker calls `check` and compares the verdict to `expect`, then compares the number of entries stored to `expect_size`.
 
-## 11. Not yet specified (later revisions)
+## 11. Delivery policy (reference behaviour of MeshKit 1a)
 
-- Receipt batching delay, retry/backoff schedule, outbound queue persistence, delivery state machine, `want_ack` use. (Pure policy; the bodies they use are fixed above.)
+Not wire format, so no vectors, but a client that wants to interoperate with tracked delivery MUST follow the rules marked MUST; the numbers are the reference defaults and SHOULD be matched so crews behave alike. Everything here is verified by software only (**UNVERIFIED** on real radios, in particular `want_ack` on a broadcast).
+
+**Text send.** A text goes out as one envelope on the crew channel, `to = 0xFFFFFFFF`, `hop_limit = 3`, `want_ack = true`. States, in order: `queued` (accepted by the app, persisted) → `handedToNode` (the node's queue accepted it) → `heardOnMesh` (a Meshtastic routing ack for the packet id: on a broadcast only that a neighbour was heard relaying it) → `delivered` (a `Receipts` envelope from another member lists `(our node, msgId)`). A state never goes back; `failed` is terminal except that a later receipt turns it into `delivered`.
+
+- A retry MUST re-send the identical envelope bytes (same nonce, so the same msgId): receivers dedupe on `(fromNode, msgId)`.
+- A nonce MUST NOT be reused under a different `fromNode` (the AAD binds `fromNode`; GCM nonce reuse is unsafe). If the node number changed before a queued text was first sealed for another node, the text fails instead of being re-sealed.
+- Retry schedule, from the last send: `delay(n) = min(300 s, 20 s x 2^(n-1))` with +-25% jitter, `n` = attempts so far; at most 5 attempts, then `failed(noReceipt)` once the last delay passes. A node refusal (`QueueStatus` res != 0) refunds the attempt and retries after 10 s (+-25%), at most 10 times. While the node link is down nothing is attempted and no attempt is counted. Texts still `queued` after 12 h fail (`expired`), safely inside the 24 h replay window of section 9.
+- The outbound queue (at most 200 unfinished texts) is persisted before the first send and after every transition; the replay window SHOULD be persisted (section 9).
+
+**Receipts.** For every text received (including a duplicate, see below) the receiver records `(sender node, msgId)` and sends one batched `Receipts` envelope: flush 3 s after the last arrival, but no later than 10 s after the first pending one; at most 10 entries per envelope (several envelopes if more); `want_ack = false`; pending receipts older than 30 min are dropped. Receipts are not tracked or retried by their sender.
+
+- A receiver MUST send a receipt again when it sees a duplicate of a text it already accepted (without showing the text twice): the sender's retry means the earlier receipt was probably lost. A text rejected as `stale`, `future` or unauthentic gets no receipt.
+- A receipt only counts when its `from_node` equals the receiving sender's own node number. One receipt from any other member marks the text `delivered`; implementations MAY track the set of recipients.
+
+**Not wire, but part of the contract with the node.** The phone writes at most as many packets as the node reports free in `QueueStatus`; a node that never answers must not block sending for more than a few seconds.
+
+## 12. Not yet specified (later revisions)
+
 - Roster conflict handling (one uid claiming several nodes, node reuse).
 - Native `POSITION_APP` settings pushed to the node (`NodeConfig`), and the BLE transport.
 - App-layer DM encryption (Meshtastic PKI is used for DMs first).

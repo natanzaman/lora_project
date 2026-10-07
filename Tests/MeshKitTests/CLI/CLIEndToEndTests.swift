@@ -1,0 +1,476 @@
+import Foundation
+import MeshProto
+import XCTest
+
+@testable import MeshKit
+
+/// `meshctl` as a subprocess against a scripted node on a pseudo-terminal.
+/// Only ptys are opened: never a real `/dev/cu.*` or `/dev/tty.*` device.
+final class CLIEndToEndTests: XCTestCase {
+    private var drivers: [CLINodeDriver] = []
+    private var processes: [CLIProcess] = []
+    private var directories: [URL] = []
+
+    override func setUpWithError() throws {
+        _ = try CLIProcess.requireBinary()
+    }
+
+    override func tearDown() async throws {
+        for p in processes { p.kill() }
+        for d in drivers { d.stop() }
+        for dir in directories { try? FileManager.default.removeItem(at: dir) }
+        processes = []
+        drivers = []
+        directories = []
+    }
+
+    // MARK: Helpers
+
+    /// A fresh pty and node per CLI run: the CLI takes the port exclusively (TIOCEXCL).
+    private func makeDriver(_ configure: (MockNode) -> Void = { _ in }) throws -> CLINodeDriver {
+        let node = MockNode()
+        configure(node)
+        let driver = try CLINodeDriver(node: node)
+        driver.start()
+        drivers.append(driver)
+        return driver
+    }
+
+    private func start(_ arguments: [String], env: [String: String] = [:]) throws -> CLIProcess {
+        let p = try CLIProcess(arguments, env: env)
+        processes.append(p)
+        return p
+    }
+
+    private func tempDirectory(_ name: String) -> URL {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meshctl-test-\(name)-\(UUID().uuidString)", isDirectory: true)
+        directories.append(url)
+        return url
+    }
+
+    private func jsonObject(_ line: String) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], line)
+    }
+
+    private var crewKey: CrewKey {
+        try! CrewKey(bytes: Data((0..<32).map { UInt8($0 &* 3 &+ 1) }))
+    }
+
+    private func crewQR() throws -> String {
+        try CrewInvite(crewKey: crewKey, crewName: "Test Crew").encoded()
+    }
+
+    // MARK: nodes
+
+    func testNodesJSONPrintsMyNodeAndNodeDB() async throws {
+        let d = try makeDriver {
+            $0.ownBatteryLevel = 77
+            $0.ownPosition = Fixtures.position()
+            $0.nodeCount = 3
+        }
+        let r = try await cliRun(["nodes", "--port", d.slavePath, "--json"])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        let lines = r.stdout.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, 1, "one JSON object")
+        let json = try jsonObject(lines[0])
+        let me = try XCTUnwrap(json["myNode"] as? [String: Any])
+        XCTAssertEqual(me["num"] as? Int, Int(Fixtures.ownNodeNum))
+        XCTAssertEqual(me["id"] as? String, "!11110001")
+        let nodes = try XCTUnwrap(json["nodes"] as? [[String: Any]])
+        XCTAssertEqual(nodes.count, 4)
+        let mine = try XCTUnwrap(nodes.first { $0["isMe"] as? Bool == true })
+        XCTAssertEqual(mine["num"] as? Int, Int(Fixtures.ownNodeNum))
+        XCTAssertEqual(mine["batteryLevel"] as? Int, 77)
+        XCTAssertEqual(try XCTUnwrap(mine["lat"] as? Double), 37.422, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(mine["lng"] as? Double), -122.084, accuracy: 1e-6)
+        let friend = try XCTUnwrap(nodes.first { $0["num"] as? Int == 0x3000_0001 })
+        XCTAssertEqual(friend["id"] as? String, "!30000001")
+        XCTAssertEqual(friend["hopsAway"] as? Int, 0)
+        XCTAssertEqual(friend["snr"] as? Double, 6.5)
+        XCTAssertNotNil(friend["lastHeardMs"])
+        let channels = try XCTUnwrap(json["channels"] as? [[String: Any]])
+        XCTAssertEqual(channels.count, 8)
+        XCTAssertEqual(channels.first?["name"] as? String, "crew")
+
+        // It asked for the config once and left the node alone otherwise.
+        XCTAssertEqual(d.node.wantConfigNonces.count, 1)
+    }
+
+    func testNodesTablePicksTheOnlyPortAutomatically() async throws {
+        let d = try makeDriver { $0.nodeCount = 2 }
+        let r = try await cliRun(["nodes"], env: ["MESHCTL_AUTO_PORTS": d.slavePath])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertTrue(r.stderr.contains("using \(d.slavePath)"), r.stderr)
+        let lines = r.stdout.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, 2 + 1 + 3, r.stdout)
+        XCTAssertTrue(lines[0].contains("my node: !11110001"), lines[0])
+        XCTAssertTrue(lines[1].hasPrefix("3 nodes"), lines[1])
+        let header = lines[2]
+        for column in ["NUM", "ID", "LONG", "SHORT", "HW", "BATT", "LAT", "LNG", "HOPS", "SNR", "HEARD"] {
+            XCTAssertTrue(header.contains(column), header)
+        }
+        let rows = Array(lines[3...])
+        XCTAssertTrue(rows.contains { $0.hasPrefix("*") && $0.contains("0x11110001") && $0.contains("Mock Own") }, r.stdout)
+        XCTAssertTrue(rows.contains { $0.contains("0x30000001") && $0.contains("!30000001") }, r.stdout)
+        XCTAssertTrue(rows.allSatisfy { $0.contains("TBEAM") }, r.stdout)
+    }
+
+    func testNodesWithoutHandshakeTimesOut() async throws {
+        let d = try makeDriver { $0.neverComplete = true }
+        let started = Date()
+        let r = try await cliRun(["nodes", "--port", d.slavePath, "--timeout", "1"])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(r.stderr.contains("no completed handshake within 1s"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("handshaking"), r.stderr)
+        XCTAssertEqual(r.stdout, "")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
+    // MARK: send-text (plain)
+
+    func testSendTextBroadcastWithAck() async throws {
+        let d = try makeDriver { $0.ackPolicy = .ackAll }
+        let r = try await cliRun(["send-text", "hello mesh", "--port", d.slavePath, "--wait-ack", "5"])
+        XCTAssertEqual(r.status, 0, r.stderr)
+
+        let packets = d.node.packetsReceived
+        XCTAssertEqual(packets.count, 1)
+        let p = try XCTUnwrap(packets.first)
+        XCTAssertEqual(p.to, MeshKit.broadcastNode)
+        XCTAssertEqual(p.channel, 0)
+        XCTAssertTrue(p.wantAck)
+        XCTAssertEqual(p.decoded.portnum, .textMessageApp)
+        XCTAssertEqual(String(decoding: p.decoded.payload, as: UTF8.self), "hello mesh")
+
+        XCTAssertTrue(r.stdout.contains("sent packet id " + String(format: "0x%08x", p.id)), r.stdout)
+        let handed = try XCTUnwrap(r.stdout.range(of: "handedToNode"))
+        let heard = try XCTUnwrap(r.stdout.range(of: "heardOnMesh"))
+        XCTAssertLessThan(handed.lowerBound, heard.lowerBound)
+    }
+
+    func testSendTextUnicastOnAChannel() async throws {
+        let d = try makeDriver { $0.ackPolicy = .ackAll }
+        let r = try await cliRun(
+            ["send-text", "--channel", "2", "psst", "--to", "!22220002", "--port", d.slavePath, "--wait-ack", "5"])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        let p = try XCTUnwrap(d.node.packetsReceived.first)
+        XCTAssertEqual(p.to, Fixtures.friendNodeNum)
+        XCTAssertEqual(p.channel, 2)
+        XCTAssertTrue(r.stdout.contains("to !22220002 on channel 2"), r.stdout)
+
+        // The same destination as a decimal node number.
+        let d2 = try makeDriver { $0.ackPolicy = .ackAll }
+        let r2 = try await cliRun(["send-text", "x", "--to", String(Fixtures.friendNodeNum), "--port", d2.slavePath])
+        XCTAssertEqual(r2.status, 0, r2.stderr)
+        XCTAssertEqual(d2.node.packetsReceived.first?.to, Fixtures.friendNodeNum)
+    }
+
+    func testSendTextHandedToNodeIsEnoughWithoutWaitAck() async throws {
+        let d = try makeDriver()
+        let r = try await cliRun(["send-text", "quiet", "--port", d.slavePath])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertTrue(r.stdout.contains("handedToNode"), r.stdout)
+        XCTAssertFalse(r.stdout.contains("heardOnMesh"), r.stdout)
+    }
+
+    func testSendTextWithoutAckFailsWhenAckWasRequested() async throws {
+        let d = try makeDriver()  // ack policy .none: nobody relays
+        let began = Date()
+        let r = try await cliRun(["send-text", "anyone?", "--port", d.slavePath, "--wait-ack", "1"])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 5, "the ack window is 1 s, not the hand-off wait")
+        XCTAssertTrue(r.stdout.contains("handedToNode"), r.stdout)
+        XCTAssertTrue(r.stderr.contains("no mesh ack within 1s"), r.stderr)
+    }
+
+    func testSendTextRejectedByNodeExitsOne() async throws {
+        let d = try makeDriver { $0.rejectWith = 3 }
+        let r = try await cliRun(["send-text", "no room", "--port", d.slavePath])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(r.stdout.contains("rejectedByNode (code 3)"), r.stdout)
+    }
+
+    func testSendTextRoutingFailureExitsOne() async throws {
+        let d = try makeDriver { $0.ackPolicy = .failAll(.maxRetransmit) }
+        let r = try await cliRun(["send-text", "lost", "--port", d.slavePath, "--wait-ack", "5"])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(r.stdout.contains("failed: MAX_RETRANSMIT"), r.stdout)
+    }
+
+    // MARK: send-text --crew
+
+    /// A crew peer that acknowledges every crew text the CLI sends with a receipt.
+    private func receiptPeer(cipher: CrewCipher) -> @Sendable (ToRadio) -> [FromRadio] {
+        let counter = CLIPacketCounter(0x0900_0000)
+        return { toRadio in
+            guard case .packet(let packet)? = toRadio.payloadVariant,
+                  case .decoded(let data)? = packet.payloadVariant,
+                  data.portnum == .privateApp,
+                  let opened = try? cipher.open(data.payload, fromNode: Fixtures.ownNodeNum),
+                  case .text = opened.body else { return [] }
+            let batch = ReceiptBatch(
+                sentAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+                receipts: [Receipt(fromNode: Fixtures.ownNodeNum, msgId: opened.msgId)])
+            let sealed = try! cipher.seal(.receipts(batch), fromNode: Fixtures.friendNodeNum)
+            return [Fixtures.privateAppPacket(from: Fixtures.friendNodeNum, id: counter.next(), payload: sealed)]
+        }
+    }
+
+    func testCrewSendReachesDelivered() async throws {
+        let key = crewKey
+        let d = try makeDriver {
+            $0.ackPolicy = .ackAll
+            $0.crewChannelName = key.channelName
+        }
+        d.setPeer(receiptPeer(cipher: CrewCipher(crewKey: key)))
+        let state = tempDirectory("crew-send")
+        let r = try await cliRun([
+            "send-text", "hi crew", "--crew", try crewQR(), "--port", d.slavePath, "--state-dir", state.path,
+            "--wait", "15",
+        ])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertFalse(r.stderr.contains("warning"), r.stderr)
+        XCTAssertTrue(r.stdout.contains("queued"), r.stdout)
+        // The receipt can beat the routing ack, so heardOnMesh may be skipped.
+        for step in ["handedToNode", "delivered (attempt 1) to !22220002"] {
+            XCTAssertTrue(r.stdout.contains(step), "missing \(step) in \(r.stdout)")
+        }
+        // Each transition is a timestamped line.
+        let transitions = r.stdout.split(separator: "\n").filter { $0.hasPrefix("[") }
+        XCTAssertGreaterThanOrEqual(transitions.count, 2, r.stdout)
+
+        // One PRIVATE_APP envelope, broadcast, wantAck, on the crew channel; no plaintext on the wire.
+        let packets = d.node.packetsReceived.filter { $0.decoded.portnum == .privateApp }
+        let sent = try XCTUnwrap(packets.first)
+        XCTAssertEqual(sent.to, MeshKit.broadcastNode)
+        XCTAssertEqual(sent.channel, 0)
+        XCTAssertTrue(sent.wantAck)
+        XCTAssertFalse(String(decoding: sent.decoded.payload, as: UTF8.self).contains("hi crew"))
+
+        // The delivery state was persisted in --state-dir.
+        let snapshot = try await FileDeliveryStore(url: state.appendingPathComponent("delivery.json")).load()
+        let record = try XCTUnwrap(snapshot?.outbound.first)
+        XCTAssertEqual(record.text, "hi crew")
+        XCTAssertEqual(record.state, .delivered)
+        XCTAssertEqual(record.deliveredTo, [Fixtures.friendNodeNum])
+    }
+
+    func testCrewSendWithoutReceiptExitsOneAndWarnsAboutChannel() async throws {
+        let d = try makeDriver { $0.ackPolicy = .ackAll }  // channel 0 is called "crew", not fm<keyId>
+        let state = tempDirectory("crew-noreceipt")
+        let r = try await cliRun([
+            "send-text", "anyone", "--crew", try crewQR(), "--port", d.slavePath, "--state-dir", state.path,
+            "--wait", "2",
+        ])
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(r.stderr.contains("no channel named '\(crewKey.channelName)'"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("not delivered within 2s (state: heardOnMesh)"), r.stderr)
+        XCTAssertTrue(r.stdout.contains("heardOnMesh"), r.stdout)
+        XCTAssertFalse(r.stdout.contains("delivered"), r.stdout)
+    }
+
+    // MARK: watch
+
+    private static let stampedLine = try! NSRegularExpression(pattern: #"^\[\d\d:\d\d:\d\d\.\d{3}\] "#)
+
+    func testWatchPrintsEveryEventForTheDuration() async throws {
+        let d = try makeDriver { $0.nodeCount = 2 }
+        let began = Date()
+        let p = try start(["watch", "--port", d.slavePath, "--duration", "3"])
+        let ready = await p.waitForOutput("state ready (!11110001)")
+        XCTAssertTrue(ready, p.stdout + p.stderr)
+
+        let friend = Fixtures.friendNodeNum
+        await d.push([
+            Fixtures.textPacket(from: friend, text: "hello from friend"),
+            Fixtures.positionPacket(from: friend),
+            Fixtures.nodeInfoPacket(from: friend, longName: "Friendly", shortName: "FRND"),
+            Fixtures.telemetryPacket(from: friend, batteryLevel: 55),
+            Fixtures.privateAppPacket(from: friend),
+        ])
+        let sawAll = await p.waitForOutput("deadbeef")
+        XCTAssertTrue(sawAll, p.stdout)
+        await d.pushDebugText("INFO | booted fine")
+
+        let status = await p.waitForExit(timeout: 15)
+        XCTAssertEqual(status, 0, p.stderr)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(began), 2.5, "it must run for the duration")
+        let out = p.stdout
+        for fragment in [
+            "state connecting", "state handshaking", "handshake complete: my node: !11110001",
+            "nodes reloaded: 3 nodes",
+            "packet TEXT_MESSAGE_APP from !22220002 to broadcast", "text \"hello from friend\"", "hops=1", "snr=5.5",
+            "packet POSITION_APP", "position 37.42200, -122.08400 alt 12m",
+            "packet NODEINFO_APP", "nodeinfo long \"Friendly\" short \"FRND\"",
+            "packet TELEMETRY_APP", "telemetry battery 55% 4.05V",
+            "packet PRIVATE_APP", "4 bytes deadbeef",
+            "node updated !22220002",
+        ] {
+            XCTAssertTrue(out.contains(fragment), "missing '\(fragment)' in:\n\(out)")
+        }
+        XCTAssertFalse(out.contains("booted fine"), "node debug text needs --debug")
+        for line in p.stdoutLines {
+            let range = NSRange(line.startIndex..., in: line)
+            XCTAssertNotNil(Self.stampedLine.firstMatch(in: line, range: range), "no timestamp: \(line)")
+        }
+    }
+
+    func testWatchJSONAndDebug() async throws {
+        let d = try makeDriver()
+        let p = try start(["watch", "--port", d.slavePath, "--json", "--debug", "--duration", "3"])
+        let ready = await p.waitForOutput("\"state\":\"ready (!11110001)\"")
+        XCTAssertTrue(ready, p.stdout + p.stderr)
+        await d.push([Fixtures.textPacket(text: "json hello"), Fixtures.privateAppPacket()])
+        await d.pushDebugText("INFO | booted fine")
+        let seen = await p.waitForOutput("booted fine")
+        XCTAssertTrue(seen, p.stdout)
+        let exitStatus = await p.waitForExit(timeout: 15)
+        XCTAssertEqual(exitStatus, 0, p.stderr)
+
+        let objects = try p.stdoutLines.map(jsonObject)
+        XCTAssertFalse(objects.isEmpty)
+        for o in objects {
+            XCTAssertNotNil(o["event"] as? String, "\(o)")
+            XCTAssertNotNil(o["t"] as? Int, "\(o)")
+        }
+        let text = try XCTUnwrap(objects.first { $0["port"] as? String == "TEXT_MESSAGE_APP" })
+        XCTAssertEqual(text["event"] as? String, "packet")
+        XCTAssertEqual(text["from"] as? String, "!22220002")
+        XCTAssertEqual(text["to"] as? String, "broadcast")
+        XCTAssertEqual(text["summary"] as? String, "text \"json hello\"")
+        XCTAssertEqual(text["hops"] as? Int, 1)
+        let priv = try XCTUnwrap(objects.first { $0["portNum"] as? Int == 256 })
+        XCTAssertEqual(priv["payloadBytes"] as? Int, 4)
+        XCTAssertTrue(objects.contains { $0["event"] as? String == "debugText" && $0["text"] as? String == "INFO | booted fine" })
+        XCTAssertTrue(objects.contains { $0["event"] as? String == "handshakeComplete" })
+    }
+
+    func testWatchStopsCleanlyOnInterruptAndTerminate() async throws {
+        for signal in ["interrupt", "terminate"] {
+            let d = try makeDriver()
+            let p = try start(["watch", "--port", d.slavePath])
+            let ready = await p.waitForOutput("state ready")
+            XCTAssertTrue(ready, p.stdout + p.stderr)
+            if signal == "interrupt" { p.interrupt() } else { p.terminate() }
+            let exitStatus = await p.waitForExit(timeout: 10)
+            XCTAssertEqual(exitStatus, 0, "\(signal): \(p.stderr)")
+        }
+    }
+
+    func testWatchCrewPeerReadsTextsAndSendsReceipts() async throws {
+        let key = crewKey
+        let cipher = CrewCipher(crewKey: key)
+        let d = try makeDriver { $0.crewChannelName = key.channelName }
+        let state = tempDirectory("crew-watch")
+        let p = try start([
+            "watch", "--crew", try crewQR(), "--port", d.slavePath, "--state-dir", state.path, "--duration", "30",
+        ])
+        let up = await p.waitForOutput("state ready")
+        XCTAssertTrue(up, p.stdout + p.stderr)
+        // The engine starts after the handshake; its banner goes to stderr.
+        let deadline = Date().addingTimeInterval(10)
+        while !p.stderr.contains("crew peer running"), Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(p.stderr.contains("crew peer running on channel 0"), p.stderr)
+        XCTAssertFalse(p.stderr.contains("warning"), p.stderr)
+
+        let friend = Fixtures.friendNodeNum
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let text = try cipher.seal(.text(TextMessage(sentAtMs: now, text: "hello crew")), fromNode: friend)
+        let textMsgId = try cipher.open(text, fromNode: friend).msgId
+        let roster = try cipher.seal(
+            .rosterAnnounce(RosterAnnounce(sentAtMs: now, uid: "uid-1", displayName: "Alice", nodeNum: friend)),
+            fromNode: friend)
+        await d.push([
+            Fixtures.privateAppPacket(from: friend, id: 0x0900_0001, payload: text),
+            Fixtures.privateAppPacket(from: friend, id: 0x0900_0002, payload: roster),
+            Fixtures.privateAppPacket(from: friend, id: 0x0900_0003, payload: Data(repeating: 0x42, count: 40)),
+        ])
+        for fragment in ["text from !22220002", "\"hello crew\"", "roster announce from !22220002", "\"Alice\"",
+                         "dropped envelope from !22220002"] {
+            let found = await p.waitForOutput(fragment)
+            XCTAssertTrue(found, "missing '\(fragment)' in:\n\(p.stdout)")
+        }
+
+        // Debounced (3 s), then one batched receipt for the text goes back through the node.
+        let receiptSent = await d.waitFor(timeout: 12) {
+            d.node.packetsReceived.contains { $0.decoded.portnum == .privateApp }
+        }
+        XCTAssertTrue(receiptSent, "no receipt reached the node")
+        let packet = try XCTUnwrap(d.node.packetsReceived.first { $0.decoded.portnum == .privateApp })
+        XCTAssertFalse(packet.wantAck)
+        let opened = try cipher.open(packet.decoded.payload, fromNode: Fixtures.ownNodeNum)
+        guard case .receipts(let batch) = opened.body else { return XCTFail("not a receipt: \(opened.body)") }
+        XCTAssertEqual(batch.receipts, [Receipt(fromNode: friend, msgId: textMsgId)])
+
+        p.interrupt()
+        let exitStatus = await p.waitForExit(timeout: 10)
+        XCTAssertEqual(exitStatus, 0, p.stderr)
+        // Stopping flushed the store: the replay window knows the text.
+        let snapshot = try await FileDeliveryStore(url: state.appendingPathComponent("delivery.json")).load()
+        XCTAssertNotNil(snapshot)
+    }
+
+    // MARK: record
+
+    func testRecordWritesAFullCapture() async throws {
+        let d = try makeDriver { $0.nodeCount = 3 }
+        let out = tempDirectory("record")
+        let r = try await cliRun(["record", "--out", out.path, "--port", d.slavePath, "--duration", "2"])
+        XCTAssertEqual(r.status, 0, r.stderr)
+
+        let entries = try RecordingTransport.readCapture(directory: out)
+        let from = entries.filter { $0.dir == .from }
+        let to = entries.filter { $0.dir == .to }
+        XCTAssertGreaterThan(from.count, 15, "the whole handshake is in the capture")
+        XCTAssertGreaterThanOrEqual(to.count, 1)
+        let first = try ToRadio(serializedBytes: try XCTUnwrap(to.first?.data))
+        XCTAssertNotNil(Fixtures.wantConfigId(from: first))
+        let last = try FromRadio(serializedBytes: try XCTUnwrap(from.last?.data))
+        XCTAssertEqual(last.configCompleteID, Fixtures.wantConfigId(from: first))
+        XCTAssertTrue(entries.contains { $0.dir == .state && $0.note == "connected" })
+
+        // The final line reports the same count the directory holds, and names it.
+        let final = try XCTUnwrap(r.stdout.split(separator: "\n").last.map(String.init))
+        XCTAssertTrue(final.contains("captured \(from.count + to.count) messages"), final)
+        XCTAssertTrue(final.contains(out.path), final)
+        XCTAssertTrue(r.stderr.contains("recording to"), r.stderr)
+
+        // And decode can read what record wrote.
+        let decoded = try await cliRun(["decode", out.path])
+        XCTAssertEqual(decoded.status, 0, decoded.stderr)
+        XCTAssertTrue(decoded.stdout.contains("want_config_id"), decoded.stdout)
+        XCTAssertTrue(decoded.stdout.contains("config_complete_id"), decoded.stdout)
+    }
+
+    func testRecordEndsCleanlyOnInterrupt() async throws {
+        let d = try makeDriver()
+        let out = tempDirectory("record-int")
+        let p = try start(["record", "--out", out.path, "--port", d.slavePath])
+        let ready = await p.waitForOutput("state ready")
+        XCTAssertTrue(ready, p.stdout + p.stderr)
+        p.interrupt()
+        let exitStatus = await p.waitForExit(timeout: 10)
+        XCTAssertEqual(exitStatus, 0, p.stderr)
+        let entries = try RecordingTransport.readCapture(directory: out)
+        XCTAssertTrue(entries.contains { $0.dir == .from })
+        XCTAssertTrue(p.stdout.contains("captured"), p.stdout)
+    }
+}
+
+/// Unique packet ids for a fake peer's replies.
+private final class CLIPacketCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt32
+
+    init(_ start: UInt32) { value = start }
+
+    func next() -> UInt32 {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+    }
+}

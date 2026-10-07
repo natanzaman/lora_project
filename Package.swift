@@ -26,7 +26,14 @@ let package = Package(
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             ]
         ),
-        .executableTarget(name: "meshctl", dependencies: ["MeshKit"]),
+        .executableTarget(
+            name: "meshctl",
+            dependencies: [
+                "MeshKit",
+                "MeshProto",
+                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+            ]
+        ),
         .testTarget(
             name: "MeshKitTests",
             dependencies: ["MeshKit", "MeshProto"]

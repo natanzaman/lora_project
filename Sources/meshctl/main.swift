@@ -1,4 +1,21 @@
+import Foundation
 import MeshKit
 
-// Real commands arrive with the transport phase.
-print("meshctl (MeshKit wire v\(MeshKit.wireVersion))")
+// Wiring only: the CLI logic lives in the CLI*.swift files.
+let cliStop = CLIStopSignal()
+let cliSignals = CLISignalHandler(stop: cliStop)
+
+#if os(macOS)
+let cliMain = CLIMain(
+    out: CLIStandardOutput(), clock: SystemClock(), stop: cliStop,
+    environment: ProcessInfo.processInfo.environment,
+    scanPorts: { SerialTransport.availablePorts() },
+    makeTransport: { path, baud in
+        baud.map { SerialTransport(path: path, baudRate: $0) } ?? SerialTransport(path: path)
+    })
+let cliExitCode = await cliMain.run(Array(CommandLine.arguments.dropFirst()))
+withExtendedLifetime(cliSignals) { exit(cliExitCode) }
+#else
+FileHandle.standardError.write(Data("meshctl only runs on macOS\n".utf8))
+exit(1)
+#endif

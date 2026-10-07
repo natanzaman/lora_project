@@ -15,6 +15,7 @@ public struct SessionConfig: Sendable, Equatable {
     public static let defaultQueueWaitTimeoutMs: Int64 = 30_000
     public static let defaultPendingResultExpiryMs: Int64 = 600_000
     public static let defaultMaxPendingResults = 256
+    public static let defaultUnansweredWriteExpiryMs: Int64 = 5_000
 
     public var handshakeTimeoutMs: Int64
     public var reconnectBaseDelayMs: Int64
@@ -30,6 +31,10 @@ public struct SessionConfig: Sendable, Equatable {
     public var maxPendingResults: Int
     /// When false the first link drop (or failed connect) ends in `.stopped`.
     public var autoReconnect: Bool
+    /// A write whose QueueStatus has not come back after this long is treated as
+    /// never to be answered: it stops counting against the node's free slots and its
+    /// reserved slot is given back.
+    public var unansweredWriteExpiryMs: Int64
 
     public init(
         handshakeTimeoutMs: Int64 = SessionConfig.defaultHandshakeTimeoutMs,
@@ -41,7 +46,8 @@ public struct SessionConfig: Sendable, Equatable {
         queueWaitTimeoutMs: Int64 = SessionConfig.defaultQueueWaitTimeoutMs,
         pendingResultExpiryMs: Int64 = SessionConfig.defaultPendingResultExpiryMs,
         maxPendingResults: Int = SessionConfig.defaultMaxPendingResults,
-        autoReconnect: Bool = true
+        autoReconnect: Bool = true,
+        unansweredWriteExpiryMs: Int64 = SessionConfig.defaultUnansweredWriteExpiryMs
     ) {
         self.handshakeTimeoutMs = handshakeTimeoutMs
         self.reconnectBaseDelayMs = reconnectBaseDelayMs
@@ -53,6 +59,7 @@ public struct SessionConfig: Sendable, Equatable {
         self.pendingResultExpiryMs = pendingResultExpiryMs
         self.maxPendingResults = maxPendingResults
         self.autoReconnect = autoReconnect
+        self.unansweredWriteExpiryMs = unansweredWriteExpiryMs
     }
 
     /// `min(max, base * factor^(attempt-1)) * (1 + jitter * (2r - 1))` with `r` in [0, 1).
