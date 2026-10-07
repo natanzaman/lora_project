@@ -1,0 +1,180 @@
+import Foundation
+
+/// Timing and policy knobs for `Session`. Every default is a named constant so a
+/// test (or a field-tuned build) can say which one it overrides.
+public struct SessionConfig: Sendable, Equatable {
+    /// How long the node gets to answer `want_config` before we drop and retry.
+    public static let defaultHandshakeTimeoutMs: Int64 = 30_000
+    public static let defaultReconnectBaseDelayMs: Int64 = 1_000
+    public static let defaultReconnectFactor: Double = 2
+    public static let defaultReconnectMaxDelayMs: Int64 = 30_000
+    /// ±25 % so several phones do not hammer one node in lockstep.
+    public static let defaultReconnectJitterFraction: Double = 0.25
+    /// Keeps the node's API session alive while idle (UNVERIFIED on firmware).
+    public static let defaultHeartbeatIntervalMs: Int64 = 300_000
+    public static let defaultQueueWaitTimeoutMs: Int64 = 30_000
+    public static let defaultPendingResultExpiryMs: Int64 = 600_000
+    public static let defaultMaxPendingResults = 256
+
+    public var handshakeTimeoutMs: Int64
+    public var reconnectBaseDelayMs: Int64
+    public var reconnectFactor: Double
+    public var reconnectMaxDelayMs: Int64
+    public var reconnectJitterFraction: Double
+    /// `<= 0` disables heartbeats.
+    public var heartbeatIntervalMs: Int64
+    /// How long `send` waits for a free node queue slot.
+    public var queueWaitTimeoutMs: Int64
+    /// Pending packet results older than this are forgotten (no result is emitted).
+    public var pendingResultExpiryMs: Int64
+    public var maxPendingResults: Int
+    /// When false the first link drop (or failed connect) ends in `.stopped`.
+    public var autoReconnect: Bool
+
+    public init(
+        handshakeTimeoutMs: Int64 = SessionConfig.defaultHandshakeTimeoutMs,
+        reconnectBaseDelayMs: Int64 = SessionConfig.defaultReconnectBaseDelayMs,
+        reconnectFactor: Double = SessionConfig.defaultReconnectFactor,
+        reconnectMaxDelayMs: Int64 = SessionConfig.defaultReconnectMaxDelayMs,
+        reconnectJitterFraction: Double = SessionConfig.defaultReconnectJitterFraction,
+        heartbeatIntervalMs: Int64 = SessionConfig.defaultHeartbeatIntervalMs,
+        queueWaitTimeoutMs: Int64 = SessionConfig.defaultQueueWaitTimeoutMs,
+        pendingResultExpiryMs: Int64 = SessionConfig.defaultPendingResultExpiryMs,
+        maxPendingResults: Int = SessionConfig.defaultMaxPendingResults,
+        autoReconnect: Bool = true
+    ) {
+        self.handshakeTimeoutMs = handshakeTimeoutMs
+        self.reconnectBaseDelayMs = reconnectBaseDelayMs
+        self.reconnectFactor = reconnectFactor
+        self.reconnectMaxDelayMs = reconnectMaxDelayMs
+        self.reconnectJitterFraction = reconnectJitterFraction
+        self.heartbeatIntervalMs = heartbeatIntervalMs
+        self.queueWaitTimeoutMs = queueWaitTimeoutMs
+        self.pendingResultExpiryMs = pendingResultExpiryMs
+        self.maxPendingResults = maxPendingResults
+        self.autoReconnect = autoReconnect
+    }
+
+    /// `min(max, base * factor^(attempt-1)) * (1 + jitter * (2r - 1))` with `r` in [0, 1).
+    /// The jitter is applied after the cap on purpose (spec): the result may exceed
+    /// `reconnectMaxDelayMs` by the jitter fraction.
+    public func reconnectDelayMs(attempt: Int, random r: Double) -> Int64 {
+        let exponent = Double(max(0, attempt - 1))
+        let raw = Double(reconnectBaseDelayMs) * pow(reconnectFactor, exponent)
+        let capped = min(Double(reconnectMaxDelayMs), raw.isFinite ? raw : Double(reconnectMaxDelayMs))
+        let jittered = capped * (1 + reconnectJitterFraction * (2 * r - 1))
+        return Int64(max(0, jittered).rounded())
+    }
+}
+
+public enum SessionState: Sendable, Equatable {
+    case stopped
+    case connecting
+    /// Link up, waiting for the node's config dump.
+    case handshaking
+    case ready(myNodeNum: UInt32)
+    /// `attempt` counts consecutive failures since the last good handshake (1-based).
+    case waitingToReconnect(attempt: Int)
+}
+
+public struct MeshUser: Sendable, Equatable, Codable {
+    /// The firmware's user id, e.g. `!1234abcd`.
+    public var id: String
+    public var longName: String
+    public var shortName: String
+    /// Enum case name (`TRACKER_T1000_E`) or `UNKNOWN(n)`.
+    public var hwModel: String
+
+    public init(id: String = "", longName: String = "", shortName: String = "", hwModel: String = "UNSET") {
+        self.id = id
+        self.longName = longName
+        self.shortName = shortName
+        self.hwModel = hwModel
+    }
+}
+
+/// One NodeDB entry. Everything but `num` is optional: a node heard only through
+/// a relayed packet has no `user` yet.
+public struct MeshNode: Sendable, Equatable, Codable {
+    public var num: UInt32
+    public var user: MeshUser?
+    public var position: NodePosition?
+    /// ms since epoch: the node's `last_heard`, or the local receive time for live packets.
+    public var lastHeardMs: Int64?
+    public var snr: Float?
+    public var hopsAway: Int?
+    /// 0...100; 101 means externally powered (Meshtastic convention).
+    public var batteryLevel: Int?
+    public var voltage: Float?
+    public var channelUtilization: Float?
+    public var airUtilTx: Float?
+    public var isMe: Bool
+
+    public init(
+        num: UInt32, user: MeshUser? = nil, position: NodePosition? = nil, lastHeardMs: Int64? = nil,
+        snr: Float? = nil, hopsAway: Int? = nil, batteryLevel: Int? = nil, voltage: Float? = nil,
+        channelUtilization: Float? = nil, airUtilTx: Float? = nil, isMe: Bool = false
+    ) {
+        self.num = num
+        self.user = user
+        self.position = position
+        self.lastHeardMs = lastHeardMs
+        self.snr = snr
+        self.hopsAway = hopsAway
+        self.batteryLevel = batteryLevel
+        self.voltage = voltage
+        self.channelUtilization = channelUtilization
+        self.airUtilTx = airUtilTx
+        self.isMe = isMe
+    }
+}
+
+/// What the connected node told us about itself in the handshake.
+public struct MyNodeSummary: Sendable, Equatable {
+    public var nodeNum: UInt32
+    public var rebootCount: UInt32
+    public var firmwareVersion: String?
+    /// Enum case name, from the node's metadata (or its own user entry).
+    public var hwModel: String?
+
+    public init(nodeNum: UInt32, rebootCount: UInt32 = 0, firmwareVersion: String? = nil, hwModel: String? = nil) {
+        self.nodeNum = nodeNum
+        self.rebootCount = rebootCount
+        self.firmwareVersion = firmwareVersion
+        self.hwModel = hwModel
+    }
+}
+
+/// A channel slot on the node. The PSK itself is never kept, only whether one is set.
+public struct ChannelSummary: Sendable, Equatable {
+    public var index: Int
+    /// `DISABLED`, `PRIMARY` or `SECONDARY`.
+    public var role: String
+    public var name: String
+    public var hasPsk: Bool
+
+    public init(index: Int, role: String = "DISABLED", name: String = "", hasPsk: Bool = false) {
+        self.index = index
+        self.role = role
+        self.name = name
+        self.hasPsk = hasPsk
+    }
+}
+
+public enum SessionEvent: Sendable, Equatable {
+    case state(SessionState)
+    /// Every successful handshake, including after a restart or reconnect.
+    case handshakeComplete(MyNodeSummary)
+    /// A live NodeDB change. Not sent per staged node during a handshake: see `nodesReloaded`.
+    case nodeUpdated(MeshNode)
+    /// The whole NodeDB, replaced by a completed handshake.
+    case nodesReloaded([MeshNode])
+    /// Every decoded position we learn (own node and friends').
+    case position(NodePosition)
+    /// Every decoded data packet except `ROUTING_APP` (consumed internally).
+    case packet(ReceivedPacket)
+    case queueStatus(free: Int, maxlen: Int)
+    case debugText(String)
+    /// Diagnostics: ignored packets, parse failures, stale handshake completes ...
+    case log(String)
+}

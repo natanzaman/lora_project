@@ -1,0 +1,287 @@
+import Foundation
+import MeshProto
+@testable import MeshKit
+
+// UNVERIFIED against real firmware. This scripts what Meshtastic's PhoneAPI does,
+// written from memory of the firmware (handshake order: my_info, own node_info,
+// metadata, channels, config, module config, other node_infos, file manifest,
+// config_complete_id; QueueStatus after each phone packet; routing acks as
+// ROUTING_APP packets whose `request_id` is the acked packet id). Phase 0 captures
+// in Tests/Fixtures/real/ replace this once they exist.
+
+/// A scripted node. Install it on a `MockTransport` with `install(on:)` (or set
+/// `transport.responder = node.respond(to:)`), tweak behaviour through the
+/// settings, and use `ack`/`fail`/`inject`/`restart` to produce the replies a
+/// test feeds back with `transport.emit(_:)`.
+///
+/// Settings are read and written like plain properties (`node.ackPolicy = .ackAll`);
+/// they live in `Settings` behind one lock.
+@dynamicMemberLookup
+final class MockNode: @unchecked Sendable {
+    /// How the node answers a phone packet that asked for an ack.
+    enum AckPolicy: Equatable, Sendable {
+        /// Never answers (a broadcast nobody relayed).
+        case none
+        /// Acks every want_ack packet: from the destination for unicast, from
+        /// `relayNode` for broadcast (a neighbour heard it being relayed).
+        case ackAll
+        /// Reports `error` for every want_ack packet, from and to our own node
+        /// (how the firmware reports MAX_RETRANSMIT or NO_CHANNEL locally).
+        case failAll(Routing.Error)
+        /// Acks every want_ack packet as coming from this node, whatever the destination.
+        case implicitAckFromRelay(UInt32)
+        /// Nothing automatic: the test calls `ack(packetId:)` / `fail(packetId:error:)`.
+        case manual
+    }
+
+    enum RestartMode: Sendable {
+        /// The link dies; the next `wantConfigID` gets the full sequence again.
+        case dropLink
+        /// The link stays up and the node announces `rebooted = true`.
+        case inPlace
+    }
+
+    struct Settings: Sendable {
+        var myNodeNum: UInt32 = Fixtures.ownNodeNum
+        var longName = "Mock Own"
+        var shortName = "OWN1"
+        var hwModel: HardwareModel = .tbeam
+        var firmwareVersion = "2.8.1.mock"
+        var ownPosition: Position?
+        var ownBatteryLevel: UInt32?
+        /// Increments on every `restart`.
+        var rebootCount: UInt32 = 1
+
+        var crewChannelName = "crew"
+        var crewPsk = Fixtures.crewPsk
+        /// Channel slots sent in the handshake (the firmware sends all 8).
+        var channelSlots = 8
+
+        /// Number of generated friends sent after our own entry (ignored if `otherNodes` is set).
+        var nodeCount = 3
+        var otherNodes: [FromRadio]?
+        var includeFileInfo = false
+
+        /// Emit a `configCompleteID` with a different nonce before the right one.
+        var wrongNonceCompleteFirst = false
+        /// Never emit the final `configCompleteID` (for handshake-timeout tests).
+        var neverComplete = false
+
+        /// `QueueStatus.free` reported for every packet (0 simulates a full queue).
+        var queueFree: UInt32 = 16
+        var queueMaxLen: UInt32 = 16
+        /// When set, `QueueStatus.res` carries this error code instead of 0.
+        var rejectWith: Int32?
+        /// Older firmware may not send QueueStatus at all.
+        var sendsQueueStatus = true
+
+        var ackPolicy: AckPolicy = .none
+        /// The neighbour that "relays" broadcasts for `ackAll`.
+        var relayNode: UInt32 = 0xBEEF_0001
+    }
+
+    private let lock = NSLock()
+    private var settings = Settings()
+    private var _received: [ToRadio] = []
+    private var _heartbeatCount = 0
+    private var _disconnectCount = 0
+    private var _wantConfigNonces: [UInt32] = []
+    /// Packets accepted from the phone and not yet resolved, by id.
+    private var _pending: [UInt32: MeshPacket] = [:]
+    private var nextAssignedId: UInt32 = 0x7000_0001
+    private var nextRoutingId: UInt32 = 0x0200_0001
+
+    init() {}
+
+    subscript<T>(dynamicMember keyPath: WritableKeyPath<Settings, T>) -> T {
+        get { locked { settings[keyPath: keyPath] } }
+        set { locked { settings[keyPath: keyPath] = newValue } }
+    }
+
+    func configure(_ body: (inout Settings) -> Void) {
+        locked { body(&settings) }
+    }
+
+    /// Wires this node as the transport's scripted peer.
+    func install(on transport: MockTransport) {
+        transport.responder = { [self] in respond(to: $0) }
+    }
+
+    // MARK: Observations
+
+    /// Everything received, in order.
+    var received: [ToRadio] { locked { _received } }
+    var packetsReceived: [MeshPacket] { Fixtures.packets(in: received) }
+    var heartbeatCount: Int { locked { _heartbeatCount } }
+    /// Number of `ToRadio.disconnect` messages received.
+    var disconnectCount: Int { locked { _disconnectCount } }
+    /// Nonces of every `wantConfigID` received, in order.
+    var wantConfigNonces: [UInt32] { locked { _wantConfigNonces } }
+    /// Ids of packets handed over and not yet acked or failed.
+    var pendingPacketIds: [UInt32] { locked { _pending.keys.sorted() } }
+
+    // MARK: Firmware behaviour
+
+    func respond(to toRadio: ToRadio) -> [MockTransport.Reply] {
+        locked { _received.append(toRadio) }
+        switch toRadio.payloadVariant {
+        case .wantConfigID(let nonce)?:
+            return handshake(nonce: nonce)
+        case .packet(let packet)?:
+            return accept(packet)
+        case .heartbeat?:
+            locked { _heartbeatCount += 1 }
+            return []
+        case .disconnect?:
+            locked { _disconnectCount += 1 }
+            return []
+        default:
+            return []
+        }
+    }
+
+    private func handshake(nonce: UInt32) -> [MockTransport.Reply] {
+        let s: Settings = locked {
+            _wantConfigNonces.append(nonce)
+            return settings
+        }
+        var out: [FromRadio] = []
+        out.append(Fixtures.myInfo(nodeNum: s.myNodeNum, rebootCount: s.rebootCount))
+        out.append(
+            Fixtures.ownNodeInfo(
+                num: s.myNodeNum, longName: s.longName, shortName: s.shortName, hwModel: s.hwModel,
+                position: s.ownPosition, batteryLevel: s.ownBatteryLevel))
+        out.append(Fixtures.metadata(firmwareVersion: s.firmwareVersion, hwModel: s.hwModel))
+        out.append(contentsOf: Fixtures.channelSlots(count: s.channelSlots, name: s.crewChannelName, psk: s.crewPsk))
+        out.append(contentsOf: Fixtures.configSamples())
+        out.append(contentsOf: Fixtures.moduleConfigSamples())
+        out.append(contentsOf: s.otherNodes ?? Fixtures.nodeInfoList(count: s.nodeCount))
+        if s.includeFileInfo { out.append(Fixtures.fileInfo()) }
+        if s.wrongNonceCompleteFirst { out.append(Fixtures.configComplete(nonce: nonce &+ 1)) }
+        if !s.neverComplete { out.append(Fixtures.configComplete(nonce: nonce)) }
+        return out.map { .fromRadio($0) }
+    }
+
+    private func accept(_ packet: MeshPacket) -> [MockTransport.Reply] {
+        var p = packet
+        let s: Settings = locked {
+            if p.id == 0 {
+                // The firmware assigns an id to id-less packets and reports it in QueueStatus.
+                p.id = nextAssignedId
+                nextAssignedId += 1
+            }
+            _pending[p.id] = p
+            return settings
+        }
+        var out: [MockTransport.Reply] = []
+        if s.sendsQueueStatus {
+            out.append(
+                .fromRadio(
+                    Fixtures.queueStatus(
+                        res: s.rejectWith ?? 0, free: s.queueFree, maxlen: s.queueMaxLen, meshPacketId: p.id)))
+        }
+        if s.rejectWith != nil {
+            // Refused: it never entered the queue, so no routing result will follow.
+            _ = locked { _pending.removeValue(forKey: p.id) }
+            return out
+        }
+        guard p.wantAck else { return out }
+        switch s.ackPolicy {
+        case .none, .manual:
+            break
+        case .ackAll:
+            out.append(contentsOf: ack(packetId: p.id))
+        case .failAll(let error):
+            out.append(contentsOf: fail(packetId: p.id, error: error))
+        case .implicitAckFromRelay(let node):
+            out.append(contentsOf: ack(packetId: p.id, from: node))
+        }
+        return out
+    }
+
+    // MARK: Routing results (manual policy, or extra results after the fact)
+
+    /// A routing ack for a packet the node accepted. `from` defaults to the
+    /// destination for unicast and to `relayNode` for broadcast.
+    func ack(packetId: UInt32, from: UInt32? = nil) -> [MockTransport.Reply] {
+        let (packet, s) = resolve(packetId)
+        let sender = from ?? defaultAckSource(packet: packet, settings: s)
+        return [
+            .fromRadio(
+                Fixtures.routingAck(
+                    requestId: packetId, from: sender, to: s.myNodeNum, id: takeRoutingId(),
+                    channel: packet?.channel ?? 0))
+        ]
+    }
+
+    /// A routing failure for a packet the node accepted (from and to our own node by default).
+    func fail(packetId: UInt32, error: Routing.Error, from: UInt32? = nil) -> [MockTransport.Reply] {
+        let (packet, s) = resolve(packetId)
+        return [
+            .fromRadio(
+                Fixtures.routingFailure(
+                    requestId: packetId, error: error, from: from ?? s.myNodeNum, to: s.myNodeNum,
+                    id: takeRoutingId(), channel: packet?.channel ?? 0))
+        ]
+    }
+
+    private func resolve(_ id: UInt32) -> (MeshPacket?, Settings) {
+        locked { (_pending.removeValue(forKey: id), settings) }
+    }
+
+    private func defaultAckSource(packet: MeshPacket?, settings s: Settings) -> UInt32 {
+        guard let packet, packet.to != MeshKit.broadcastNode, packet.to != 0 else { return s.relayNode }
+        return packet.to
+    }
+
+    private func takeRoutingId() -> UInt32 {
+        locked {
+            defer { nextRoutingId += 1 }
+            return nextRoutingId
+        }
+    }
+
+    // MARK: Mesh traffic and restarts
+
+    /// The node "hears" a mesh packet from a friend (private-app by default).
+    func inject(
+        from: UInt32 = Fixtures.friendNodeNum, to: UInt32 = MeshKit.broadcastNode, id: UInt32 = 0x0100_0004,
+        channel: UInt32 = 0, portNum: PortNum = .privateApp, payload: Data = Data([0xDE, 0xAD, 0xBE, 0xEF]),
+        hopLimit: UInt32 = 2, hopStart: UInt32 = 3, wantAck: Bool = false,
+        rxSnr: Float = 5.5, rxRssi: Int32? = -80, rxTime: UInt32 = 0
+    ) -> [MockTransport.Reply] {
+        [
+            .fromRadio(
+                Fixtures.meshPacket(
+                    from: from, to: to, id: id, channel: channel, portNum: portNum, payload: payload,
+                    hopLimit: hopLimit, hopStart: hopStart, wantAck: wantAck, rxSnr: rxSnr, rxRssi: rxRssi,
+                    rxTime: rxTime))
+        ]
+    }
+
+    /// Hands any prebuilt `FromRadio` (position, text, encrypted ...) to the phone.
+    func hear(_ message: FromRadio) -> [MockTransport.Reply] {
+        [.fromRadio(message)]
+    }
+
+    /// Simulates a reboot: the reboot counter goes up and pending packets are forgotten.
+    /// Returns what to emit: a link drop, or `rebooted = true` on the live link.
+    func restart(_ mode: RestartMode = .dropLink) -> [MockTransport.Reply] {
+        locked {
+            settings.rebootCount += 1
+            _pending.removeAll()
+        }
+        switch mode {
+        case .dropLink: return [.disconnect(reason: "node rebooted")]
+        case .inPlace: return [.fromRadio(Fixtures.rebooted())]
+        }
+    }
+
+    // MARK: Private
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+}

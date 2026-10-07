@@ -1,0 +1,308 @@
+import Foundation
+import XCTest
+@testable import MeshKit
+
+// MARK: - Fake sender
+
+/// Records packets, lets a test push state and results, supports many subscribers.
+actor DeliveryFakeSender: PacketSender {
+    private(set) var sent: [OutgoingPacket] = []
+    private(set) var ids: [UInt32] = []
+    private(set) var failedSends = 0
+    private var state: PacketSenderState
+    private var nextId: UInt32 = 100
+    private var subscribers: [Int: AsyncStream<PacketSenderEvent>.Continuation] = [:]
+    private var nextSub = 0
+    private var failure: PacketSendError?
+    private var earlyOutcomes: [PacketOutcome] = []
+    private var onSend: (@Sendable (OutgoingPacket) -> Void)?
+
+    init(state: PacketSenderState = .unavailable) {
+        self.state = state
+    }
+
+    func setState(_ new: PacketSenderState) {
+        state = new
+        for c in subscribers.values { c.yield(.state(new)) }
+    }
+
+    /// Makes `send` throw `error` until cleared with `nil`.
+    func setFailure(_ error: PacketSendError?) { failure = error }
+
+    /// Outcomes emitted from inside `send`, before it returns the packet id.
+    func setEarlyOutcomes(_ outcomes: [PacketOutcome]) { earlyOutcomes = outcomes }
+
+    func setOnSend(_ handler: (@Sendable (OutgoingPacket) -> Void)?) { onSend = handler }
+
+    func emit(_ outcome: PacketOutcome, packetId: UInt32) {
+        for c in subscribers.values { c.yield(.result(packetId: packetId, outcome: outcome)) }
+    }
+
+    func events() -> AsyncStream<PacketSenderEvent> {
+        let id = nextSub
+        nextSub += 1
+        let (stream, continuation) = AsyncStream<PacketSenderEvent>.makeStream()
+        subscribers[id] = continuation
+        continuation.yield(.state(state))
+        return stream
+    }
+
+    func send(_ packet: OutgoingPacket) async throws -> UInt32 {
+        if case .unavailable = state {
+            failedSends += 1
+            throw PacketSendError.notReady
+        }
+        if let failure {
+            failedSends += 1
+            throw failure
+        }
+        let id = nextId
+        nextId += 1
+        sent.append(packet)
+        ids.append(id)
+        for outcome in earlyOutcomes { emit(outcome, packetId: id) }
+        onSend?(packet)
+        return id
+    }
+}
+
+// MARK: - Small thread-safe helpers
+
+final class DeliveryBox<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: T
+    init(_ value: T) { stored = value }
+    var value: T {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); defer { lock.unlock() }; stored = newValue }
+    }
+}
+
+/// Deterministic nonces: the n-th one (n from 1) has msgId `msgId(n)`.
+final class DeliveryNonces: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    /// Repeats the first nonce this many extra times (collision tests).
+    private let repeatFirst: Int
+
+    init(repeatFirst: Int = 0) { self.repeatFirst = repeatFirst }
+
+    static func msgId(_ n: Int) -> UInt64 { 0x1100_0000_0000_0000 + UInt64(n) }
+
+    static func nonce(forMsgId id: UInt64, tail: UInt8 = 0) -> Data {
+        Data((0..<8).map { UInt8(truncatingIfNeeded: id >> UInt64(8 * (7 - $0))) } + [0, 0, 0, tail])
+    }
+
+    func next() -> Data {
+        lock.lock(); defer { lock.unlock() }
+        n += 1
+        let k = (n <= 1 + repeatFirst) ? 1 : n - repeatFirst
+        return Self.nonce(forMsgId: Self.msgId(k), tail: UInt8(truncatingIfNeeded: n))
+    }
+}
+
+/// Collects every update of one subscription.
+actor DeliveryCollector {
+    private(set) var items: [DeliveryUpdate] = []
+    private var task: Task<Void, Never>?
+
+    func attach(_ stream: AsyncStream<DeliveryUpdate>) {
+        task = Task { [self] in
+            for await u in stream { add(u) }
+        }
+    }
+
+    private func add(_ u: DeliveryUpdate) { items.append(u) }
+
+    func stop() { task?.cancel() }
+
+    var outboundStates: [DeliveryState] {
+        items.compactMap { if case .outbound(let m) = $0 { return m.state } else { return nil } }
+    }
+
+    var texts: [IncomingText] {
+        items.compactMap { if case .incomingText(let t) = $0 { return t } else { return nil } }
+    }
+
+    var dropReasons: [String] {
+        items.compactMap { if case .dropped(_, let r) = $0 { return r } else { return nil } }
+    }
+
+    var outboundCount: Int {
+        items.filter { if case .outbound = $0 { return true } else { return false } }.count
+    }
+}
+
+// MARK: - Harness
+
+/// One engine under test with a manual clock, fake sender and in-memory store.
+final class DeliveryHarness: @unchecked Sendable {
+    static let me: UInt32 = 0xAAAA_0001
+    static let peerB: UInt32 = 0xBBBB_0002
+    static let peerC: UInt32 = 0xCCCC_0003
+
+    let clock: ManualClock
+    let sender: DeliveryFakeSender
+    let store: DeliveryStoreBox
+    let cipher: CrewCipher
+    let random = DeliveryBox<Double>(0.5)
+    let nonces: DeliveryNonces
+    let config: DeliveryConfig
+    let channel: UInt32
+    private(set) var engine: DeliveryEngine!
+
+    /// The node number this harness's engine runs as (from its initial ready state).
+    let me: UInt32
+
+    init(
+        state: PacketSenderState = .unavailable, config: DeliveryConfig = DeliveryHarness.quietConfig,
+        clock: ManualClock = ManualClock(), store: DeliveryStoreBox = DeliveryStoreBox(InMemoryDeliveryStore()),
+        key: CrewKey = DeliveryHarness.testKey, channel: UInt32 = 0,
+        nonces: DeliveryNonces = DeliveryNonces()
+    ) {
+        if case .ready(let node) = state { me = node } else { me = Self.me }
+        self.clock = clock
+        self.sender = DeliveryFakeSender(state: state)
+        self.store = store
+        self.cipher = CrewCipher(crewKey: key)
+        self.config = config
+        self.channel = channel
+        self.nonces = nonces
+        self.engine = makeEngine(sender: sender)
+    }
+
+    /// Defaults, except the replay window's trailing save is parked far away: it would
+    /// add an intermediate clock wake-up to every test, and ManualClock's relative
+    /// `sleep` can lose a wake that registers mid-`advance`. Persistence tests opt back in.
+    static var quietConfig: DeliveryConfig {
+        var c = DeliveryConfig()
+        c.replaySaveIntervalMs = 100 * 3_600_000
+        return c
+    }
+
+    static let testKey = try! CrewKey(bytes: Data(repeating: 0x42, count: 32))
+
+    func makeEngine(sender: PacketSender) -> DeliveryEngine {
+        let random = self.random
+        let nonces = self.nonces
+        return DeliveryEngine(
+            cipher: cipher, sender: sender, store: store.store, clock: clock, config: config,
+            channelIndex: channel, random: { random.value }, nonceSource: { nonces.next() })
+    }
+
+    func startEngine() async { await engine.start() }
+
+    /// Replaces the engine with a fresh one on the same store (an app restart).
+    func restart(sender newSender: DeliveryFakeSender) async -> DeliveryEngine {
+        await engine.stop()
+        engine = makeEngine(sender: newSender)
+        return engine
+    }
+
+    // Waiting helpers
+
+    /// Lets queued tasks run so a "nothing happened" assertion has teeth.
+    func settle() async {
+        for _ in 0..<150 { await Task.yield() }
+    }
+
+    func waitSent(_ n: Int) async -> Bool {
+        await eventually { await self.sender.sent.count >= n }
+    }
+
+    /// Waits until a loop is sleeping on the clock, then lets the dust settle.
+    func parked(_ sleepers: Int = 1) async {
+        let ok = await clock.waitForSleepers(sleepers)
+        XCTAssertTrue(ok, "no task parked on the clock")
+        await settle()
+    }
+
+    func advance(_ ms: Int64) async {
+        await clock.advance(byMs: ms)
+    }
+
+    func waitRecord(_ msgId: UInt64, _ predicate: @escaping @Sendable (OutboundMessage) -> Bool) async -> Bool {
+        await eventually {
+            guard let m = await self.engine.message(msgId: msgId) else { return false }
+            return predicate(m)
+        }
+    }
+
+    func record(_ msgId: UInt64) async -> OutboundMessage? { await engine.message(msgId: msgId) }
+
+    // Packet builders (a peer is "node X" sealing under the same crew key)
+
+    func textPacket(
+        from node: UInt32, text: String, id: UInt64, sentAtMs: Int64? = nil,
+        hopStart: UInt32 = 0, hopLimit: UInt32 = 0
+    ) throws -> ReceivedPacket {
+        let payload = try cipher.seal(
+            .text(TextMessage(sentAtMs: sentAtMs ?? clock.nowMs(), text: text)),
+            fromNode: node, nonce: DeliveryNonces.nonce(forMsgId: id))
+        return ReceivedPacket(
+            from: node, payload: payload, hopLimit: hopLimit, hopStart: hopStart)
+    }
+
+    func receiptsPacket(from node: UInt32, _ receipts: [Receipt]) throws -> ReceivedPacket {
+        let payload = try cipher.seal(
+            .receipts(ReceiptBatch(sentAtMs: clock.nowMs(), receipts: receipts)), fromNode: node)
+        return ReceivedPacket(from: node, payload: payload)
+    }
+
+    func rosterPacket(from node: UInt32, uid: String = "u", name: String = "n") throws -> ReceivedPacket {
+        let payload = try cipher.seal(
+            .rosterAnnounce(RosterAnnounce(sentAtMs: clock.nowMs(), uid: uid, displayName: name, nodeNum: node)),
+            fromNode: node)
+        return ReceivedPacket(from: node, payload: payload)
+    }
+
+    /// Opens a packet our engine sent (sealed as `node`).
+    func open(_ packet: OutgoingPacket, from node: UInt32? = nil) throws -> OpenedEnvelope {
+        try cipher.open(packet.payload, fromNode: node ?? me)
+    }
+
+    func sentTexts() async -> [(msgId: UInt64, body: TextMessage)] {
+        let packets = await sender.sent
+        var out: [(msgId: UInt64, body: TextMessage)] = []
+        for p in packets {
+            if let o = try? open(p), case .text(let b) = o.body { out.append((o.msgId, b)) }
+        }
+        return out
+    }
+
+    func sentReceipts() async -> [(packet: OutgoingPacket, batch: ReceiptBatch)] {
+        let packets = await sender.sent
+        var out: [(packet: OutgoingPacket, batch: ReceiptBatch)] = []
+        for p in packets {
+            if let o = try? open(p), case .receipts(let b) = o.body { out.append((p, b)) }
+        }
+        return out
+    }
+
+    func collect() async -> DeliveryCollector {
+        let collector = DeliveryCollector()
+        await collector.attach(await engine.updates())
+        return collector
+    }
+}
+
+/// `any DeliveryStore` plus typed access to the in-memory one for assertions.
+struct DeliveryStoreBox: Sendable {
+    let store: DeliveryStore
+    let memory: InMemoryDeliveryStore?
+
+    init(_ memory: InMemoryDeliveryStore) {
+        self.store = memory
+        self.memory = memory
+    }
+
+    init(file: FileDeliveryStore) {
+        self.store = file
+        self.memory = nil
+    }
+
+    func snapshot() async -> DeliverySnapshot? {
+        if let memory { return await memory.snapshot }
+        return try? await store.load()
+    }
+}

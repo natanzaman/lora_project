@@ -1,0 +1,723 @@
+import Foundation
+
+/// Tracked texts and batched receipts over a `PacketSender` (policy in `DeliveryConfig`).
+///
+/// Two sequential loops do the timed work: the attempt loop (sends and retries,
+/// oldest first) and the flush loop (batched receipts). Both are woken by
+/// `DeliveryWakeSignal` whenever state changes and otherwise sleep on the
+/// injected clock until the next absolute deadline. Every `await` is a possible
+/// re-entrancy point: records are always re-read by `msgId` after one.
+///
+/// Call `stop()` when done; the loops hold the engine alive until then.
+public actor DeliveryEngine {
+    private let cipher: CrewCipher
+    private let sender: PacketSender
+    private let store: DeliveryStore
+    private let clock: MeshClock
+    private let config: DeliveryConfig
+    private let channelIndex: UInt32
+    private let random: @Sendable () -> Double
+    private let nonceSource: @Sendable () -> Data
+
+    // Persistent state
+    private var loaded = false
+    private var loadTask: Task<Void, Never>?
+    private var records: [OutboundMessage] = []
+    private var pending: [PendingReceipt] = []
+    private var replayWindow = ReplayWindow()
+    /// What the last snapshot holds: the live window is only committed every
+    /// `replaySaveIntervalMs` so every small save does not rewrite 4096 entries.
+    private var persistedReplayWindow = ReplayWindow()
+    private var replayDirty = false
+    private var lastReplaySaveMs: Int64 = 0
+    private var saveTail: Task<Void, Never>?
+
+    // Link and packet bookkeeping (memory only)
+    private var senderState: PacketSenderState = .unavailable
+    private var knownNodeNum: UInt32?
+    private var sendBlockedUntilMs: Int64 = 0
+    private var receiptBlockedUntilMs: Int64 = 0
+    private var packetToMsg: [UInt32: UInt64] = [:]
+    private var packetsByMsg: [UInt64: [UInt32]] = [:]
+    /// Results that beat `sender.send`'s return (so the packet id is not mapped yet).
+    private var earlyResults: [UInt32: [PacketOutcome]] = [:]
+    private var sendsInFlight = 0
+
+    // Lifecycle
+    private var started = false
+    private var attemptTask: Task<Void, Never>?
+    private var flushTask: Task<Void, Never>?
+    private var eventsTask: Task<Void, Never>?
+    private let attemptSignal = DeliveryWakeSignal()
+    private let flushSignal = DeliveryWakeSignal()
+    private var subscribers: [Int: AsyncStream<DeliveryUpdate>.Continuation] = [:]
+    private var nextSubscriberId = 0
+
+    public init(
+        cipher: CrewCipher, sender: PacketSender, store: DeliveryStore, clock: MeshClock,
+        config: DeliveryConfig = .init(), channelIndex: UInt32 = 0,
+        random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
+        nonceSource: @escaping @Sendable () -> Data = {
+            var rng = SystemRandomNumberGenerator()
+            return Data((0..<12).map { _ in UInt8.random(in: 0...255, using: &rng) })
+        }
+    ) {
+        self.cipher = cipher
+        self.sender = sender
+        self.store = store
+        self.clock = clock
+        self.config = config
+        self.channelIndex = channelIndex
+        self.random = random
+        self.nonceSource = nonceSource
+    }
+
+    // MARK: Lifecycle
+
+    /// Loads the store, subscribes to the sender and starts both loops.
+    public func start() async {
+        guard !started else { return }
+        started = true
+        await ensureLoaded()
+        let stream = await sender.events()
+        guard started else { return }
+        let events = DeliveryEventIterator(stream)
+        // The first element is always the current state: apply it before the
+        // loops run so they never start from a stale `.unavailable`.
+        if let first = await events.next() { await handleSenderEvent(first) }
+        guard started else { return }
+        eventsTask = Task { [self] in
+            while let event = await events.next() {
+                if Task.isCancelled { break }
+                await handleSenderEvent(event)
+            }
+        }
+        attemptTask = Task { [self] in await attemptLoop() }
+        flushTask = Task { [self] in await flushLoop() }
+    }
+
+    /// Cancels the loops and persists everything, including the replay window.
+    public func stop() async {
+        started = false
+        let tasks = [attemptTask, flushTask, eventsTask].compactMap { $0 }
+        attemptTask = nil
+        flushTask = nil
+        eventsTask = nil
+        for t in tasks { t.cancel() }
+        for t in tasks { await t.value }
+        await persist(forceReplay: true)
+    }
+
+    // MARK: Public API
+
+    /// Queues a text. It is persisted before anything else happens, so it
+    /// survives an app kill and works while the node is down.
+    public func send(text: String) async throws -> OutboundMessage {
+        await ensureLoaded()
+        let now = clock.nowMs()
+        do {
+            try EnvelopeBody.text(TextMessage(sentAtMs: now, text: text)).validate()
+        } catch let error as EnvelopeError {
+            throw DeliveryError.invalidText(error)
+        }
+        // No await between this check and the append: concurrent sends cannot overshoot the cap.
+        guard records.filter({ !$0.state.isTerminal }).count < config.maxOutbound else {
+            throw DeliveryError.queueFull
+        }
+        var nonce = Data()
+        var msgId: UInt64 = 0
+        var attemptsLeft = 32
+        while true {
+            nonce = nonceSource()
+            guard nonce.count == CrewCipher.nonceLength else { throw DeliveryError.invalidText(.badNonceLength) }
+            msgId = nonce.prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            if !records.contains(where: { $0.msgId == msgId }) { break }
+            attemptsLeft -= 1
+            guard attemptsLeft > 0 else { throw DeliveryError.nonceCollision }
+        }
+        let record = OutboundMessage(
+            msgId: msgId, text: text, sentAtMs: now, state: .queued, attempts: 0,
+            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce)
+        records.append(record)
+        await persist()
+        emit(.outbound(record))
+        attemptSignal.signal()
+        return record
+    }
+
+    public func message(msgId: UInt64) -> OutboundMessage? {
+        records.first { $0.msgId == msgId }
+    }
+
+    /// Oldest first, including terminal records still within retention.
+    public func outbound() -> [OutboundMessage] { records }
+
+    /// An independent stream per call.
+    public func updates() -> AsyncStream<DeliveryUpdate> {
+        let id = nextSubscriberId
+        nextSubscriberId += 1
+        let (stream, continuation) = AsyncStream<DeliveryUpdate>.makeStream()
+        subscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeSubscriber(id) }
+        }
+        return stream
+    }
+
+    /// Feed every `ReceivedPacket` here; anything off the crew port is ignored.
+    public func handleInbound(_ packet: ReceivedPacket) async {
+        guard packet.portNum == MeshKit.privateAppPort else { return }
+        await ensureLoaded()
+
+        let opened: OpenedEnvelope
+        do {
+            opened = try cipher.open(packet.payload, fromNode: packet.from)
+        } catch let error as EnvelopeError {
+            emit(.dropped(fromNode: packet.from, reason: error.rawValue))
+            return
+        } catch {
+            emit(.dropped(fromNode: packet.from, reason: EnvelopeError.malformed.rawValue))
+            return
+        }
+        if let me = currentNodeNum, packet.from == me { return }
+
+        // No await from here to the persist: the window check and its effects are atomic.
+        let now = clock.nowMs()
+        let verdict = replayWindow.check(
+            fromNode: packet.from, msgId: opened.msgId, sentAtMs: opened.body.sentAtMs, nowMs: now)
+        var changed = false
+        switch verdict {
+        case .stale, .future:
+            emit(.dropped(fromNode: packet.from, reason: verdict.rawValue))
+            return
+        case .duplicate:
+            // The sender is retrying, so our earlier receipt was probably lost.
+            if case .text = opened.body {
+                queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
+                changed = true
+            }
+        case .accept:
+            replayDirty = true
+            switch opened.body {
+            case .text(let body):
+                emit(.incomingText(IncomingText(
+                    fromNode: packet.from, msgId: opened.msgId, text: body.text,
+                    sentAtMs: body.sentAtMs,
+                    receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
+                    hopsAway: packet.hopsAway)))
+                queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
+                changed = true
+            case .receipts(let batch):
+                changed = applyReceipts(batch, from: packet.from, now: now)
+            case .rosterAnnounce(let announce):
+                emit(.roster(fromNode: packet.from, announce))
+            }
+        }
+        if changed { await persist() }
+        // Wakes the flush loop for a new pending receipt, or to schedule the replay save.
+        flushSignal.signal()
+    }
+
+    // MARK: Loading and persistence
+
+    private var currentNodeNum: UInt32? {
+        if case .ready(let n) = senderState { return n }
+        return knownNodeNum
+    }
+
+    private func ensureLoaded() async {
+        if loaded { return }
+        if let task = loadTask {
+            await task.value
+            return
+        }
+        let task = Task { [self] in await performLoad() }
+        loadTask = task
+        await task.value
+    }
+
+    private func performLoad() async {
+        let snapshot = (try? await store.load()) ?? nil
+        if let snapshot {
+            records = snapshot.outbound
+            pending = snapshot.pendingReceipts
+            replayWindow = snapshot.replayWindow
+        }
+        persistedReplayWindow = replayWindow
+        lastReplaySaveMs = clock.nowMs()
+        loaded = true
+    }
+
+    /// Saves the queue and pending receipts now. Calls are chained so snapshots
+    /// reach the store in order, each built from the state at the time it runs.
+    private func persist(forceReplay: Bool = false) async {
+        let previous = saveTail
+        let task = Task { [self] in
+            await previous?.value
+            await writeSnapshot(forceReplay: forceReplay)
+        }
+        saveTail = task
+        await task.value
+    }
+
+    private func writeSnapshot(forceReplay: Bool) async {
+        let now = clock.nowMs()
+        if forceReplay || (replayDirty && now - lastReplaySaveMs >= config.replaySaveIntervalMs) {
+            persistedReplayWindow = replayWindow
+            lastReplaySaveMs = now
+            replayDirty = false
+        }
+        let snapshot = DeliverySnapshot(
+            outbound: records, pendingReceipts: pending, replayWindow: persistedReplayWindow)
+        // A failing disk must not stop delivery; the next transition saves again.
+        try? await store.save(snapshot)
+    }
+
+    // MARK: Updates
+
+    private func emit(_ update: DeliveryUpdate) {
+        for continuation in subscribers.values { continuation.yield(update) }
+    }
+
+    private func removeSubscriber(_ id: Int) {
+        subscribers[id] = nil
+    }
+
+    // MARK: Sender events
+
+    private func handleSenderEvent(_ event: PacketSenderEvent) async {
+        switch event {
+        case .state(let state):
+            senderState = state
+            if case .ready(let node) = state {
+                knownNodeNum = node
+                sendBlockedUntilMs = 0
+                receiptBlockedUntilMs = 0
+            }
+            attemptSignal.signal()
+            flushSignal.signal()
+        case .result(let packetId, let outcome):
+            guard let msgId = packetToMsg[packetId] else {
+                if sendsInFlight > 0 { earlyResults[packetId, default: []].append(outcome) }
+                return
+            }
+            await apply(outcome, packetId: packetId, msgId: msgId)
+        }
+    }
+
+    private func apply(_ outcome: PacketOutcome, packetId: UInt32, msgId: UInt64) async {
+        guard let index = records.firstIndex(where: { $0.msgId == msgId }),
+              !records[index].state.isTerminal else { return }
+        let now = clock.nowMs()
+        let isLatest = packetsByMsg[msgId]?.last == packetId
+        var record = records[index]
+        switch outcome {
+        case .handedToNode:
+            guard raise(&record, to: .handedToNode) else { return }
+        case .heardOnMesh:
+            guard raise(&record, to: .heardOnMesh) else { return }
+        case .rejectedByNode:
+            // The node did not take it: it never went out, so the attempt is refunded.
+            guard isLatest else { return }
+            record.attempts = max(0, record.attempts - 1)
+            record.rejectCount += 1
+            if record.rejectCount >= config.maxRejects {
+                fail(&record, .rejectedByNode)
+            } else {
+                record.nextAttemptAtMs = now + config.rejectedDelayMs(random: random())
+            }
+        case .failed:
+            // Nobody relayed it; the normal backoff timer already covers the retry.
+            return
+        case .linkLost:
+            // Only a record the node never accepted is certain not to have left.
+            guard isLatest, record.state == .queued else { return }
+            record.attempts = max(0, record.attempts - 1)
+            record.nextAttemptAtMs = now
+            sendBlockedUntilMs = max(sendBlockedUntilMs, now + config.sendErrorRetryDelayMs)
+        }
+        commit(record, at: index, now: now)
+        await persist()
+        attemptSignal.signal()
+    }
+
+    /// Raises the state, never lowers it. Returns whether anything changed.
+    private func raise(_ record: inout OutboundMessage, to state: DeliveryState) -> Bool {
+        guard state.rank > record.state.rank else { return false }
+        record.state = state
+        return true
+    }
+
+    private func fail(_ record: inout OutboundMessage, _ reason: DeliveryFailure) {
+        record.state = .failed
+        record.failure = reason
+        record.nextAttemptAtMs = nil
+    }
+
+    /// Stores `record` (stamping `updatedAtMs`) and tells subscribers.
+    private func commit(_ record: OutboundMessage, at index: Int, now: Int64) {
+        var record = record
+        record.updatedAtMs = now
+        records[index] = record
+        emit(.outbound(record))
+    }
+
+    // MARK: Receipts in
+
+    private func applyReceipts(_ batch: ReceiptBatch, from node: UInt32, now: Int64) -> Bool {
+        guard let me = currentNodeNum else { return false }
+        var changed = false
+        for receipt in batch.receipts where receipt.fromNode == me {
+            guard let index = records.firstIndex(where: { $0.msgId == receipt.msgId }) else { continue }
+            var record = records[index]
+            var touched = false
+            if !record.deliveredTo.contains(node) {
+                record.deliveredTo.append(node)
+                touched = true
+            }
+            if record.state != .delivered {
+                record.state = .delivered
+                record.failure = nil
+                record.nextAttemptAtMs = nil
+                touched = true
+            }
+            if touched {
+                commit(record, at: index, now: now)
+                changed = true
+            }
+        }
+        if changed { attemptSignal.signal() }
+        return changed
+    }
+
+    // MARK: Attempt loop
+
+    private func attemptLoop() async {
+        while !Task.isCancelled {
+            let next = await attemptPass()
+            if Task.isCancelled { break }
+            await park(attemptSignal, until: next)
+        }
+    }
+
+    /// One sweep: housekeeping, then every due attempt in order. Returns the next deadline.
+    private func attemptPass() async -> Int64? {
+        while !Task.isCancelled {
+            if housekeep() { await persist() }
+            guard case .ready(let me) = senderState else { break }
+            let now = clock.nowMs()
+            guard now >= sendBlockedUntilMs,
+                  let record = records.first(where: { isDue($0, now: now) }) else { break }
+            if await attempt(msgId: record.msgId, myNode: me) == false { break }
+        }
+        return nextAttemptDeadline()
+    }
+
+    private func isDue(_ record: OutboundMessage, now: Int64) -> Bool {
+        !record.state.isTerminal && record.attempts < config.maxAttempts
+            && (record.nextAttemptAtMs ?? Int64.max) <= now
+    }
+
+    /// Fails expired and unanswered records, purges old terminal ones. True if anything changed.
+    private func housekeep() -> Bool {
+        let now = clock.nowMs()
+        var changed = false
+        for index in records.indices {
+            var record = records[index]
+            guard !record.state.isTerminal else { continue }
+            if record.state == .queued, now - record.sentAtMs > config.maxOutboundAgeMs {
+                fail(&record, .expired)
+            } else if record.attempts >= config.maxAttempts,
+                      let due = record.nextAttemptAtMs, due <= now {
+                fail(&record, .noReceipt)
+            } else {
+                continue
+            }
+            commit(record, at: index, now: now)
+            changed = true
+        }
+        // Purge by age, then keep only the newest `maxTerminalRecords` terminal ones.
+        var purged = records.filter { $0.state.isTerminal && now - $0.updatedAtMs >= config.terminalRetentionMs }
+        var terminal = records.filter { $0.state.isTerminal && !purged.contains($0) }
+        if terminal.count > config.maxTerminalRecords {
+            terminal.sort { $0.updatedAtMs < $1.updatedAtMs }
+            purged += terminal.prefix(terminal.count - config.maxTerminalRecords)
+        }
+        if !purged.isEmpty {
+            let gone = Set(purged.map(\.msgId))
+            records.removeAll { gone.contains($0.msgId) }
+            for id in gone {
+                for packetId in packetsByMsg.removeValue(forKey: id) ?? [] { packetToMsg[packetId] = nil }
+            }
+            changed = true
+        }
+        return changed
+    }
+
+    /// One attempt for `msgId`. Returns false when the pass should stop (link trouble).
+    private func attempt(msgId: UInt64, myNode: UInt32) async -> Bool {
+        guard let index = records.firstIndex(where: { $0.msgId == msgId }) else { return true }
+        var record = records[index]
+        let now = clock.nowMs()
+
+        // The AAD binds fromNode, so a nonce is never reused under another node.
+        if let sealed = record.sealedFromNode, sealed != myNode {
+            fail(&record, .nodeChanged)
+            commit(record, at: index, now: now)
+            await persist()
+            return true
+        }
+        let payload: Data
+        do {
+            payload = try cipher.seal(
+                .text(TextMessage(sentAtMs: record.sentAtMs, text: record.text)),
+                fromNode: myNode, nonce: record.nonce)
+        } catch {
+            // Unreachable after send()'s validation; fail rather than loop forever.
+            fail(&record, .rejectedByNode)
+            commit(record, at: index, now: now)
+            await persist()
+            return true
+        }
+        record.sealedFromNode = myNode
+        record.attempts += 1
+        record.nextAttemptAtMs = now + config.retryDelayMs(afterAttempts: record.attempts, random: random())
+        commit(record, at: index, now: now)
+        await persist()
+
+        // State may have moved while persisting.
+        guard let current = records.first(where: { $0.msgId == msgId }), !current.state.isTerminal,
+              case .ready(let nodeNow) = senderState, nodeNow == myNode else {
+            refund(msgId: msgId)
+            await persist()
+            return false
+        }
+
+        sendsInFlight += 1
+        do {
+            let packetId = try await sender.send(OutgoingPacket(
+                payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
+                wantAck: true, hopLimit: MeshKit.defaultHopLimit))
+            // No await between mapping and taking the early results.
+            packetToMsg[packetId] = msgId
+            packetsByMsg[msgId, default: []].append(packetId)
+            sendsInFlight -= 1
+            let early = earlyResults.removeValue(forKey: packetId) ?? []
+            if sendsInFlight == 0 { earlyResults.removeAll() }
+            for outcome in early { await apply(outcome, packetId: packetId, msgId: msgId) }
+            return true
+        } catch {
+            // It never left the phone: refund the attempt and wait for ready/time.
+            sendsInFlight -= 1
+            if sendsInFlight == 0 { earlyResults.removeAll() }
+            refund(msgId: msgId)
+            sendBlockedUntilMs = max(sendBlockedUntilMs, clock.nowMs() + config.sendErrorRetryDelayMs)
+            await persist()
+            return false
+        }
+    }
+
+    private func refund(msgId: UInt64) {
+        guard let index = records.firstIndex(where: { $0.msgId == msgId }),
+              !records[index].state.isTerminal else { return }
+        var record = records[index]
+        record.attempts = max(0, record.attempts - 1)
+        record.nextAttemptAtMs = clock.nowMs()
+        commit(record, at: index, now: clock.nowMs())
+    }
+
+    private func nextAttemptDeadline() -> Int64? {
+        var best: Int64?
+        func consider(_ t: Int64) { best = min(best ?? t, t) }
+        let isReady: Bool = { if case .ready = senderState { return true } else { return false } }()
+        for record in records {
+            if record.state.isTerminal {
+                consider(record.updatedAtMs + config.terminalRetentionMs)
+                continue
+            }
+            if record.state == .queued { consider(record.sentAtMs + config.maxOutboundAgeMs + 1) }
+            guard let due = record.nextAttemptAtMs else { continue }
+            if record.attempts >= config.maxAttempts {
+                // The final wait for a receipt runs on its absolute deadline, link or not.
+                consider(due)
+            } else if isReady {
+                consider(max(due, sendBlockedUntilMs))
+            }
+        }
+        return best
+    }
+
+    // MARK: Receipt flush loop
+
+    private func queueReceipt(from node: UInt32, msgId: UInt64, now: Int64) {
+        if let index = pending.firstIndex(where: { $0.fromNode == node && $0.msgId == msgId }) {
+            pending[index].lastArrivedAtMs = now
+            return
+        }
+        pending.append(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now))
+        if pending.count > config.maxPendingReceipts {
+            pending.removeFirst(pending.count - config.maxPendingReceipts)
+        }
+    }
+
+    private func flushLoop() async {
+        while !Task.isCancelled {
+            let next = await flushPass()
+            if Task.isCancelled { break }
+            await park(flushSignal, until: next)
+        }
+    }
+
+    private func flushPass() async -> Int64? {
+        while !Task.isCancelled {
+            let now = clock.nowMs()
+            var dirty = false
+            let before = pending.count
+            pending.removeAll { now - $0.firstArrivedAtMs > config.receiptMaxAgeMs }
+            if pending.count != before { dirty = true }
+            if replayDirty, now - lastReplaySaveMs >= config.replaySaveIntervalMs { dirty = true }
+            if dirty { await persist() }
+
+            guard let flushAt = flushDueAt(), clock.nowMs() >= flushAt,
+                  case .ready(let me) = senderState,
+                  clock.nowMs() >= receiptBlockedUntilMs else { break }
+            if await flushChunk(myNode: me) == false { break }
+        }
+        return nextFlushDeadline()
+    }
+
+    /// Debounce after the last arrival, capped by the max delay after the first.
+    private func flushDueAt() -> Int64? {
+        guard let first = pending.map(\.firstArrivedAtMs).min(),
+              let last = pending.map(\.lastArrivedAtMs).max() else { return nil }
+        return min(last + config.receiptDebounceMs, first + config.receiptMaxDelayMs)
+    }
+
+    /// Sends the oldest `maxReceipts` pending receipts. False means stop and wait.
+    private func flushChunk(myNode: UInt32) async -> Bool {
+        let chunk = Array(pending.prefix(CrewCipher.maxReceipts))
+        guard !chunk.isEmpty else { return false }
+        let batch = ReceiptBatch(
+            sentAtMs: clock.nowMs(),
+            receipts: chunk.map { Receipt(fromNode: $0.fromNode, msgId: $0.msgId) })
+        sendsInFlight += 1
+        do {
+            // Fresh CSPRNG nonce (the default): receipts must never share one.
+            let payload = try cipher.seal(.receipts(batch), fromNode: myNode)
+            // Not tracked: a lost receipt is repaired by the sender's retry + re-receipt.
+            _ = try await sender.send(OutgoingPacket(
+                payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
+                wantAck: false, hopLimit: MeshKit.defaultHopLimit))
+            sendsInFlight -= 1
+            if sendsInFlight == 0 { earlyResults.removeAll() }
+            let sent = Set(chunk.map { PairKey(node: $0.fromNode, msgId: $0.msgId) })
+            pending.removeAll { sent.contains(PairKey(node: $0.fromNode, msgId: $0.msgId)) }
+            await persist()
+            return true
+        } catch {
+            sendsInFlight -= 1
+            if sendsInFlight == 0 { earlyResults.removeAll() }
+            receiptBlockedUntilMs = clock.nowMs() + config.sendErrorRetryDelayMs
+            return false
+        }
+    }
+
+    private struct PairKey: Hashable {
+        var node: UInt32
+        var msgId: UInt64
+    }
+
+    private func nextFlushDeadline() -> Int64? {
+        var best: Int64?
+        func consider(_ t: Int64) { best = min(best ?? t, t) }
+        if let due = flushDueAt() {
+            if case .ready = senderState { consider(max(due, receiptBlockedUntilMs)) }
+            if let first = pending.map(\.firstArrivedAtMs).min() { consider(first + config.receiptMaxAgeMs + 1) }
+        }
+        if replayDirty { consider(lastReplaySaveMs + config.replaySaveIntervalMs) }
+        return best
+    }
+
+    // MARK: Parking
+
+    /// Sleeps until `deadline` (absolute, clock ms) or until `signal` fires,
+    /// whichever is first. `nil` waits for the signal alone. Returns at once if
+    /// the deadline has already passed, so the loop re-evaluates instead of sleeping.
+    private func park(_ signal: DeliveryWakeSignal, until deadline: Int64?) async {
+        let clock = self.clock
+        if let deadline, deadline <= clock.nowMs() { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await signal.wait() }
+            if let deadline {
+                group.addTask {
+                    // Re-read the clock here: the child may start a moment after the check above.
+                    let ms = deadline - clock.nowMs()
+                    if ms > 0 { try? await clock.sleep(forMs: ms) }
+                }
+            }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+}
+
+// MARK: - Helpers
+
+/// One-shot wake-up with memory: a `signal()` that arrives while nobody waits
+/// makes the next `wait()` return at once, so a change during a pass is never lost.
+final class DeliveryWakeSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func signal() {
+        lock.lock()
+        if let c = continuation {
+            continuation = nil
+            lock.unlock()
+            c.resume()
+        } else {
+            pending = true
+            lock.unlock()
+        }
+    }
+
+    /// Returns after `signal()`; also returns (without consuming a signal) on cancellation.
+    func wait() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if pending {
+                    pending = false
+                    lock.unlock()
+                    c.resume()
+                } else if Task.isCancelled {
+                    lock.unlock()
+                    c.resume()
+                } else {
+                    continuation = c
+                    lock.unlock()
+                }
+            }
+        } onCancel: {
+            lock.lock()
+            let c = continuation
+            continuation = nil
+            lock.unlock()
+            c?.resume()
+        }
+    }
+}
+
+/// Lets `start()` read the first event itself and hand the rest to a task.
+private final class DeliveryEventIterator: @unchecked Sendable {
+    private var iterator: AsyncStream<PacketSenderEvent>.Iterator
+
+    init(_ stream: AsyncStream<PacketSenderEvent>) {
+        iterator = stream.makeAsyncIterator()
+    }
+
+    func next() async -> PacketSenderEvent? {
+        await iterator.next()
+    }
+}

@@ -77,7 +77,7 @@ final class ManualClock: MeshClock, @unchecked Sendable {
             due.continuation.resume()
             for _ in 0..<20 { await Task.yield() }
         }
-        lock.lock(); now = max(now, target); lock.unlock()
+        lock.withLock { now = max(now, target) }
         for _ in 0..<20 { await Task.yield() }
     }
 

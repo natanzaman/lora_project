@@ -1,0 +1,176 @@
+import Foundation
+
+/// Where an outbound text is. Monotonic (`queued` < `handedToNode` < `heardOnMesh` <
+/// `delivered`) except that any non-final state can become `failed`, and a
+/// `failed` record that later gets a receipt becomes `delivered`.
+public enum DeliveryState: String, Sendable, Codable, Equatable {
+    case queued, handedToNode, heardOnMesh, delivered, failed
+
+    /// `delivered` and `failed` end retries (a receipt can still upgrade `failed`).
+    public var isTerminal: Bool { self == .delivered || self == .failed }
+
+    /// Order used to keep results from regressing the state.
+    var rank: Int {
+        switch self {
+        case .queued: return 0
+        case .handedToNode: return 1
+        case .heardOnMesh: return 2
+        case .delivered, .failed: return 3
+        }
+    }
+}
+
+public enum DeliveryFailure: String, Sendable, Codable, Equatable {
+    /// All attempts made and no receipt arrived in time.
+    case noReceipt
+    /// Still never handed to a node after `maxOutboundAgeMs`.
+    case expired
+    /// The node kept refusing the packet (`maxRejects` times), or it could not be sealed.
+    case rejectedByNode
+    /// The node's number changed since we sealed (the AAD binds `fromNode`).
+    case nodeChanged
+}
+
+/// One text we sent, with its tracked delivery state. Persisted verbatim.
+public struct OutboundMessage: Sendable, Codable, Equatable {
+    public var msgId: UInt64
+    public var text: String
+    /// Fixed forever: retries re-send the same bytes so receivers dedupe by msgId.
+    public var sentAtMs: Int64
+    public var state: DeliveryState
+    /// Attempts handed to the sender (refunded when the packet never left the phone).
+    public var attempts: Int
+    /// When the next retry (or, after the last attempt, the `noReceipt` verdict) is due.
+    public var nextAttemptAtMs: Int64?
+    public var failure: DeliveryFailure?
+    /// Distinct crew nodes whose receipt we saw.
+    public var deliveredTo: [UInt32]
+    public var updatedAtMs: Int64
+
+    // Persisted internals the engine needs to resume.
+    /// The 12-byte envelope nonce; `msgId` is its first 8 bytes.
+    public var nonce: Data
+    /// Node number the nonce was first used under; never reseal under another.
+    public var sealedFromNode: UInt32?
+    public var rejectCount: Int
+
+    public init(
+        msgId: UInt64, text: String, sentAtMs: Int64, state: DeliveryState = .queued,
+        attempts: Int = 0, nextAttemptAtMs: Int64? = nil, failure: DeliveryFailure? = nil,
+        deliveredTo: [UInt32] = [], updatedAtMs: Int64 = 0,
+        nonce: Data = Data(), sealedFromNode: UInt32? = nil, rejectCount: Int = 0
+    ) {
+        self.msgId = msgId
+        self.text = text
+        self.sentAtMs = sentAtMs
+        self.state = state
+        self.attempts = attempts
+        self.nextAttemptAtMs = nextAttemptAtMs
+        self.failure = failure
+        self.deliveredTo = deliveredTo
+        self.updatedAtMs = updatedAtMs
+        self.nonce = nonce
+        self.sealedFromNode = sealedFromNode
+        self.rejectCount = rejectCount
+    }
+}
+
+/// A new, valid text from a crew member (never emitted twice for the same msgId).
+public struct IncomingText: Sendable, Equatable {
+    public var fromNode: UInt32
+    public var msgId: UInt64
+    public var text: String
+    public var sentAtMs: Int64
+    public var receivedAtMs: Int64
+    public var hopsAway: Int?
+
+    public init(
+        fromNode: UInt32, msgId: UInt64, text: String, sentAtMs: Int64,
+        receivedAtMs: Int64, hopsAway: Int? = nil
+    ) {
+        self.fromNode = fromNode
+        self.msgId = msgId
+        self.text = text
+        self.sentAtMs = sentAtMs
+        self.receivedAtMs = receivedAtMs
+        self.hopsAway = hopsAway
+    }
+}
+
+public enum DeliveryUpdate: Sendable, Equatable {
+    /// Any change to an outbound record.
+    case outbound(OutboundMessage)
+    case incomingText(IncomingText)
+    /// New valid roster announce; the app owns the roster, we only surface it.
+    case roster(fromNode: UInt32, RosterAnnounce)
+    /// An inbound envelope was rejected. `reason` is an `EnvelopeError` or
+    /// `ReplayVerdict` raw value (diagnostics only).
+    case dropped(fromNode: UInt32, reason: String)
+}
+
+public enum DeliveryError: Error, Sendable, Equatable {
+    case invalidText(EnvelopeError)
+    /// Too many queued-or-in-flight texts (`DeliveryConfig.maxOutbound`).
+    case queueFull
+    /// The nonce source kept returning msgIds already stored (or the wrong length).
+    case nonceCollision
+}
+
+/// Every delivery policy knob (spec section 11 leaves these to the implementation).
+public struct DeliveryConfig: Sendable, Equatable {
+    // Outbound queue
+    /// Cap on queued-or-in-flight (non-terminal) texts.
+    public var maxOutbound = 200
+    /// Never-handed-to-node texts older than this fail `.expired` (12 h, under the 24 h replay window).
+    public var maxOutboundAgeMs: Int64 = 12 * 3_600_000
+    /// Delivered/failed records are purged this long after their last update.
+    public var terminalRetentionMs: Int64 = 24 * 3_600_000
+    /// Bound on persisted terminal records, independent of the time retention.
+    public var maxTerminalRecords = 200
+
+    // Retry schedule: delay(n) = min(max, base * factor^(n-1)) * (1 + jitter * (2r - 1))
+    public var baseRetryDelayMs: Int64 = 20_000
+    public var retryFactor: Double = 2
+    public var maxRetryDelayMs: Int64 = 300_000
+    public var jitterFraction: Double = 0.25
+    public var maxAttempts = 5
+
+    // Node refusals
+    public var rejectedRetryDelayMs: Int64 = 10_000
+    public var maxRejects = 10
+    /// Pause after a failed hand-off to the sender, so a flapping link cannot spin the loops.
+    public var sendErrorRetryDelayMs: Int64 = 5_000
+
+    // Receipts
+    /// Flush this long after the LAST text arrival...
+    public var receiptDebounceMs: Int64 = 3_000
+    /// ...but no later than this after the FIRST pending arrival.
+    public var receiptMaxDelayMs: Int64 = 10_000
+    /// Pending receipts older than this are dropped.
+    public var receiptMaxAgeMs: Int64 = 30 * 60_000
+    /// Bound on pending receipts held (oldest dropped first).
+    public var maxPendingReceipts = 500
+
+    // Persistence
+    /// The replay window is written at most this often (and on `stop()`).
+    public var replaySaveIntervalMs: Int64 = 5_000
+
+    public init() {}
+
+    /// Delay before the next attempt once `attempts` have been made (`n >= 1`).
+    /// `random` is in [0, 1); 0.5 means no jitter.
+    public func retryDelayMs(afterAttempts n: Int, random: Double) -> Int64 {
+        let exponent = Double(max(1, n) - 1)
+        let raw = min(Double(maxRetryDelayMs), Double(baseRetryDelayMs) * pow(retryFactor, exponent))
+        return Int64((raw * Self.jitter(jitterFraction, random)).rounded())
+    }
+
+    /// Delay before retrying after the node refused a packet.
+    public func rejectedDelayMs(random: Double) -> Int64 {
+        Int64((Double(rejectedRetryDelayMs) * Self.jitter(jitterFraction, random)).rounded())
+    }
+
+    private static func jitter(_ fraction: Double, _ random: Double) -> Double {
+        1 + fraction * (2 * random - 1)
+    }
+}

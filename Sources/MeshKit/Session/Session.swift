@@ -1,0 +1,920 @@
+import Foundation
+import MeshProto
+import SwiftProtobuf
+
+/// The one object that talks Meshtastic to a node: handshake, NodeDB, packet send
+/// with ack tracking, queue pacing and reconnect. Transport-agnostic: it gets whole
+/// `FromRadio` messages from a `MeshTransport` and writes whole `ToRadio` messages.
+///
+/// A started Session keeps itself alive (its supervisor task holds it): call
+/// `stop()` when done.
+///
+/// One Session per transport: the transport's event stream has a single consumer,
+/// and the Session's pump task never cancels it (cancelling an `AsyncStream`
+/// consumer ends the stream for good, which would make `start()` after `stop()`
+/// impossible).
+///
+/// Actor re-entrancy: every `await` below is a point where `send`, a timer or
+/// another caller can run, so state is re-checked after each one that matters.
+public actor Session: PacketSender {
+    // MARK: Dependencies
+
+    private let transport: MeshTransport
+    private let clock: MeshClock
+    private let config: SessionConfig
+    private let random: @Sendable () -> Double
+    private let idSource: @Sendable () -> UInt32
+
+    // MARK: Lifecycle state
+
+    /// Bumped by `start` and `stop` so a superseded supervisor can tell it is stale.
+    private var generation = 0
+    /// Connects and backs off; never reads transport events.
+    private var supervisor: Task<Void, Never>?
+    /// The only reader of `transport.events`; started once, never cancelled.
+    private var pump: Task<Void, Never>?
+    private var backoffTask: Task<Void, Error>?
+    /// Between `start()` and `stop()` (or an `autoReconnect == false` end).
+    private var running = false
+    /// A connect is in flight or done for the current run: only then is a
+    /// `.connected` event believed (anything else is left over from an older link).
+    private var connectAttempt = false
+    private var linkEnded = false
+    private var nextReconnectDelay: Int64?
+    private var linkEndWaiter: CheckedContinuation<Void, Never>?
+    private var sessionState: SessionState = .stopped
+    private var lastSenderState: PacketSenderState = .unavailable
+    /// The transport reported `.connected` for the current link.
+    private var linkUp = false
+    /// Consecutive failures since the last completed handshake.
+    private var failureCount = 0
+    /// Bumped whenever a link (or its handshake) ends, to retire heartbeat timers.
+    private var linkEpoch = 0
+
+    // MARK: Handshake state
+
+    private struct Handshake {
+        var nonce: UInt32
+        var myInfo: MyNodeInfo?
+        var metadata: DeviceMetadata?
+        var nodes: [UInt32: MeshNode] = [:]
+        var channels: [Int: ChannelSummary] = [:]
+    }
+
+    private var handshake: Handshake?
+    private var handshakeToken = 0
+    private var handshakeTimer: Task<Void, Never>?
+    private var heartbeatTask: Task<Void, Never>?
+
+    // MARK: Node database
+
+    private var nodeTable: [UInt32: MeshNode] = [:]
+    private var mySummary: MyNodeSummary?
+    private var channelTable: [ChannelSummary] = []
+
+    // MARK: Sending state
+
+    private struct PendingPacket {
+        var id: UInt32
+        var wantAck: Bool
+        var sentAtMs: Int64
+        var handedToNode = false
+    }
+
+    /// Oldest first, so the cap can drop from the front.
+    private var pending: [PendingPacket] = []
+    /// Free slots in the node's TX queue from its last QueueStatus; nil = unknown.
+    private var freeSlots: Int?
+
+    private struct SlotWaiter {
+        var id: Int
+        var continuation: CheckedContinuation<Void, Error>
+        var timer: Task<Void, Never>?
+    }
+
+    private var slotWaiters: [SlotWaiter] = []
+    private var nextWaiterId = 0
+
+    /// FIFO mutex around `transport.send`: the transport call hops off the actor, so
+    /// without it two writes could reach the wire in the wrong order.
+    private var writeBusy = false
+    private var writeWaiters: [CheckedContinuation<Void, Never>] = []
+
+    // MARK: Subscribers
+
+    private enum SubscriberKind { case session, sender, packets, positions }
+
+    private struct Fanout<Element: Sendable> {
+        private var continuations: [Int: AsyncStream<Element>.Continuation] = [:]
+        private var nextId = 0
+
+        mutating func subscribe(
+            initial: Element? = nil, onTerminate: @escaping @Sendable (Int) -> Void
+        ) -> AsyncStream<Element> {
+            // Unbounded: a slow consumer must not make us drop a result or a position.
+            let (stream, continuation) = AsyncStream<Element>.makeStream(bufferingPolicy: .unbounded)
+            let id = nextId
+            nextId += 1
+            continuations[id] = continuation
+            continuation.onTermination = { _ in onTerminate(id) }
+            if let initial { continuation.yield(initial) }
+            return stream
+        }
+
+        mutating func remove(_ id: Int) { continuations[id] = nil }
+
+        func yield(_ element: Element) {
+            for continuation in continuations.values { continuation.yield(element) }
+        }
+
+        mutating func finishAll() {
+            for continuation in continuations.values { continuation.finish() }
+            continuations.removeAll()
+        }
+    }
+
+    private var sessionFanout = Fanout<SessionEvent>()
+    private var senderFanout = Fanout<PacketSenderEvent>()
+    private var packetFanout = Fanout<ReceivedPacket>()
+    private var positionFanout = Fanout<NodePosition>()
+
+    // MARK: Init
+
+    /// `random` feeds the reconnect jitter ([0,1)); `idSource` feeds packet ids and
+    /// handshake nonces, so a test can script both.
+    public init(
+        transport: MeshTransport, clock: MeshClock, config: SessionConfig = .init(),
+        random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
+        idSource: @escaping @Sendable () -> UInt32 = { UInt32.random(in: 1...UInt32.max) }
+    ) {
+        self.transport = transport
+        self.clock = clock
+        self.config = config
+        self.random = random
+        self.idSource = idSource
+    }
+
+    deinit {
+        // The pump is left alone on purpose: see the type comment.
+        handshakeTimer?.cancel()
+        heartbeatTask?.cancel()
+        sessionFanout.finishAll()
+        senderFanout.finishAll()
+        packetFanout.finishAll()
+        positionFanout.finishAll()
+    }
+
+    // MARK: Public: lifecycle
+
+    /// Starts connecting and keeps the link up (with backoff) until `stop()`. Idempotent.
+    public func start() async {
+        guard supervisor == nil else { return }
+        generation += 1
+        let gen = generation
+        running = true
+        failureCount = 0
+        startPump()
+        setState(.connecting)
+        supervisor = Task { await self.supervise(generation: gen) }
+    }
+
+    /// Disconnects and cancels everything. Pending packets get `.linkLost`.
+    /// `start()` works again afterwards.
+    public func stop() async {
+        generation += 1
+        running = false
+        connectAttempt = false
+        let task = supervisor
+        supervisor = nil
+        backoffTask?.cancel()
+        backoffTask = nil
+        resetLinkState()
+        linkUp = false
+        setState(.stopped)
+        failPending(.linkLost)
+        linkEndWaiter?.resume()
+        linkEndWaiter = nil
+        await transport.disconnect()
+        // Let the old supervisor finish so it cannot overlap the next `start()`.
+        await task?.value
+    }
+
+    // MARK: Public: queries
+
+    public func state() -> SessionState { sessionState }
+
+    public func myNode() -> MyNodeSummary? { mySummary }
+
+    /// The current NodeDB, sorted by node number.
+    public func nodes() -> [MeshNode] {
+        nodeTable.values.sorted { $0.num < $1.num }
+    }
+
+    public func channels() -> [ChannelSummary] { channelTable }
+
+    // MARK: Public: streams
+
+    /// Independent per call; the first element is `.state(current)`.
+    public func sessionEvents() async -> AsyncStream<SessionEvent> {
+        sessionFanout.subscribe(initial: .state(sessionState)) { [weak self] id in
+            Task { await self?.removeSubscriber(.session, id) }
+        }
+    }
+
+    /// Every decoded data packet except routing results.
+    public func receivedPackets() async -> AsyncStream<ReceivedPacket> {
+        packetFanout.subscribe { [weak self] id in
+            Task { await self?.removeSubscriber(.packets, id) }
+        }
+    }
+
+    /// Every position we learn, mine and friends' (for `NodeLocationSource`).
+    public func positions() -> AsyncStream<NodePosition> {
+        positionFanout.subscribe { [weak self] id in
+            Task { await self?.removeSubscriber(.positions, id) }
+        }
+    }
+
+    // MARK: PacketSender
+
+    public func events() async -> AsyncStream<PacketSenderEvent> {
+        senderFanout.subscribe(initial: .state(senderState())) { [weak self] id in
+            Task { await self?.removeSubscriber(.sender, id) }
+        }
+    }
+
+    public func send(_ packet: OutgoingPacket) async throws -> UInt32 {
+        guard case .ready = sessionState else { throw PacketSendError.notReady }
+        guard packet.payload.count <= CrewCipher.maxPayloadBytes else { throw PacketSendError.payloadTooLarge }
+        try await acquireQueueSlot()
+        return try await write(packet)
+    }
+
+    // MARK: Subscribers and events
+
+    private func removeSubscriber(_ kind: SubscriberKind, _ id: Int) {
+        switch kind {
+        case .session: sessionFanout.remove(id)
+        case .sender: senderFanout.remove(id)
+        case .packets: packetFanout.remove(id)
+        case .positions: positionFanout.remove(id)
+        }
+    }
+
+    private func emit(_ event: SessionEvent) {
+        sessionFanout.yield(event)
+        switch event {
+        case .position(let position): positionFanout.yield(position)
+        case .packet(let packet): packetFanout.yield(packet)
+        default: break
+        }
+    }
+
+    private func log(_ message: String) {
+        emit(.log(message))
+    }
+
+    private func emitResult(_ id: UInt32, _ outcome: PacketOutcome) {
+        senderFanout.yield(.result(packetId: id, outcome: outcome))
+    }
+
+    private func senderState() -> PacketSenderState {
+        if case .ready(let num) = sessionState { return .ready(myNodeNum: num) }
+        return .unavailable
+    }
+
+    private func setState(_ new: SessionState) {
+        guard new != sessionState else { return }
+        sessionState = new
+        emit(.state(new))
+        let sender = senderState()
+        if sender != lastSenderState {
+            lastSenderState = sender
+            senderFanout.yield(.state(sender))
+        }
+    }
+
+    // MARK: Transport events
+
+    /// The single reader of `transport.events`. Detached so it does not inherit the
+    /// actor, and weak so a dropped Session does not stay alive through it.
+    private func startPump() {
+        guard pump == nil else { return }
+        let stream = transport.events
+        pump = Task.detached { [weak self] in
+            for await event in stream {
+                guard let self else { return }
+                await self.receive(event)
+            }
+        }
+    }
+
+    private func receive(_ event: TransportEvent) async {
+        switch event {
+        case .state(.connected):
+            // Only believed while a connect of the current run is in flight or done.
+            guard running, connectAttempt, !linkUp else { return }
+            linkUp = true
+            await beginHandshake()
+        case .state(.disconnected(let reason)):
+            // Without a live link it is the echo of an earlier failure or of `stop()`.
+            guard linkUp else { return }
+            log("link down: \(reason ?? "disconnected")")
+            let delay = endOfLink()
+            linkEnded = true
+            nextReconnectDelay = delay
+            linkEndWaiter?.resume()
+            linkEndWaiter = nil
+        case .state(.connecting):
+            break
+        case .fromRadio(let data):
+            if linkUp {
+                await handleFromRadio(data)
+            } else if running {
+                log("ignored \(data.count) bytes received before the link was up")
+            }
+        case .debugText(let text):
+            if linkUp { emit(.debugText(text)) }
+        }
+    }
+
+    // MARK: Supervisor
+
+    /// Connect, wait for the link to end, back off, repeat. The pump does the
+    /// link-end bookkeeping (in `receive`); this only decides when to try again.
+    private func supervise(generation gen: Int) async {
+        while generation == gen {
+            linkEnded = false
+            nextReconnectDelay = nil
+            setState(.connecting)
+            connectAttempt = true
+            var delay: Int64?
+            do {
+                try await transport.connect()
+                guard generation == gen else { return }
+                while !linkEnded, generation == gen {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        linkEndWaiter = continuation
+                    }
+                }
+                guard generation == gen else { return }
+                delay = nextReconnectDelay
+            } catch {
+                guard generation == gen else { return }
+                log("connect failed: \(Self.describe(error))")
+                connectAttempt = false
+                delay = endOfLink()
+            }
+            connectAttempt = false
+            guard let delay else {
+                // `autoReconnect` is off: the session already read `.stopped`.
+                running = false
+                supervisor = nil
+                return
+            }
+            let sleeper = Task { [clock] in try await clock.sleep(forMs: delay) }
+            backoffTask = sleeper
+            let slept = await sleeper.result
+            guard generation == gen else { return }
+            backoffTask = nil
+            if case .failure = slept { return }
+        }
+    }
+
+    /// Cleans up after a drop or failed connect. Returns the backoff to wait, or
+    /// nil when `autoReconnect` is off (the session is then `.stopped`).
+    private func endOfLink() -> Int64? {
+        resetLinkState()
+        linkUp = false
+        guard config.autoReconnect else {
+            setState(.stopped)
+            failPending(.linkLost)
+            return nil
+        }
+        failureCount += 1
+        // State first: PacketSender must read `.unavailable` before any `.linkLost`.
+        setState(.waitingToReconnect(attempt: failureCount))
+        failPending(.linkLost)
+        return config.reconnectDelayMs(attempt: failureCount, random: random())
+    }
+
+    /// Forgets everything tied to the current link or handshake. Leaves `linkUp`
+    /// alone: an in-place node restart keeps the link.
+    private func resetLinkState() {
+        linkEpoch += 1
+        handshakeTimer?.cancel()
+        handshakeTimer = nil
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        handshake = nil
+        freeSlots = nil
+        let waiters = slotWaiters
+        slotWaiters.removeAll()
+        for waiter in waiters {
+            waiter.timer?.cancel()
+            waiter.continuation.resume(throwing: PacketSendError.notReady)
+        }
+    }
+
+    // MARK: Handshake
+
+    private func beginHandshake() async {
+        guard linkUp else { return }
+        let nonce = makeNonce()
+        handshake = Handshake(nonce: nonce)
+        handshakeToken += 1
+        let token = handshakeToken
+        handshakeTimer?.cancel()
+        handshakeTimer = Task { [weak self, clock, ms = config.handshakeTimeoutMs] in
+            do { try await clock.sleep(forMs: ms) } catch { return }
+            await self?.handshakeTimedOut(token: token)
+        }
+        setState(.handshaking)
+        var toRadio = ToRadio()
+        toRadio.wantConfigID = nonce
+        do {
+            try await writeControl(toRadio)
+        } catch {
+            guard token == handshakeToken, linkUp else { return }
+            log("want_config write failed: \(Self.describe(error))")
+            await failLink()
+        }
+    }
+
+    private func handshakeTimedOut(token: Int) async {
+        guard token == handshakeToken, handshake != nil, linkUp else { return }
+        log("handshake timed out after \(config.handshakeTimeoutMs) ms")
+        await failLink()
+    }
+
+    /// Drops the link on purpose; the transport's `.disconnected` then drives the
+    /// normal reconnect path.
+    private func failLink() async {
+        handshake = nil
+        await transport.disconnect()
+    }
+
+    /// 69420 and 69421 mean "config only" and "nodes only" to the firmware.
+    private func makeNonce() -> UInt32 {
+        func usable(_ n: UInt32) -> Bool { n != 0 && n != 69420 && n != 69421 }
+        for _ in 0..<64 {
+            let n = idSource()
+            if usable(n) { return n }
+        }
+        return 1
+    }
+
+    private func handleConfigComplete(_ nonce: UInt32) async {
+        guard let hs = handshake else {
+            log("ignored config_complete \(nonce): no handshake in progress")
+            return
+        }
+        guard nonce == hs.nonce else {
+            log("ignored config_complete with nonce \(nonce) (waiting for \(hs.nonce))")
+            return
+        }
+        guard let myInfo = hs.myInfo else {
+            log("handshake finished without my_info; dropping the link")
+            await failLink()
+            return
+        }
+
+        let myNum = myInfo.myNodeNum
+        var table = hs.nodes
+        for key in table.keys { table[key]?.isMe = false }
+        var me = table[myNum] ?? MeshNode(num: myNum)
+        me.isMe = true
+        table[myNum] = me
+
+        nodeTable = table
+        channelTable = hs.channels.values.sorted { $0.index < $1.index }
+        var hwModel: String?
+        if let md = hs.metadata, md.hwModel != .unset {
+            hwModel = SessionProtoNames.hardwareModel(md.hwModel)
+        } else if let own = me.user?.hwModel, own != "UNSET" {
+            hwModel = own
+        }
+        let firmware = hs.metadata?.firmwareVersion
+        let summary = MyNodeSummary(
+            nodeNum: myNum, rebootCount: myInfo.rebootCount,
+            firmwareVersion: (firmware?.isEmpty == false) ? firmware : nil, hwModel: hwModel)
+        mySummary = summary
+
+        handshake = nil
+        handshakeTimer?.cancel()
+        handshakeTimer = nil
+        failureCount = 0
+        freeSlots = nil
+
+        emit(.nodesReloaded(nodes()))
+        if let position = me.position { emit(.position(position)) }
+        emit(.handshakeComplete(summary))
+        setState(.ready(myNodeNum: myNum))
+        startHeartbeat()
+    }
+
+    /// The node restarted but the link stayed up: everything we knew about its
+    /// queue and our pending packets is gone, so start over on the same link.
+    private func handleRebooted() async {
+        log("node rebooted in place; restarting the handshake")
+        resetLinkState()
+        // State first: PacketSender must read `.unavailable` before any `.linkLost`.
+        setState(.handshaking)
+        failPending(.linkLost)
+        await beginHandshake()
+    }
+
+    // MARK: Heartbeat
+
+    private func startHeartbeat() {
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        guard config.heartbeatIntervalMs > 0 else { return }
+        let epoch = linkEpoch
+        heartbeatTask = Task { [weak self, clock, interval = config.heartbeatIntervalMs] in
+            while !Task.isCancelled {
+                do { try await clock.sleep(forMs: interval) } catch { return }
+                guard let self else { return }
+                await self.sendHeartbeat(epoch: epoch)
+            }
+        }
+    }
+
+    private func sendHeartbeat(epoch: Int) async {
+        guard epoch == linkEpoch, case .ready = sessionState else { return }
+        var toRadio = ToRadio()
+        toRadio.heartbeat = Heartbeat()
+        do {
+            try await writeControl(toRadio)
+        } catch {
+            log("heartbeat failed: \(Self.describe(error))")
+        }
+    }
+
+    // MARK: Inbound
+
+    private func handleFromRadio(_ data: Data) async {
+        let message: FromRadio
+        do {
+            message = try FromRadio(serializedBytes: data)
+        } catch {
+            log("malformed FromRadio (\(data.count) bytes): \(error)")
+            return
+        }
+        switch message.payloadVariant {
+        case .packet(let packet)?:
+            handle(packet: packet)
+        case .myInfo(let info)?:
+            if handshake != nil {
+                handshake?.myInfo = info
+            } else {
+                log("ignored my_info outside a handshake")
+            }
+        case .nodeInfo(let info)?:
+            handle(nodeInfo: info)
+        case .channel(let channel)?:
+            handle(channel: channel)
+        case .metadata(let metadata)?:
+            if handshake != nil { handshake?.metadata = metadata }
+        case .configCompleteID(let nonce)?:
+            await handleConfigComplete(nonce)
+        case .rebooted(let flag)?:
+            if flag { await handleRebooted() }
+        case .queueStatus(let status)?:
+            handle(queueStatus: status)
+        case .logRecord(let record)?:
+            log("node log [\(record.level)] \(record.source): \(record.message)")
+        case .config?, .moduleConfig?, .fileInfo?:
+            break  // Phase 1 does not need the node's configuration.
+        case nil:
+            log("empty FromRadio")
+        default:
+            break
+        }
+    }
+
+    private var currentMyNodeNum: UInt32? {
+        handshake?.myInfo?.myNodeNum ?? mySummary?.nodeNum
+    }
+
+    /// A NodeDB record from the node: staged during a handshake, live otherwise.
+    private func handle(nodeInfo info: NodeInfo) {
+        guard info.num != 0 else { return }
+        let now = clock.nowMs()
+        if handshake != nil {
+            var node = handshake?.nodes[info.num] ?? MeshNode(num: info.num)
+            node.apply(nodeInfo: info, receivedAtMs: now)
+            handshake?.nodes[info.num] = node
+            return
+        }
+        var node = nodeTable[info.num] ?? MeshNode(num: info.num, isMe: info.num == currentMyNodeNum)
+        let fix = node.apply(nodeInfo: info, receivedAtMs: now)
+        nodeTable[info.num] = node
+        emit(.nodeUpdated(node))
+        if let fix { emit(.position(fix)) }
+    }
+
+    private func handle(channel: Channel) {
+        let summary = ChannelSummary(
+            index: Int(channel.index), role: SessionProtoNames.channelRole(channel.role),
+            name: channel.hasSettings ? channel.settings.name : "",
+            hasPsk: channel.hasSettings && !channel.settings.psk.isEmpty)
+        if handshake != nil {
+            handshake?.channels[summary.index] = summary
+        } else if let i = channelTable.firstIndex(where: { $0.index == summary.index }) {
+            channelTable[i] = summary
+        } else {
+            channelTable.append(summary)
+            channelTable.sort { $0.index < $1.index }
+        }
+    }
+
+    /// Applies `change` to the live entry, and to the staged one during a handshake
+    /// (which will replace the live table), creating either if needed.
+    private func updateNode(_ num: UInt32, _ change: (inout MeshNode) -> Void) -> MeshNode? {
+        guard num != 0 else { return nil }
+        var live = nodeTable[num] ?? MeshNode(num: num, isMe: num == currentMyNodeNum)
+        change(&live)
+        nodeTable[num] = live
+        if handshake != nil {
+            var staged = handshake?.nodes[num] ?? MeshNode(num: num)
+            change(&staged)
+            handshake?.nodes[num] = staged
+        }
+        return live
+    }
+
+    private func handle(packet p: MeshPacket) {
+        guard case .decoded(let data)? = p.payloadVariant else {
+            log("ignored packet \(p.id) from \(SessionProtoNames.hex(p.from)): not decoded by the node")
+            return
+        }
+        let now = clock.nowMs()
+        let received = ReceivedPacket(
+            from: p.from, to: p.to, id: p.id, channel: p.channel, portNum: data.portnum.rawValue,
+            payload: data.payload, hopLimit: p.hopLimit, hopStart: p.hopStart, rxSnr: p.rxSnr,
+            rxRssi: p.rxRssi, receivedAtMs: now)
+
+        var position: NodePosition?
+        var user: MeshUser?
+        var metrics: DeviceMetrics?
+        switch data.portnum {
+        case .positionApp:
+            do {
+                let decoded = try Position(serializedBytes: data.payload)
+                position = NodePosition(nodeNum: p.from, position: decoded, receivedAtMs: now)
+                if position == nil { log("ignored position without a fix from \(SessionProtoNames.hex(p.from))") }
+            } catch {
+                log("undecodable POSITION_APP from \(SessionProtoNames.hex(p.from)): \(error)")
+            }
+        case .nodeinfoApp:
+            do {
+                user = MeshUser(try User(serializedBytes: data.payload))
+            } catch {
+                log("undecodable NODEINFO_APP from \(SessionProtoNames.hex(p.from)): \(error)")
+            }
+        case .telemetryApp:
+            do {
+                let telemetry = try Telemetry(serializedBytes: data.payload)
+                if case .deviceMetrics(let m)? = telemetry.variant { metrics = m }
+            } catch {
+                log("undecodable TELEMETRY_APP from \(SessionProtoNames.hex(p.from)): \(error)")
+            }
+        default:
+            break
+        }
+
+        let updated = updateNode(p.from) { node in
+            node.lastHeardMs = p.hasRxTime && p.rxTime != 0 ? Int64(p.rxTime) * 1000 : now
+            // Locally generated packets carry no radio metrics: do not record 0 dB.
+            if p.rxSnr != 0 || p.rxRssi != 0 { node.snr = p.rxSnr }
+            if let hops = received.hopsAway { node.hopsAway = hops }
+            if let position { node.position = position }
+            if let user { node.user = user }
+            if let metrics { node.apply(deviceMetrics: metrics) }
+        }
+        if let updated { emit(.nodeUpdated(updated)) }
+
+        if data.portnum == .routingApp {
+            handleRouting(from: p, data: data)
+            return
+        }
+        if let position { emit(.position(position)) }
+        emit(.packet(received))
+    }
+
+    // MARK: Routing results and queue status
+
+    private func handleRouting(from p: MeshPacket, data: DataMessage) {
+        let routing: Routing
+        do {
+            routing = try Routing(serializedBytes: data.payload)
+        } catch {
+            log("undecodable ROUTING_APP from \(SessionProtoNames.hex(p.from)): \(error)")
+            return
+        }
+        switch routing.variant {
+        case .routeRequest?, .routeReply?:
+            log("ignored route discovery message from \(SessionProtoNames.hex(p.from))")
+            return
+        default:
+            break
+        }
+        let id = data.requestID
+        prunePending()
+        guard id != 0, let index = pending.firstIndex(where: { $0.id == id }) else {
+            log("routing result for unknown packet \(id) from \(SessionProtoNames.hex(p.from))")
+            return
+        }
+        let reason = routing.errorReason
+        if reason == .none {
+            let entry = pending[index]
+            if entry.wantAck { pending.remove(at: index) }
+            emitResult(id, .heardOnMesh)
+        } else {
+            pending.remove(at: index)
+            emitResult(id, .failed(code: reason.rawValue, name: SessionProtoNames.routingError(reason)))
+        }
+    }
+
+    private func handle(queueStatus q: QueueStatus) {
+        freeSlots = Int(q.free)
+        emit(.queueStatus(free: Int(q.free), maxlen: Int(q.maxlen)))
+        prunePending()
+        if q.meshPacketID != 0, let index = pending.firstIndex(where: { $0.id == q.meshPacketID }) {
+            let id = q.meshPacketID
+            if q.res == 0 {
+                if !pending[index].handedToNode {
+                    pending[index].handedToNode = true
+                    if !pending[index].wantAck { pending.remove(at: index) }
+                    emitResult(id, .handedToNode)
+                }
+            } else {
+                pending.remove(at: index)
+                emitResult(id, .rejectedByNode(code: Int(q.res)))
+            }
+        }
+        wakeSlotWaiters()
+    }
+
+    /// Drops entries nobody will ever answer, so `pending` cannot grow forever.
+    private func prunePending() {
+        let cutoff = clock.nowMs() - config.pendingResultExpiryMs
+        pending.removeAll { $0.sentAtMs < cutoff }
+    }
+
+    private func failPending(_ outcome: PacketOutcome) {
+        let entries = pending
+        pending.removeAll()
+        for entry in entries { emitResult(entry.id, outcome) }
+    }
+
+    // MARK: Outbound
+
+    /// Waits (FIFO) until the node's queue has room, then reserves one slot.
+    private func acquireQueueSlot() async throws {
+        if slotWaiters.isEmpty, (freeSlots ?? 1) > 0 {
+            reserveSlot()
+            return
+        }
+        let waiterId = nextWaiterId
+        nextWaiterId += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let timer = Task { [weak self, clock, ms = config.queueWaitTimeoutMs] in
+                    do { try await clock.sleep(forMs: ms) } catch { return }
+                    await self?.expireSlotWaiter(waiterId)
+                }
+                slotWaiters.append(SlotWaiter(id: waiterId, continuation: continuation, timer: timer))
+            }
+        } onCancel: {
+            Task { await self.cancelSlotWaiter(waiterId) }
+        }
+    }
+
+    /// Taken before the write, not after: a concurrent `send` must see this slot as
+    /// gone, and the node's own QueueStatus then overrides the estimate.
+    private func reserveSlot() {
+        if let free = freeSlots { freeSlots = max(0, free - 1) }
+    }
+
+    private func releaseSlot() {
+        if let free = freeSlots { freeSlots = free + 1 }
+    }
+
+    private func wakeSlotWaiters() {
+        while let waiter = slotWaiters.first, (freeSlots ?? 1) > 0 {
+            slotWaiters.removeFirst()
+            waiter.timer?.cancel()
+            reserveSlot()
+            waiter.continuation.resume()
+        }
+    }
+
+    private func expireSlotWaiter(_ id: Int) {
+        guard let index = slotWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = slotWaiters.remove(at: index)
+        waiter.continuation.resume(throwing: PacketSendError.transportFailed("node queue full"))
+    }
+
+    private func cancelSlotWaiter(_ id: Int) {
+        guard let index = slotWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = slotWaiters.remove(at: index)
+        waiter.timer?.cancel()
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func acquireWriteLock() async {
+        if !writeBusy {
+            writeBusy = true
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            writeWaiters.append(continuation)
+        }
+    }
+
+    private func releaseWriteLock() {
+        if writeWaiters.isEmpty {
+            writeBusy = false
+        } else {
+            writeWaiters.removeFirst().resume()  // ownership passes straight on
+        }
+    }
+
+    /// Writes a handshake or heartbeat message, in order with packet writes.
+    private func writeControl(_ toRadio: ToRadio) async throws {
+        let bytes = try toRadio.serializedData()
+        await acquireWriteLock()
+        defer { releaseWriteLock() }
+        try await transport.send(bytes)
+    }
+
+    private func write(_ packet: OutgoingPacket) async throws -> UInt32 {
+        await acquireWriteLock()
+        defer { releaseWriteLock() }
+        // Time passed while we queued: the link may be gone.
+        guard case .ready = sessionState else {
+            releaseSlot()
+            throw PacketSendError.notReady
+        }
+        prunePending()
+        let id = makeUniquePacketId()
+        guard id != 0 else {
+            releaseSlot()
+            throw PacketSendError.transportFailed("no free packet id")
+        }
+
+        var data = DataMessage()
+        data.portnum = PortNum(rawValue: packet.portNum) ?? .unknownApp
+        data.payload = packet.payload
+        var mesh = MeshPacket()
+        mesh.id = id
+        mesh.to = packet.to
+        mesh.channel = packet.channel
+        mesh.hopLimit = packet.hopLimit
+        mesh.wantAck = packet.wantAck
+        mesh.priority = packet.wantAck ? .reliable : .default
+        mesh.decoded = data
+        var toRadio = ToRadio()
+        toRadio.packet = mesh
+        let bytes: Data
+        do {
+            bytes = try toRadio.serializedData()
+        } catch {
+            releaseSlot()
+            throw PacketSendError.transportFailed("could not encode packet: \(error)")
+        }
+
+        // Registered before the write: the node's QueueStatus can be handled while
+        // `transport.send` is still returning.
+        pending.append(PendingPacket(id: id, wantAck: packet.wantAck, sentAtMs: clock.nowMs()))
+        while pending.count > max(1, config.maxPendingResults) { pending.removeFirst() }
+        do {
+            try await transport.send(bytes)
+        } catch {
+            pending.removeAll { $0.id == id }
+            releaseSlot()
+            throw PacketSendError.transportFailed(Self.describe(error))
+        }
+        return id
+    }
+
+    /// Non-zero and not in `pending`. Returns 0 only if the source keeps colliding.
+    private func makeUniquePacketId() -> UInt32 {
+        for _ in 0..<64 {
+            let id = idSource()
+            if id != 0, !pending.contains(where: { $0.id == id }) { return id }
+        }
+        return 0
+    }
+
+    private static func describe(_ error: Error) -> String {
+        switch error as? TransportError {
+        case .notConnected?: return "not connected"
+        case .connectFailed(let message)?: return message
+        case .writeFailed(let message)?: return message
+        case nil: return String(describing: error)
+        }
+    }
+}
