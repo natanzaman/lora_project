@@ -18,11 +18,11 @@ Nodes in mesh: {
     },
     "position": {},
     "deviceMetrics": {
-      "batteryLevel": 100,
-      "voltage": 4.193,
-      "channelUtilization": 1.0,
-      "airUtilTx": 0.6186667,
-      "uptimeSeconds": 965
+      "batteryLevel": 101,
+      "voltage": 4.201,
+      "channelUtilization": 0.0,
+      "airUtilTx": 3.0773056,
+      "uptimeSeconds": 8345
     },
     "isFavorite": true
   }
@@ -191,7 +191,8 @@ Module preferences: {
     "clearOnReboot": false
   },
   "telemetry": {
-    "deviceUpdateInterval": 2147483647,
+    "deviceUpdateInterval": 1800,
+    "deviceTelemetryEnabled": true,
     "environmentUpdateInterval": 0,
     "environmentMeasurementEnabled": false,
     "environmentScreenEnabled": false,
@@ -204,7 +205,6 @@ Module preferences: {
     "healthMeasurementEnabled": false,
     "healthUpdateInterval": 0,
     "healthScreenEnabled": false,
-    "deviceTelemetryEnabled": false,
     "airQualityScreenEnabled": false
   },
   "cannedMessage": {

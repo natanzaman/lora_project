@@ -1,7 +1,7 @@
 Connected to radio
 
 Owner: FSTA (FSTA)
-My info: { "myNodeNum": 4054961918, "minAppVersion": 30200, "deviceId": "70+kc/DWjhH+zrHxlX8dQw==", "pioEnv": "tracker-t1000-e", "nodedbCount": 41, "rebootCount": 0, "firmwareEdition": "VANILLA" }
+My info: { "myNodeNum": 4054961918, "minAppVersion": 30200, "deviceId": "70+kc/DWjhH+zrHxlX8dQw==", "pioEnv": "tracker-t1000-e", "nodedbCount": 38, "rebootCount": 0, "firmwareEdition": "VANILLA" }
 Metadata: { "firmwareVersion": "2.7.26.54e0d8d", "deviceStateVersion": 24, "canShutdown": true, "hasBluetooth": true, "positionFlags": 811, "hwModel": "TRACKER_T1000_E", "hasPKC": true, "excludedModules": 24000, "hasWifi": false, "hasEthernet": false, "role": "CLIENT", "hasRemoteHardware": false }
 
 Nodes in mesh: {
@@ -16,27 +16,18 @@ Nodes in mesh: {
       "publicKey": "<public key, 44 chars>",
       "isUnmessagable": false
     },
-    "position": {
-      "latitudeI": "<redacted>",
-      "longitudeI": "<redacted>",
-      "altitude": "<redacted>",
-      "time": 1791366981,
-      "locationSource": "LOC_INTERNAL",
-      "latitude": "<redacted>",
-      "longitude": "<redacted>"
-    },
-    "lastHeard": 1791366981,
+    "position": {},
     "deviceMetrics": {
       "batteryLevel": 101,
-      "voltage": 4.196,
-      "channelUtilization": 2.34,
-      "airUtilTx": 0.15641667,
-      "uptimeSeconds": 305
+      "voltage": 4.192,
+      "channelUtilization": 8.428333,
+      "airUtilTx": 2.2465,
+      "uptimeSeconds": 7388
     },
     "isFavorite": true
   }
 }
-(40 other nodes heard, removed for privacy)
+(37 other nodes heard, removed for privacy)
 
 Preferences: {
   "device": {
@@ -200,7 +191,8 @@ Module preferences: {
     "clearOnReboot": false
   },
   "telemetry": {
-    "deviceUpdateInterval": 2147483647,
+    "deviceUpdateInterval": 1800,
+    "deviceTelemetryEnabled": true,
     "environmentUpdateInterval": 0,
     "environmentMeasurementEnabled": false,
     "environmentScreenEnabled": false,
@@ -213,7 +205,6 @@ Module preferences: {
     "healthMeasurementEnabled": false,
     "healthUpdateInterval": 0,
     "healthScreenEnabled": false,
-    "deviceTelemetryEnabled": false,
     "airQualityScreenEnabled": false
   },
   "cannedMessage": {
