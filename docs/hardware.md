@@ -332,6 +332,20 @@ LILYGO T-Echo Plus, the plan's relay and debug node. Flashed and configured the 
 - **Not done:** battery drain (the plan wants it compared with the T1000-E), anything over BLE, the screen contents, and the multi-hop test (Phase 4: A and B out of range with R between them).
 - **Same USB caveat as the T1000-E (assumed, not re-tested here):** a USB serial session makes the node refuse BLE pairing until it reboots with the cable unplugged.
 
+## Bluetooth messaging (all three nodes, 2026-10-07 21:05)
+
+All three nodes rebooted with the cable unplugged first (the USB-session pairing lock, live-session finding F5). No USB client was connected during this.
+
+- **Scan. VERIFIED:** `meshctl ble-scan` found `FSTR_6bfd` (-43 dBm), `FSTB_5e95` (-51) and `FSTA_cefe` (-53).
+- **Crew text over BLE, end to end. VERIFIED**, timed from the logs:
+  - B's `meshctl watch --ble` reached `ready` at 21:08:41, about 7 s after connecting.
+  - A queued `0x660df1e82ce51b0d` ("phase0 ble crew ping 2") at 21:09:07.391, handed it to the node at 21:09:07.685 (0.3 s), and the node reported `heardOnMesh` at 21:09:12.606 (4.9 s after hand-off).
+  - B decrypted it at 21:09:10.829, **3.1 s after A handed it off**, 0 hops, SNR 11.0, and sent a receipt.
+  - A reported `delivered to !0a655e95` at 21:09:15.757, **8.1 s after hand-off** (the receipt took about 5 s to come back).
+  - Pairing dialogs were accepted with the PIN file's PIN. Both connects were Bluetooth only.
+- **A bare node cannot deliver. VERIFIED:** the same send with nothing connected to B reached `heardOnMesh` three times and ended `not delivered within 120s`. "Delivered" needs the recipient's app (here `meshctl watch`) to decrypt and send the receipt. The phone app is that peer.
+- **Not done over BLE:** a direct (PKI) message, a message relayed through R, and a reconnect after the client drops. R was only confirmed advertising.
+
 ## Sources checked (2026-10-06)
 
 - Meshtastic device page: https://meshtastic.org/docs/hardware/devices/seeed-studio/sensecap/card-tracker/ (read).
