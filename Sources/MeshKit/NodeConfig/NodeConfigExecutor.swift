@@ -211,6 +211,17 @@ public actor NodeConfigExecutor {
     private var restartSeenHook: (@Sendable () async -> Void)?
 
     func setRestartSeenHook(_ hook: (@Sendable () async -> Void)?) { restartSeenHook = hook }
+    /// Test seams: slow down the guard's loop (before it counts a handshake), a queued check (before it
+    /// asks for the turn) and a run that waited for a restarting period (once the hold is gone).
+    private var guardLoopHook: (@Sendable () async -> Void)?
+    private var guardCheckHook: (@Sendable () async -> Void)?
+    private var holdEndedHook: (@Sendable () async -> Void)?
+
+    func setGuardLoopHook(_ hook: (@Sendable () async -> Void)?) { guardLoopHook = hook }
+    func setGuardCheckHook(_ hook: (@Sendable () async -> Void)?) { guardCheckHook = hook }
+    func setHoldEndedHook(_ hook: (@Sendable () async -> Void)?) { holdEndedHook = hook }
+    private func runGuardLoopHook() async { await guardLoopHook?() }
+    private func runGuardCheckHook() async { await guardCheckHook?() }
     private var guardTask: Task<Void, Never>?
     private var guardContinuation: AsyncStream<NodeConfigGuardEvent>.Continuation?
     /// Re-reads asked for while the guard runs whose handshake it has not seen yet.
@@ -228,6 +239,10 @@ public actor NodeConfigExecutor {
     /// The checks run one after another, off the event loop: a check waits for the run in
     /// progress, and the loop must keep counting the handshakes that arrive meanwhile.
     private var guardChecks: Task<Void, Never>?
+    /// Bumped whenever the guard is started or stopped. The queued checks form a chain and only the
+    /// last task is cancelled, so every check carries the generation it was queued in and does nothing
+    /// (reports nothing, writes nothing) once it differs.
+    private var guardGeneration = 0
 
     public init(session: Session, clock: MeshClock = SystemClock(), timeouts: Timeouts = .init()) {
         self.init(session: session, clock: clock, timeouts: timeouts, discardTiming: .spec)
@@ -335,6 +350,8 @@ public actor NodeConfigExecutor {
         guardTask?.cancel()
         guardChecks?.cancel()
         guardChecks = nil
+        guardGeneration += 1
+        let generation = guardGeneration
         guardContinuation?.finish()
         let (stream, continuation) = AsyncStream<NodeConfigGuardEvent>.makeStream(bufferingPolicy: .unbounded)
         guardContinuation = continuation
@@ -347,7 +364,7 @@ public actor NodeConfigExecutor {
         if case .ready = await session.state() { readyNow = true } else { readyNow = false }
         guardTask = Task { [weak self] in
             if readyNow, let serial = await self?.noteGuardHandshake() {
-                await self?.enqueueGuardCheck(crewKey: crewKey, serial: serial)
+                await self?.enqueueGuardCheck(crewKey: crewKey, serial: serial, generation: generation)
                 await self?.noteGuardHandled()
             }
             var connected = false
@@ -362,9 +379,12 @@ public actor NodeConfigExecutor {
                     let afterConnect = connected
                     connected = false
                     guard let self else { return }
+                    await self.runGuardLoopHook()
                     let serial = await self.noteGuardHandshake()
                     let reread = await self.takeGuardReread(afterConnect: afterConnect)
-                    if !reread || restarted { await self.enqueueGuardCheck(crewKey: crewKey, serial: serial) }
+                    if !reread || restarted {
+                        await self.enqueueGuardCheck(crewKey: crewKey, serial: serial, generation: generation)
+                    }
                     await self.noteGuardHandled()
                 default:
                     continue
@@ -379,22 +399,26 @@ public actor NodeConfigExecutor {
         guardTask = nil
         guardChecks?.cancel()
         guardChecks = nil
+        guardGeneration += 1
         guardContinuation?.finish()
         guardContinuation = nil
         guardRereads = 0
     }
 
-    private func enqueueGuardCheck(crewKey: CrewKey, serial: Int) {
+    private func enqueueGuardCheck(crewKey: CrewKey, serial: Int, generation: Int) {
+        // A loop that was stopped mid-event queues nothing for the guard that replaced it.
+        guard generation == guardGeneration else { return }
         let previous = guardChecks
         // Counted now, not when the task starts: from here no other run takes the turn.
         guardTickets += 1
         guardChecks = Task { [weak self] in
             await previous?.value
+            await self?.runGuardCheckHook()
             guard !Task.isCancelled else {
                 await self?.guardTicketDone()
                 return
             }
-            await self?.connectGuardFired(crewKey: crewKey, serial: serial)
+            await self?.connectGuardFired(crewKey: crewKey, serial: serial, generation: generation)
         }
     }
 
@@ -523,9 +547,11 @@ public actor NodeConfigExecutor {
                 await restartSeenHook?()
                 await waitForGuardToHandle(throughWatcherCount: watcher.snapshot().handshakes, since: guardCountAtStart)
                 try await awaitReady(watcher)
-                let after = try await readyState().1
+                let after = try await readyState()
+                // The link may have come back to another node since the restart was seen.
+                guard after.0 == me else { throw NodeConfigError.notReady }
                 return NodeConfigReport(
-                    differs: diff.differs, written: written, remaining: plan.diff(against: after).differs,
+                    differs: diff.differs, written: written, remaining: plan.diff(against: after.1).differs,
                     developmentKeepNodePin: !plan.pinGiven, commitEvidence: .answered)
             case .cancelled:
                 // Stops waiting, no readback; the node stays marked until its restart is seen.
@@ -984,23 +1010,29 @@ public actor NodeConfigExecutor {
     }
 
     /// The check for the handshake numbered `serial`; skipped when a discard that ended
-    /// unconfirmed came after that handshake (it ran while the discard was pending).
-    private func connectGuardFired(crewKey: CrewKey, serial: Int) async {
+    /// unconfirmed came after that handshake (it ran while the discard was pending), and when the
+    /// guard was stopped or restarted since it was queued. Decided once the check has the turn and
+    /// before it waits for a restarting period: a check that is skipped has nothing to wait for.
+    private func connectGuardFired(crewKey: CrewKey, serial: Int, generation: Int) async {
+        func due() -> Bool { generation == guardGeneration && serial > guardBarrier }
+        func tell(_ event: NodeConfigGuardEvent) {
+            if generation == guardGeneration { guardContinuation?.yield(event) }
+        }
         do {
-            let report = try await exclusive(guardCheck: true) { () -> NodeConfigReport? in
-                if serial <= self.guardBarrier { return nil }
+            let report = try await exclusive(waitsForRestartHold: due(), guardCheck: true) { () -> NodeConfigReport? in
+                guard due() else { return nil }
                 return try await self.runRemoval(crewKey: crewKey)
             }
-            if let report, !report.differs.isEmpty { guardContinuation?.yield(.removed(report)) }
+            if let report, !report.differs.isEmpty { tell(.removed(report)) }
         } catch is CancellationError {
             // The guard was restarted or stopped while this check waited: nothing to tell the new stream.
             return
         } catch NodeConfigError.notConfiguredForCrew {
-            guardContinuation?.yield(.notConfiguredForCrew)
+            tell(.notConfiguredForCrew)
         } catch let error as NodeConfigError {
-            guardContinuation?.yield(.failed(error))
+            tell(.failed(error))
         } catch {
-            guardContinuation?.yield(.failed(.writeFailed(step: "connect guard", reason: Self.describe(error))))
+            tell(.failed(.writeFailed(step: "connect guard", reason: Self.describe(error))))
         }
     }
 
@@ -1118,13 +1150,14 @@ public actor NodeConfigExecutor {
     /// period (`waitsForRestartHold`, spec 13.4), can be cancelled: it leaves the line and the body
     /// never runs.
     private func exclusive<T: Sendable>(
-        waitsForRestartHold: Bool = true, guardCheck: Bool = false, _ body: () async throws -> T
+        waitsForRestartHold: @autoclosure () -> Bool = true, guardCheck: Bool = false, _ body: () async throws -> T
     ) async throws -> T {
         try await acquire(guardCheck: guardCheck)
         var owned = true
         defer { if owned { release() } }
         try Task.checkCancellation()
-        if waitsForRestartHold { try await waitForRestartHoldToEnd() }
+        // Asked once the turn is ours (a guard check decides on the state it finds then).
+        if waitsForRestartHold() { try await waitForRestartHoldToEnd() }
         // A guard check that was queued meanwhile goes first; this run is next after it.
         while !guardCheck, guardTickets > 0 {
             owned = false
@@ -1204,6 +1237,12 @@ public actor NodeConfigExecutor {
     /// run of this executor, and none is going, so one found here is stale (and is released, which
     /// would also end the hold of another executor's run).
     private func waitForRestartHoldToEnd() async throws {
+        guard await session.activeSendHold() != nil else { return }
+        // Counted from before the watcher exists, and the watcher exists before the first wait: a
+        // handshake that completes while this run is still looking at the hold is seen by both.
+        let guardCountAtStart = guardHandshakes
+        let watcher = await NodeConfigWatcher(session: session, clock: clock)
+        defer { watcher.stop() }
         var heldNode: UInt32?
         while let hold = await session.activeSendHold() {
             guard let until = hold.untilMs else {
@@ -1211,15 +1250,11 @@ public actor NodeConfigExecutor {
                 return
             }
             heldNode = hold.node
-            let watcher = await NodeConfigWatcher(session: session, clock: clock)
             _ = await watcher.wait(timeoutMs: until - clock.nowMs()) { s in s.isReady ? nil : true }
-            watcher.stop()
             try Task.checkCancellation()
         }
+        await holdEndedHook?()
         guard let node = heldNode else { return }
-        let guardCountAtStart = guardHandshakes
-        let watcher = await NodeConfigWatcher(session: session, clock: clock)
-        defer { watcher.stop() }
         // Already back on that node (the hold ran out by time): this returns at once.
         let back = await watcher.wait(timeoutMs: timeouts.reconnectMs) { s in
             s.isReady && s.connectionNodes.last == node ? true : nil

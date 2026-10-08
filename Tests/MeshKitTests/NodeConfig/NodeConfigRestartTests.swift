@@ -131,6 +131,56 @@ final class NodeConfigRestartTests: XCTestCase {
         return (step, reason, reboot)
     }
 
+    /// Parks callers of `park()` until `open()`; later callers pass at once.
+    private final class HookGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private var parked: [CheckedContinuation<Void, Never>] = []
+
+        var parkedCount: Int { lock.withLock { parked.count } }
+
+        func park() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let passes = lock.withLock { () -> Bool in
+                    if isOpen { return true }
+                    parked.append(continuation)
+                    return false
+                }
+                if passes { continuation.resume() }
+            }
+        }
+
+        func open() {
+            let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                isOpen = true
+                let all = parked
+                parked = []
+                return all
+            }
+            for continuation in all { continuation.resume() }
+        }
+    }
+
+    /// Another client's channel, saved on the node: the connect check removes it.
+    private func addExtraChannel(_ rig: SessionRig) {
+        var fw = rig.node.firmware
+        fw.channels[3].role = .secondary
+        fw.channels[3].settings.name = "x3"
+        fw.channels[3].settings.psk = Data([0x01])
+        fw.saved?.channels[3] = fw.channels[3]
+        rig.node.firmware = fw
+    }
+
+    private func isRemoved(_ event: NodeConfigGuardEvent) -> Bool { if case .removed = event { true } else { false } }
+    private func isFailed(_ event: NodeConfigGuardEvent) -> Bool { if case .failed = event { true } else { false } }
+    private func isNotConfigured(_ event: NodeConfigGuardEvent) -> Bool {
+        if case .notConfiguredForCrew = event { true } else { false }
+    }
+
+    private func handshakes(_ rig: SessionRig) -> Int {
+        rig.events.items.filter { if case .handshakeComplete = $0 { true } else { false } }.count
+    }
+
     // MARK: The hold, from the failure to the new handshake
 
     func testTheNodeIsHeldFromTheFailureUntilTheDiscardIsConfirmed() async throws {
@@ -691,6 +741,9 @@ final class NodeConfigRestartTests: XCTestCase {
             fw.saved?.channels[3] = fw.channels[3]
             node.firmware = fw
         }
+        // The guard's loop is slow to see the confirming handshake: only the discard waiting for it
+        // (before it hands the turn on) puts the check ahead of the SOS.
+        await executor.setGuardLoopHook { for _ in 0..<100 { await Task.yield() } }
         let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
         await rig.startAndWaitReady()
         let apply = startApply(rig, executor)
@@ -738,7 +791,156 @@ final class NodeConfigRestartTests: XCTestCase {
         await rig.settle(ms: 150)
         XCTAssertFalse(second.items.contains { if case .failed = $0 { true } else { false } }, "\(second.items)")
         XCTAssertFalse(first.items.contains { if case .failed = $0 { true } else { false } }, "\(first.items)")
+        // No ticket is left behind: the line still moves.
+        let removal = Running(clock: rig.clock) { [crewKey] in try await executor.removeExtraChannels(crewKey: crewKey) }
+        await finish(removal, rig)
+        XCTAssertNil(removal.error, "\(String(describing: removal.error))")
         await executor.stopConnectGuard()
+    }
+
+    /// Checks queued as a chain: only the last task is cancelled when the guard is stopped, so the
+    /// earlier ones must drop out on their own (a removal after the stop is not the guard's to write),
+    /// and every dropped check gives its ticket back.
+    private func queueTwoChecks(
+        _ rig: SessionRig, _ executor: NodeConfigExecutor, _ gate: HookGate
+    ) async -> SessionCollector<NodeConfigGuardEvent> {
+        addExtraChannel(rig)
+        await executor.setGuardCheckHook { await gate.park() }
+        let first = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
+        await rig.startAndWaitReady()
+        // A second handshake, from a restart of the node in place: its check is chained behind the first.
+        rig.emit(rig.node.restart(.inPlace))
+        let second = await eventually { self.handshakes(rig) >= 2 }
+        XCTAssertTrue(second)
+        await rig.settle(ms: 100)
+        return first
+    }
+
+    func testAStoppedGuardsQueuedChecksNeitherWriteNorReport() async throws {
+        let (rig, executor, _) = await makeRig()
+        let gate = HookGate()
+        let first = await queueTwoChecks(rig, executor, gate)
+        XCTAssertEqual(gate.parkedCount, 1, "the first check waits, the second behind it")
+        await executor.stopConnectGuard()
+        gate.open()
+        await rig.settle(ms: 150)
+        XCTAssertFalse(nodeConfigAdminNames(rig.node.adminReceived).contains("set_channel 3 DISABLED"))
+        XCTAssertEqual(first.items.count, 0, "\(first.items)")
+        // Nothing leaked: the line moves, and the channel is still there for an explicit removal.
+        let removal = Running(clock: rig.clock) { [crewKey] in try await executor.removeExtraChannels(crewKey: crewKey) }
+        await finish(removal, rig)
+        XCTAssertEqual(removal.value?.written, ["set_channel 3 DISABLED"], "\(String(describing: removal.error))")
+    }
+
+    /// The restarted guard acts for another crew here, so a removal on this crew's node can only be an
+    /// old check's, and an old check's report would land in the new stream.
+    func testARestartedGuardsOldChecksNeverReachItsStream() async throws {
+        let (rig, executor, _) = await makeRig()
+        let gate = HookGate()
+        let first = await queueTwoChecks(rig, executor, gate)
+        let otherCrew = try CrewKey(bytes: Data((0..<32).map { UInt8(100 + $0) }))
+        let second = SessionCollector(await executor.startConnectGuard(crewKey: otherCrew))
+        gate.open()
+        await rig.settle(ms: 150)
+        XCTAssertFalse(nodeConfigAdminNames(rig.node.adminReceived).contains("set_channel 3 DISABLED"))
+        XCTAssertEqual(first.items.count, 0, "\(first.items)")
+        XCTAssertFalse(second.items.contains(where: isRemoved), "\(second.items)")
+        XCTAssertTrue(second.items.contains(where: isNotConfigured), "its own check ran: \(second.items)")
+        let removal = Running(clock: rig.clock) { [crewKey] in try await executor.removeExtraChannels(crewKey: crewKey) }
+        await finish(removal, rig)
+        XCTAssertEqual(removal.value?.written, ["set_channel 3 DISABLED"], "\(String(describing: removal.error))")
+        await executor.stopConnectGuard()
+    }
+
+    /// The connect check of a handshake that ended a restarting period goes first even when the guard's
+    /// loop has not counted that handshake yet and the link was back before the SOS looked at it.
+    func testACheckIsQueuedBeforeAnSOSWhoseHoldEndedAtALinkLossAndTheLinkIsBackAtOnce() async throws {
+        let timing = NodeConfigExecutor.DiscardTiming(answerWaitMs: 10_000, repeatSpacingMs: 10_000, deadlineMs: 85_000)
+        let (rig, executor, faults) = await makeRig(failAt: failPosition, discardTiming: timing)
+        faults.scriptReboots([], then: .answer(restartAfterMs: nil))
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
+        await rig.startAndWaitReady()
+        let apply = startApply(rig, executor)
+        await finish(apply, rig)
+        XCTAssertEqual(discardError(apply)?.reboot, .deliveredNoRestartSeen)
+        addExtraChannel(rig)  // another client's, while the node was away
+
+        // The SOS is slow to notice the hold is gone, and the guard slow to count the new handshake.
+        let gate = HookGate()
+        await executor.setHoldEndedHook { await gate.park() }
+        await executor.setGuardLoopHook {
+            await gate.park()
+            for _ in 0..<100 { await Task.yield() }
+        }
+        let sos = startSOS(rig, executor)
+        await rig.settle(ms: 100)
+        XCTAssertFalse(sos.done.value, "waiting for the hold")
+        let before = handshakes(rig)
+        rig.transport.simulateDrop(reason: "the restart")
+        let atHook = await eventually { gate.parkedCount >= 1 }
+        XCTAssertTrue(atHook)
+        let back = await drive(rig, maxMs: 60_000) { self.handshakes(rig) > before }
+        XCTAssertTrue(back)
+        gate.open()
+
+        await finish(sos, rig)
+        XCTAssertNil(sos.error, "\(String(describing: sos.error))")
+        XCTAssertEqual(sos.value?.sent, true)
+        let admin = nodeConfigAdminNames(rig.node.adminReceived)
+        let removal = try XCTUnwrap(admin.firstIndex(of: "set_channel 3 DISABLED"), "\(admin)")
+        let add = try XCTUnwrap(admin.firstIndex(of: "set_channel 1 SECONDARY"))
+        XCTAssertLessThan(removal, add, "the check went first: \(admin)")
+        XCTAssertTrue(events.items.contains(where: isRemoved))
+        await executor.stopConnectGuard()
+    }
+
+    /// A check for a handshake of an abandoned discard is skipped at once. It does not wait for the
+    /// restarting period (nor for a link that never comes back, 90 s, to fail with nothing to say), and
+    /// the turn goes on to the next run.
+    func testASkippedGuardCheckDoesNotWaitForTheRestartHold() async throws {
+        let (rig, executor, faults) = await makeRig(failAt: failPosition)
+        faults.scriptReboots([.dropLink, .dropLink], then: .answer(restartAfterMs: nil))
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
+        await rig.startAndWaitReady()
+        let apply = startApply(rig, executor)
+        await finish(apply, rig, stepMs: 500)
+        XCTAssertEqual(discardError(apply)?.reboot, .deliveredNoRestartSeen)
+        XCTAssertGreaterThanOrEqual(rig.transport.connectCount, 3, "handshakes while the discard was pending")
+        let held = await rig.session.activeSendHold()
+        XCTAssertNotNil(held, "the restarting period is still on")
+
+        // The link drops and never returns.
+        rig.transport.connectError = "out of range"
+        rig.transport.simulateDrop(reason: "gone")
+        let down = await eventually { await rig.session.state() != .ready(myNodeNum: rig.ownNum) }
+        XCTAssertTrue(down)
+        let check = Running(clock: rig.clock) { [crewKey, options] in try await executor.check(crewKey: crewKey, options: options) }
+        let promptly = await drive(rig, maxMs: 5_000) { check.done.value }
+        XCTAssertTrue(promptly, "the turn was free")
+        XCTAssertEqual(check.error as? NodeConfigError, .notReady)
+        await drive(rig, stepMs: 1_000, maxMs: 100_000) { false }
+        XCTAssertFalse(events.items.contains(where: isFailed), "\(events.items)")
+        await executor.stopConnectGuard()
+    }
+
+    /// After the restart of a delivered commit was seen, the readback is of this node: the link may have
+    /// come back to another one by then.
+    func testTheReadbackAfterACommitRestartFailsWhenTheLinkIsOnAnotherNode() async throws {
+        let (rig, executor, _) = await makeRig()
+        rig.node.adminRebootDelayMs = 7000
+        await executor.setRestartSeenHook { [rig] in
+            rig.node.myNodeNum = 0x2222_0002
+            rig.transport.simulateDrop(reason: "gone")
+            for _ in 0..<400 {
+                if case .ready(let node) = await rig.session.state(), node == 0x2222_0002 { return }
+                await rig.clock.advance(byMs: 250)
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+        }
+        await rig.startAndWaitReady()
+        let run = startApply(rig, executor)
+        await finish(run, rig)
+        XCTAssertEqual(run.error as? NodeConfigError, .notReady, "\(String(describing: run.value))")
     }
 
     // MARK: A hold that ended at a link loss
@@ -749,10 +951,12 @@ final class NodeConfigRestartTests: XCTestCase {
         let timing = NodeConfigExecutor.DiscardTiming(answerWaitMs: 10_000, repeatSpacingMs: 10_000, deadlineMs: 85_000)
         let (rig, executor, faults) = await makeRig(failAt: failPosition, discardTiming: timing)
         faults.scriptReboots([], then: .answer(restartAfterMs: nil))
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
         await rig.startAndWaitReady()
         let apply = startApply(rig, executor)
         await finish(apply, rig)
         XCTAssertEqual(discardError(apply)?.reboot, .deliveredNoRestartSeen)
+        addExtraChannel(rig)  // another client's, while the node was away
         let sos = startSOS(rig, executor)
         await rig.settle(ms: 100)
         XCTAssertFalse(sos.done.value, "waiting for the hold")
@@ -761,6 +965,13 @@ final class NodeConfigRestartTests: XCTestCase {
         XCTAssertNil(sos.error, "\(String(describing: sos.error))")
         XCTAssertEqual(sos.value, NodeConfigSOSReport(sent: true, channelRemoved: true, failures: []))
         XCTAssertGreaterThanOrEqual(rig.transport.connectCount, 2)
+        // The check of the new handshake went first, so the SOS was not refused for the channel.
+        let admin = nodeConfigAdminNames(rig.node.adminReceived)
+        let removal = try XCTUnwrap(admin.firstIndex(of: "set_channel 3 DISABLED"), "\(admin)")
+        let add = try XCTUnwrap(admin.firstIndex(of: "set_channel 1 SECONDARY"))
+        XCTAssertLessThan(removal, add, "\(admin)")
+        XCTAssertTrue(events.items.contains(where: isRemoved))
+        await executor.stopConnectGuard()
     }
 
     /// No handshake with the node within 90 s: the run fails as `notReady` does.
