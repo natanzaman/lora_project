@@ -25,8 +25,8 @@ enum CLIConfigureNodeCommand {
         let crewKey = o.crew.crewKey
         let options = o.node
         let checkOnly = o.checkOnly
-        // What the body ended with after the race cancelled it: a discard that ended unconfirmed
-        // is what the user must hear about, not "run --check-only" (it would show unsaved values).
+        // What the body ended with after the race cancelled it: a discard or commit that ended
+        // unconfirmed is what the user must hear about, not "run --check-only" (it would show unsaved values).
         let ended = CLIBox<NodeConfigError?>(nil)
         let race = await CLIRace.run(timeoutMs: CLITime.ms(runTimeoutSeconds), clock: env.clock, stop: env.stop) {
             @Sendable () async -> Result<NodeConfigReport, NodeConfigError> in
@@ -51,14 +51,14 @@ enum CLIConfigureNodeCommand {
             env.out.err("error: \(describe(error))")
             return 1
         case .timedOut:
-            if case .transactionDiscarded? = ended.value, let error = ended.value {
+            if let error = ended.value, isUnconfirmed(error) {
                 env.out.err("error: configuration did not finish within \(CLISession.formatSeconds(runTimeoutSeconds)); \(describe(error))")
                 return 1
             }
             env.out.err("error: configuration did not finish within \(CLISession.formatSeconds(runTimeoutSeconds)); run --check-only to see the node's state")
             return 1
         case .interrupted:
-            if case .transactionDiscarded? = ended.value, let error = ended.value {
+            if let error = ended.value, isUnconfirmed(error) {
                 env.out.err("error: interrupted; \(describe(error))")
                 return 1
             }
@@ -72,11 +72,26 @@ enum CLIConfigureNodeCommand {
         if o.json {
             env.out.out(json(report))
         } else {
-            env.out.out(report.differs.isEmpty ? "everything matches" : "differs: " + report.differs.joined(separator: ", "))
+            if report.transactionPending {
+                env.out.out("a configuration transaction is open on the node: nothing was compared (its dump would show unsaved values)")
+            } else if report.transactionUnconfirmed {
+                env.out.out("the node may still hold an open transaction: nothing was compared (its dump would show unsaved values); "
+                    + "a configuration run first reboots it")
+            } else {
+                env.out.out(report.differs.isEmpty ? "everything matches" : "differs: " + report.differs.joined(separator: ", "))
+            }
             if report.checkOnly {
                 env.out.out("check-only: nothing written")
             } else if !report.written.isEmpty {
                 env.out.out("wrote: " + report.written.joined(separator: ", "))
+                switch report.commitEvidence {
+                case .answered?:
+                    env.out.out("commit: answered by the node, then the node restarted")
+                case .verifiedByRestart?:
+                    env.out.out("commit: no answer from the node; a discard reboot was confirmed, so the readback is the saved configuration")
+                case nil:
+                    break
+                }
                 env.out.out(report.isConfigured
                     ? "readback: configured"
                     : "readback: still differs: " + report.remaining.joined(separator: ", "))
@@ -142,9 +157,16 @@ enum CLIConfigureNodeCommand {
                 return head + "The discard reboot never reached the node: the node may still hold the open transaction until it restarts. "
                     + "Restart the node (power cycle) to drop it, then run --check-only"
             }
-        case .commitUnconfirmed(let reason):
-            return "commit_edit_settings was sent but not confirmed (\(reason)) and the node did not reboot and reconnect in time; "
-                + "it may or may not have saved the settings. Restart the node (power cycle), then run --check-only"
+        case .commitUnconfirmed(let reason, let reboot):
+            let head = "commit_edit_settings was sent but its outcome is not confirmed (\(reason)); it may or may not have saved the settings. "
+            let state: String
+            switch reboot {
+            case .confirmed: state = "The discard reboot after it was confirmed."
+            case .deliveredNoRestartSeen: state = "A discard reboot reached the node but it was not seen to restart."
+            case .neverDelivered: state = "No discard reboot reached the node."
+            }
+            return head + state + " The node may hold unsaved values until it is power cycled: restart it, then run --check-only. "
+                + "The node is marked unconfirmed in this process: a configuration run here first reboots it"
         case .badOwnerName: return "bad owner names"
         case .notReady: return "the node link is not ready"
         case .extraChannelsPresent:
@@ -158,6 +180,14 @@ enum CLIConfigureNodeCommand {
         }
     }
 
+    /// A run that ended with the node possibly holding an open transaction.
+    private static func isUnconfirmed(_ error: NodeConfigError) -> Bool {
+        switch error {
+        case .transactionDiscarded, .commitUnconfirmed: return true
+        default: return false
+        }
+    }
+
     /// Setting ids and step names only: the report holds no values.
     static func json(_ report: NodeConfigReport) -> String {
         struct Out: Encodable {
@@ -168,13 +198,17 @@ enum CLIConfigureNodeCommand {
             var written: [String]
             var remaining: [String]
             var developmentKeepNodePin: Bool
+            var commitEvidence: String?
+            var transactionPending: Bool
+            var transactionUnconfirmed: Bool
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let out = Out(
             layout: report.layout.rawValue, checkOnly: report.checkOnly, configured: report.isConfigured,
             differs: report.differs, written: report.written, remaining: report.remaining,
-            developmentKeepNodePin: report.developmentKeepNodePin)
+            developmentKeepNodePin: report.developmentKeepNodePin, commitEvidence: report.commitEvidence?.rawValue,
+            transactionPending: report.transactionPending, transactionUnconfirmed: report.transactionUnconfirmed)
         return (try? String(decoding: encoder.encode(out), as: UTF8.self)) ?? "{}"
     }
 }

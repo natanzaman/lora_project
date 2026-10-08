@@ -71,11 +71,12 @@ public enum NodeConfigError: Error, Sendable, Equatable {
     /// committed and the node was told to reboot to drop the open transaction (spec
     /// 13.4). Unless `reboot` is `.confirmed`, the node may still hold it until it restarts.
     case transactionDiscarded(step: String, reason: String, reboot: NodeConfigRebootState)
-    /// `commit_edit_settings` was handed to the node but its outcome is unknown (no
-    /// QueueStatus, or the link dropped), and no reboot and new handshake followed in
-    /// time (spec 13.4). No discard reboot was sent: the node may have committed, or
-    /// may still hold the open transaction.
-    case commitUnconfirmed(reason: String)
+    /// `commit_edit_settings` was handed to the node and its outcome stayed unknown (no
+    /// QueueStatus in 10 s, the link lost first, or no restart seen after an answered commit), and
+    /// the discard reboot that follows an unknown commit was not confirmed (spec 13.4 "The commit").
+    /// `reboot` is that reboot's state (`neverDelivered` when none was written, as after a cancel).
+    /// The node may hold unsaved values until it is power cycled.
+    case commitUnconfirmed(reason: String, reboot: NodeConfigRebootState)
 }
 
 /// What became of the discard reboot after a failed write inside the transaction
@@ -368,8 +369,10 @@ struct NodeConfigState: Sendable, Equatable {
         return Array(c.settings.name.utf8) == crew.name && c.settings.psk == crew.psk
     }
 
-    /// The send gate, the crew-channel rule and the direct-packet rule (spec 13.5), in that
-    /// order: nil when the packet may be written to a node in this state. `crew` nil is a
+    /// The send gate, the crew-channel rule, the direct-packet rule and the node-restarting rule
+    /// (spec 13.5), in that order: nil when the packet may be written to a node in this state.
+    /// `nodeRestarting` (the node is restarting and the packet is not the discard reboot) refuses
+    /// every packet, those the gate exempts included. `crew` nil is a
     /// client that does not act for a crew (no gate, no crew-channel rule, only the
     /// direct-packet rule). The size limits (6.3) are checked by the caller, before all three.
     ///
@@ -378,7 +381,9 @@ struct NodeConfigState: Sendable, Equatable {
     /// other than 0 is refused (`notCrewChannel`): index 1 is where the public SOS channel
     /// lives. Packets to our own node (admin) and broadcasts of other ports (the SOS text)
     /// are never gated.
-    func sendRefusal(crew: CrewChannelIdentity?, portNum: Int, target: SendGateTarget, channel: UInt32) -> PacketSendError? {
+    func sendRefusal(
+        crew: CrewChannelIdentity?, portNum: Int, target: SendGateTarget, channel: UInt32, nodeRestarting: Bool = false
+    ) -> PacketSendError? {
         if let crew {
             if !matchesCrew(crew) {
                 if portNum == MeshKit.privateAppPort || target == .other { return .notConfiguredForCrew }
@@ -387,7 +392,7 @@ struct NodeConfigState: Sendable, Equatable {
             }
         }
         if target == .other, mayHaveExtraChannels { return .extraChannelEnabled }
-        return nil
+        return nodeRestarting ? .nodeRestarting : nil
     }
 
     /// The connect cleanup (spec 13.5): operation 2 alone, highest index first, and

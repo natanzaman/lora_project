@@ -1,6 +1,16 @@
 import Foundation
 import MeshProto
 
+/// How a commit is known to have been applied (spec 13.4 "The commit"). A commit that is neither
+/// is `unconfirmed`, which is an error (`NodeConfigError.commitUnconfirmed`), not a report.
+public enum NodeConfigCommitEvidence: String, Sendable, Equatable, Codable {
+    /// The node answered the commit (`QueueStatus` res 0 in time) and was then seen to restart.
+    case answered
+    /// The commit's answer never came; a discard reboot sent after it was confirmed, so the
+    /// readback is the node's saved configuration (whether the commit arrived or not).
+    case verifiedByRestart
+}
+
 /// What a configuration run found and did. Setting ids only (spec 13.4): never a
 /// PSK, PIN or other value.
 public struct NodeConfigReport: Sendable, Equatable, Codable {
@@ -16,12 +26,23 @@ public struct NodeConfigReport: Sendable, Equatable, Codable {
     /// The development option let the node keep its own BLE PIN (spec 13.2): a client
     /// must warn, since on a factory node that is the public default.
     public var developmentKeepNodePin: Bool
+    /// How the commit is known; nil when the run wrote no commit.
+    public var commitEvidence: NodeConfigCommitEvidence?
+    /// Check-only found a transaction open (a run is between `begin_edit_settings` and its end):
+    /// nothing was compared, since the node's dump would show unsaved values (spec 13.4).
+    public var transactionPending: Bool
+    /// Check-only found the node marked unconfirmed (a discard or a commit ended without
+    /// confirmation): nothing was compared, for the same reason.
+    public var transactionUnconfirmed: Bool
 
-    public var isConfigured: Bool { remaining.isEmpty }
+    /// Never true for a node with a pending or unconfirmed transaction (spec 13.4).
+    public var isConfigured: Bool { remaining.isEmpty && !transactionPending && !transactionUnconfirmed }
 
     public init(
         layout: NodeConfigLayout = .crewOnly, differs: [String] = [], written: [String] = [],
-        remaining: [String] = [], checkOnly: Bool = false, developmentKeepNodePin: Bool = false
+        remaining: [String] = [], checkOnly: Bool = false, developmentKeepNodePin: Bool = false,
+        commitEvidence: NodeConfigCommitEvidence? = nil, transactionPending: Bool = false,
+        transactionUnconfirmed: Bool = false
     ) {
         self.layout = layout
         self.differs = differs
@@ -29,6 +50,23 @@ public struct NodeConfigReport: Sendable, Equatable, Codable {
         self.remaining = remaining
         self.checkOnly = checkOnly
         self.developmentKeepNodePin = developmentKeepNodePin
+        self.commitEvidence = commitEvidence
+        self.transactionPending = transactionPending
+        self.transactionUnconfirmed = transactionUnconfirmed
+    }
+
+    /// Tolerates a report stored before the commit fields existed.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        layout = try c.decode(NodeConfigLayout.self, forKey: .layout)
+        differs = try c.decode([String].self, forKey: .differs)
+        written = try c.decode([String].self, forKey: .written)
+        remaining = try c.decode([String].self, forKey: .remaining)
+        checkOnly = try c.decode(Bool.self, forKey: .checkOnly)
+        developmentKeepNodePin = try c.decode(Bool.self, forKey: .developmentKeepNodePin)
+        commitEvidence = try c.decodeIfPresent(NodeConfigCommitEvidence.self, forKey: .commitEvidence)
+        transactionPending = try c.decodeIfPresent(Bool.self, forKey: .transactionPending) ?? false
+        transactionUnconfirmed = try c.decodeIfPresent(Bool.self, forKey: .transactionUnconfirmed) ?? false
     }
 }
 
@@ -61,18 +99,21 @@ public enum NodeConfigGuardEvent: Sendable, Equatable {
 /// config dump, writes only what differs (idempotent), reads back. Also the SOS
 /// sequence and the extra-channel cleanup after every connect (spec 13.4 to 13.6).
 ///
-/// Operations run one at a time; a second call waits for the first.
+/// Operations run one at a time; a second call waits for the first, and then for the node's
+/// restarting period (spec 13.4: while it lasts the `Session` refuses every packet to the node but
+/// the discard reboot). Check-only is the exception: it never waits for a transaction.
 public actor NodeConfigExecutor {
     /// The timeouts of the writes, the commit and the readback. The discard reboot after
     /// a failed write inside the transaction does not use these: it keeps the spec's own
     /// fixed 10 s and 90 s (`DiscardTiming`, spec 13.4), so a caller cannot make reboots
     /// more frequent by lowering them.
     public struct Timeouts: Sendable, Equatable {
-        /// For the node's QueueStatus after each admin write (not the discard reboot's).
+        /// For the node's QueueStatus after each admin write (not the discard reboot's). For the
+        /// commit it is the 10 000 ms of spec 13.4 "The commit" when left at its default.
         public var writeMs: Int64
-        /// For the link to go down after `commit_edit_settings` (the firmware reboots
-        /// 7 s after it); past this the executor re-reads on the live link after an
-        /// accepted commit, and otherwise reports the commit unconfirmed.
+        /// For the link to go down after an answered `commit_edit_settings` (the firmware
+        /// reboots 7 s after it); past this the commit counts as unknown from then (spec 13.4):
+        /// the executor sends a discard reboot and never reports success without a restart.
         public var rebootStartMs: Int64
         /// For the session to be ready again after the commit's reboot (a first BLE
         /// pairing can take a while).
@@ -110,6 +151,33 @@ public actor NodeConfigExecutor {
         lostAtMs - answeredAtMs >= restartMinGapMs
     }
 
+    /// After a discard that was not confirmed, the node is still taken to be restarting until
+    /// this long after the later of the last reboot's hand-over and the answer to the last delivered
+    /// reboot (spec 13.4: a reboot delivered just before the 90 s limit still resets the node about
+    /// 2 s later).
+    static let restartHoldAfterAnswerMs: Int64 = 10_000
+
+    /// How a commit ended, decided by its `QueueStatus` (spec 13.4 "The commit"; the
+    /// `commit_outcome` vectors).
+    enum CommitVerdict: String, Sendable, Equatable {
+        case delivered, failed, unknown
+    }
+
+    /// `answer`: the commit's `QueueStatus` (`res`, and ms after the hand-over); nil if none came.
+    /// `linkLostAtMs`: when the link loss was processed, ms after the hand-over; nil if none.
+    /// Delivered or failed only for an answer at most `limitMs` (inclusive) after the hand-over and
+    /// not after the loss; anything else is unknown, and a later answer is ignored.
+    static func commitOutcome(
+        answer: (atMs: Int64, res: Int32)?, linkLostAtMs: Int64?, limitMs: Int64 = 10_000
+    ) -> CommitVerdict {
+        guard let answer, answer.atMs <= limitMs else { return .unknown }
+        if let lost = linkLostAtMs, answer.atMs > lost { return .unknown }
+        return answer.res == 0 ? .delivered : .failed
+    }
+
+    /// The step name of the reboot a run on a marked node starts with (spec 13.4 "An unconfirmed node").
+    static let previousTransactionStep = "previous transaction"
+
     private let session: Session
     private let clock: MeshClock
     private let timeouts: Timeouts
@@ -119,7 +187,30 @@ public actor NodeConfigExecutor {
     /// short (handed over, answer unknown) from one that stopped it before the node saw it.
     private var writeHandedOver = false
     private var busy = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private struct Waiter {
+        var id: Int
+        /// A connect-guard check: ahead of every other waiter, first come first served among themselves.
+        var priority: Bool
+        var continuation: CheckedContinuation<Void, Error>
+    }
+    private var waiters: [Waiter] = []
+    private var nextWaiterId = 0
+    /// Nodes (`my_node_num`) that may still hold an open transaction, for the life of the process
+    /// (spec 13.4 "An unconfirmed node").
+    private var unconfirmed: Set<UInt32> = []
+    /// Clears the mark of a node whose delivered commit a cancel cut short, when it restarts.
+    private var restartWatch: Task<Void, Never>?
+    /// From the hand-over of `begin_edit_settings` until the run ends (restarting period included):
+    /// check-only reports `transactionPending` instead of waiting (spec 13.4).
+    private var isTransactionOpen = false
+    /// Discards that have ended, and the count when the executor last read a dump that already
+    /// follows them: an SOS re-reads first when they differ (spec 13.6 step 1).
+    private var discardsEnded = 0
+    private var dumpReadAtDiscards = 0
+    /// Test seam: runs right after a delivered commit's restart was seen and the hold released.
+    private var restartSeenHook: (@Sendable () async -> Void)?
+
+    func setRestartSeenHook(_ hook: (@Sendable () async -> Void)?) { restartSeenHook = hook }
     private var guardTask: Task<Void, Never>?
     private var guardContinuation: AsyncStream<NodeConfigGuardEvent>.Continuation?
     /// Re-reads asked for while the guard runs whose handshake it has not seen yet.
@@ -129,6 +220,11 @@ public actor NodeConfigExecutor {
     /// still hold the open transaction.
     private var guardHandshakes = 0
     private var guardBarrier = 0
+    /// Handshakes whose check the guard has queued or decided to skip.
+    private var guardHandled = 0
+    /// Guard checks queued and not yet started. While there is one, no other run gets the turn: the
+    /// section 13.5 check on the handshake that ended a restarting period runs first (spec 13.6 step 1).
+    private var guardTickets = 0
     /// The checks run one after another, off the event loop: a check waits for the run in
     /// progress, and the loop must keep counting the handshakes that arrive meanwhile.
     private var guardChecks: Task<Void, Never>?
@@ -146,6 +242,7 @@ public actor NodeConfigExecutor {
     }
 
     deinit {
+        restartWatch?.cancel()
         guardTask?.cancel()
         guardChecks?.cancel()
         guardContinuation?.finish()
@@ -154,12 +251,26 @@ public actor NodeConfigExecutor {
     // MARK: Public
 
     /// Check-only: compares and reports, writes nothing (not even the spec 13.5
-    /// removal). Needs the same inputs as `apply`.
+    /// removal). Needs the same inputs as `apply`. It never waits for a transaction (spec 13.4):
+    /// while one is open it reports `transactionPending`, and for a node marked unconfirmed
+    /// `transactionUnconfirmed`, both without comparing anything (the dump would show unsaved values).
     public func check(crewKey: CrewKey, options: NodeConfigOptions) async throws -> NodeConfigReport {
         let plan = try NodeConfigPlan(crewKey: crewKey, options: options)
-        return try await exclusive {
+        // No suspension between reading the flags and returning: a run may be anywhere else.
+        let state = await session.state()
+        if isTransactionOpen {
+            return NodeConfigReport(checkOnly: true, developmentKeepNodePin: !plan.pinGiven, transactionPending: true)
+        }
+        if case .ready(let me) = state, unconfirmed.contains(me) {
+            return NodeConfigReport(checkOnly: true, developmentKeepNodePin: !plan.pinGiven, transactionUnconfirmed: true)
+        }
+        return try await exclusive(waitsForRestartHold: false) {
             let watcher = await NodeConfigWatcher(session: self.session, clock: self.clock)
             defer { watcher.stop() }
+            // The mark first: a marked node's dump is not read (and counted as read) at all.
+            if self.unconfirmed.contains(try await self.readyState().0) {
+                return NodeConfigReport(checkOnly: true, developmentKeepNodePin: !plan.pinGiven, transactionUnconfirmed: true)
+            }
             let (_, state) = try await self.completeState(watcher: watcher)
             let differs = plan.diff(against: state).differs
             return NodeConfigReport(
@@ -169,13 +280,23 @@ public actor NodeConfigExecutor {
 
     /// Writes what differs, then reads back. Throws when a write fails (after a failed
     /// write inside the transaction: `transactionDiscarded`, once the discard reboot is
-    /// done; a commit with no answer and no reboot after it: `commitUnconfirmed`); a
-    /// readback that still differs is reported in `remaining`, not retried.
+    /// done; a commit that was neither answered nor followed by a confirmed reboot:
+    /// `commitUnconfirmed`); a readback that still differs is reported in `remaining`, not
+    /// retried. On a node marked unconfirmed it first reboots the node and waits for the
+    /// restart (`transactionDiscarded` with step "previous transaction" if that is not
+    /// confirmed, nothing else written).
     /// A deliberate action: it overwrites a node set up for another crew.
     public func apply(crewKey: CrewKey, options: NodeConfigOptions) async throws -> NodeConfigReport {
         let plan = try NodeConfigPlan(crewKey: crewKey, options: options)
         return try await exclusive {
-            try await self.run(plan)
+            do {
+                let report = try await self.run(plan)
+                await self.endUntimedRestartHold()
+                return report
+            } catch {
+                await self.endUntimedRestartHold()
+                throw error
+            }
         }
     }
 
@@ -189,8 +310,9 @@ public actor NodeConfigExecutor {
 
     /// Spec 13.6: adds the public channel at index 1, broadcasts `text` on it, removes
     /// it again (always attempted) and reads back. A channel an interrupted SOS left at index 1
-    /// does not block it, on any node. Cancelling before the precondition has been checked
-    /// throws `CancellationError` with nothing written; from then on the SOS runs to the end.
+    /// does not block it, on any node. It waits for a restarting node (spec 13.4) before it
+    /// starts. Cancelling before the precondition has been checked (the wait included) throws
+    /// `CancellationError` with nothing written; from then on the SOS runs to the end.
     public func sendSOS(_ text: String) async throws -> NodeConfigSOSReport {
         let payload = Data(text.utf8)
         guard (1...NodeConfigSOS.maxTextBytes).contains(payload.count) else { throw NodeConfigError.badSOSText }
@@ -219,12 +341,14 @@ public actor NodeConfigExecutor {
         guardRereads = 0
         guardHandshakes = 0
         guardBarrier = 0
+        guardHandled = 0
         let events = await session.sessionEvents()
         let readyNow: Bool
         if case .ready = await session.state() { readyNow = true } else { readyNow = false }
         guardTask = Task { [weak self] in
             if readyNow, let serial = await self?.noteGuardHandshake() {
                 await self?.enqueueGuardCheck(crewKey: crewKey, serial: serial)
+                await self?.noteGuardHandled()
             }
             var connected = false
             var rebootCount: UInt32?
@@ -240,8 +364,8 @@ public actor NodeConfigExecutor {
                     guard let self else { return }
                     let serial = await self.noteGuardHandshake()
                     let reread = await self.takeGuardReread(afterConnect: afterConnect)
-                    if reread, !restarted { continue }
-                    await self.enqueueGuardCheck(crewKey: crewKey, serial: serial)
+                    if !reread || restarted { await self.enqueueGuardCheck(crewKey: crewKey, serial: serial) }
+                    await self.noteGuardHandled()
                 default:
                     continue
                 }
@@ -262,10 +386,31 @@ public actor NodeConfigExecutor {
 
     private func enqueueGuardCheck(crewKey: CrewKey, serial: Int) {
         let previous = guardChecks
+        // Counted now, not when the task starts: from here no other run takes the turn.
+        guardTickets += 1
         guardChecks = Task { [weak self] in
             await previous?.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                await self?.guardTicketDone()
+                return
+            }
             await self?.connectGuardFired(crewKey: crewKey, serial: serial)
+        }
+    }
+
+    private func noteGuardHandled() {
+        guardHandled += 1
+    }
+
+    /// Lets the guard's loop decide about every handshake the run's watcher saw, so that its check is
+    /// queued (and holds the turn for itself) before this run hands the turn on. Bounded: a yield is
+    /// all it needs; no guard, nothing to wait for.
+    private func waitForGuardToHandle(throughWatcherCount seen: Int, since start: Int) async {
+        guard guardTask != nil else { return }
+        var tries = 0
+        while guardHandled < start + seen, tries < 1_000 {
+            await Task.yield()
+            tries += 1
         }
     }
 
@@ -302,63 +447,229 @@ public actor NodeConfigExecutor {
     private func run(_ plan: NodeConfigPlan) async throws -> NodeConfigReport {
         let watcher = await NodeConfigWatcher(session: session, clock: clock)
         defer { watcher.stop() }
+        defer { isTransactionOpen = false }
         let guardCountAtStart = guardHandshakes
-        let (me, state) = try await completeState(watcher: watcher)
+        let first = try await completeState(watcher: watcher)
+        let me = first.0
+        var state = first.1
+        if unconfirmed.contains(me) {
+            // Spec 13.4 "An unconfirmed node": a new discard reboot, confirmed, before anything is
+            // read or compared; if it is not confirmed nothing is written.
+            let failure = NodeConfigError.writeFailed(
+                step: Self.previousTransactionStep, reason: "an earlier transaction may still be open on the node")
+            let error = await discardTransaction(
+                stepLabel: Self.previousTransactionStep, failure, node: me, watcher: watcher,
+                guardCountAtStart: guardCountAtStart, writesOnCancel: false)
+            guard case .transactionDiscarded(_, _, .confirmed) = error else { throw error }
+            try await awaitReady(watcher)
+            state = try await completeState(watcher: watcher).1
+        }
         let diff = plan.diff(against: state)
         guard !diff.writes.isEmpty else { return NodeConfigReport(developmentKeepNodePin: !plan.pinGiven) }
 
         var current = state
         var written: [String] = []
         var inTransaction = false
-        var committed = false
+        var commit: CommitHandedOver?
         for step in diff.writes {
-            if step == .beginEditSettings { inTransaction = true }
+            if step == .beginEditSettings {
+                inTransaction = true
+                isTransactionOpen = true
+            }
             writeHandedOver = false
             do {
                 // A cancel between two writes (spec 13.4 "Cancelling"): before the transaction the
                 // run just stops; inside it the cancel counts as a failure of this write (below).
                 try Task.checkCancellation()
                 if step == .commitEditSettings {
-                    // Refused, or never handed over, is a failure (the catch below
-                    // discards). Handed over with no answer is not: the readback decides.
-                    let before = watcher.snapshot()
-                    let answer = try await write(step, state: current, to: me, watcher: watcher, answerMayBeLost: true)
+                    // Throws only for a commit that failed or never left (the catch below discards);
+                    // once it is handed over and not refused, the outcome is `commit`, whatever follows.
+                    commit = try await performCommit(step, state: current, to: me, watcher: watcher)
                     written.append(step.label)
-                    committed = true
-                    switch answer {
-                    case .accepted:
-                        try await waitForReboot(since: before, watcher: watcher)
-                    case .unknown(let why):
-                        guard await waitForRestart(since: before, watcher: watcher) else {
-                            throw NodeConfigError.commitUnconfirmed(reason: why)
-                        }
-                    }
                 } else {
                     try await write(step, state: current, to: me, watcher: watcher)
                     written.append(step.label)
                     current = step.applied(to: current)
                 }
-            } catch let caught where inTransaction && !committed && (caught is NodeConfigError || caught is CancellationError) {
+            } catch let caught where inTransaction && (caught is NodeConfigError || caught is CancellationError) {
                 // A cancel that stopped `begin_edit_settings` before the node saw it opened no
                 // transaction: nothing to discard (spec 13.4 "Cancelling"). Every other cancel inside
                 // the transaction fails the step like any other write.
                 if caught is CancellationError, step == .beginEditSettings, !writeHandedOver { throw caught }
                 // A partial plan is never committed; channels written before stay.
                 let failure = (caught as? NodeConfigError) ?? NodeConfigError.writeFailed(step: step.label, reason: Self.describe(caught))
-                let error = await discardTransaction(failedAt: step, failure, node: me, watcher: watcher)
-                if case .transactionDiscarded(_, _, let state) = error, state != .confirmed {
-                    // Spec 13.4: the node may still hold the open transaction, so the check
-                    // runs on no handshake that completed before now, only on a later one.
-                    await skipGuardHandshakes(throughWatcherCount: watcher.snapshot().handshakes, since: guardCountAtStart)
-                }
-                throw error
+                throw await discardTransaction(
+                    stepLabel: step.label, failure, node: me, watcher: watcher, guardCountAtStart: guardCountAtStart)
             }
         }
-        if !committed { try await refresh(watcher: watcher) }
+        guard let commit else {
+            try await refresh(watcher: watcher)
+            let after = try await readyState().1
+            return NodeConfigReport(
+                differs: diff.differs, written: written, remaining: plan.diff(against: after).differs,
+                developmentKeepNodePin: !plan.pinGiven)
+        }
+
+        // The commit was handed over (spec 13.4 "The commit"): how it is known decides what follows.
+        let why: String
+        let baseMs: Int64
+        switch commit {
+        case .delivered(let answeredAtMs, let before):
+            switch await awaitCommitRestart(since: before, node: me, watcher: watcher) {
+            case .restarted:
+                // The node saved everything and was seen to restart: the transaction is closed.
+                clearUnconfirmed(me)
+                await session.releaseSendHold()
+                await restartSeenHook?()
+                await waitForGuardToHandle(throughWatcherCount: watcher.snapshot().handshakes, since: guardCountAtStart)
+                try await awaitReady(watcher)
+                let after = try await readyState().1
+                return NodeConfigReport(
+                    differs: diff.differs, written: written, remaining: plan.diff(against: after).differs,
+                    developmentKeepNodePin: !plan.pinGiven, commitEvidence: .answered)
+            case .cancelled:
+                // Stops waiting, no readback; the node stays marked until its restart is seen.
+                unconfirmed.insert(me)
+                await watchForRestart(of: me)
+                await settleRestartHold(node: me, baseMs: answeredAtMs)
+                throw CancellationError()
+            case .neverBack:
+                throw NodeConfigError.timedOut("the node did not come back after the reboot")
+            case .linkStayedUp:
+                why = "the node was not seen to restart after the commit"
+                baseMs = answeredAtMs
+            }
+        case .unknown(let reason, let handedOverAtMs):
+            why = reason
+            baseMs = handedOverAtMs
+        }
+
+        // Unknown from here: a failed write of the transaction, whether or not the node got the
+        // commit (a reboot sent twice is harmless).
+        if Task.isCancelled {
+            // A cancel while the commit is unknown writes no reboot (spec 13.4 "Cancelling").
+            markUnconfirmed(me)
+            await settleRestartHold(node: me, baseMs: baseMs)
+            let note = "reboot not sent: \(Self.cancelledReason)"
+            let reason = why == Self.cancelledReason ? note : "\(why); \(note)"
+            throw NodeConfigError.commitUnconfirmed(reason: reason, reboot: .neverDelivered)
+        }
+        let failure = NodeConfigError.writeFailed(step: NodeConfigStep.commitEditSettings.label, reason: why)
+        let ended = await discardTransaction(
+            stepLabel: NodeConfigStep.commitEditSettings.label, failure, node: me, watcher: watcher,
+            guardCountAtStart: guardCountAtStart, writesOnCancel: false, fallbackBaseMs: baseMs)
+        guard case .transactionDiscarded(_, let reason, let rebootState) = ended else { throw ended }
+        guard rebootState == .confirmed else {
+            throw NodeConfigError.commitUnconfirmed(reason: reason, reboot: rebootState)
+        }
+        // The dump of the new handshake is the node's saved configuration, whether the commit arrived or not.
+        try await awaitReady(watcher)
         let after = try await readyState().1
         return NodeConfigReport(
             differs: diff.differs, written: written, remaining: plan.diff(against: after).differs,
-            developmentKeepNodePin: !plan.pinGiven)
+            developmentKeepNodePin: !plan.pinGiven, commitEvidence: .verifiedByRestart)
+    }
+
+    private static let cancelledReason = "run cancelled"
+
+    /// A commit that was handed over and not refused (spec 13.4 "The commit").
+    private enum CommitHandedOver {
+        /// Answered res 0 in time and before any link loss. `before`: the watcher at the hand-over.
+        case delivered(answeredAtMs: Int64, before: NodeConfigWatcher.Snapshot)
+        /// No such answer: the hold stays on while the discard reboot takes over. `handedOverAtMs`
+        /// is the fallback for the end of the restarting period when no reboot gets written.
+        case unknown(why: String, handedOverAtMs: Int64)
+    }
+
+    /// Hands `commit_edit_settings` over and decides its outcome (spec 13.4). The session starts the
+    /// restart hold in the same turn as the write. Throws for a commit the node refused, one that
+    /// failed to be handed over, or a cancel before it was (all failures of the write: the caller
+    /// discards); after the hand-over it never throws.
+    private func performCommit(
+        _ step: NodeConfigStep, state: NodeConfigState, to me: UInt32, watcher: NodeConfigWatcher
+    ) async throws -> CommitHandedOver {
+        guard let admin = step.adminMessage(current: state), let payload = try? admin.serializedData() else {
+            throw NodeConfigError.writeFailed(step: step.label, reason: "could not encode")
+        }
+        let packet = OutgoingPacket(
+            portNum: Int(PortNum.adminApp.rawValue), payload: payload, to: me, channel: 0, wantAck: false)
+        let before = watcher.snapshot()
+        let id: UInt32
+        do {
+            id = try await session.send(packet, expectingNode: me, holdsNodeOnWrite: true)
+        } catch PacketSendError.notReady {
+            throw NodeConfigError.notReady
+        } catch is CancellationError {
+            throw CancellationError()  // not handed to the node
+        } catch {
+            throw NodeConfigError.writeFailed(step: step.label, reason: Self.describe(error))
+        }
+        writeHandedOver = true
+        let handedOverAt = clock.nowMs()
+        _ = await watcher.wait(timeoutMs: timeouts.writeMs) { s in
+            s.outcomes[id]?.contains { $0 != .heardOnMesh } == true ? true : nil
+        }
+
+        // Decided on what the watcher holds now; an answer that arrives later is never looked at.
+        let snap = watcher.snapshot()
+        func sinceHandOver(_ atMs: Int64) -> Int64 { max(0, atMs - handedOverAt) }
+        var answer: (atMs: Int64, res: Int32)?
+        var lostAtMs = snap.linkLosses.first { $0.connection == before.connections && $0.atMs >= handedOverAt }?.atMs
+        let answeredAt = snap.outcomeAtMs[id] ?? handedOverAt
+        switch snap.outcomes[id]?.first(where: { $0 != .heardOnMesh }) {
+        case .handedToNode?:
+            answer = (sinceHandOver(answeredAt), 0)
+        case .rejectedByNode(let code)?:
+            answer = (sinceHandOver(answeredAt), Int32(code))
+        case .failed(_, let name)?:
+            throw NodeConfigError.writeFailed(step: step.label, reason: name)
+        case .tooLarge?:
+            throw NodeConfigError.writeFailed(step: step.label, reason: "TOO_LARGE")
+        case .linkLost?:
+            lostAtMs = lostAtMs ?? answeredAt  // the client stopped the session: no loss was recorded
+        case .heardOnMesh?, nil:
+            break
+        }
+        let verdict = Self.commitOutcome(
+            answer: answer, linkLostAtMs: lostAtMs.map(sinceHandOver), limitMs: timeouts.writeMs)
+        switch verdict {
+        case .delivered:
+            return .delivered(answeredAtMs: answeredAt, before: before)
+        case .failed:
+            throw NodeConfigError.writeRejected(step: step.label, code: Int(answer?.res ?? 0))
+        case .unknown:
+            let why: String
+            if Task.isCancelled {
+                why = Self.cancelledReason
+            } else if lostAtMs != nil {
+                why = "link lost"
+            } else {
+                why = "no QueueStatus for \(step.label)"
+            }
+            return .unknown(why: why, handedOverAtMs: handedOverAt)
+        }
+    }
+
+    private enum CommitRestart {
+        case restarted, cancelled, linkStayedUp, neverBack
+    }
+
+    /// After a delivered commit: the link goes down (not because the client stopped it) within
+    /// `rebootStartMs`, then a handshake completes within `reconnectMs` (spec 13.4), on `node`: the
+    /// dump of another node says nothing about this one.
+    private func awaitCommitRestart(
+        since before: NodeConfigWatcher.Snapshot, node: UInt32, watcher: NodeConfigWatcher
+    ) async -> CommitRestart {
+        let wentDown = await watcher.wait(timeoutMs: timeouts.rebootStartMs) { s in
+            s.downs > before.downs ? true : nil
+        }
+        guard wentDown != nil else { return Task.isCancelled ? .cancelled : .linkStayedUp }
+        let back = await watcher.wait(timeoutMs: timeouts.reconnectMs) { s in
+            s.downs > before.downs && s.handshakes > s.handshakesAtLastDown && s.isReady
+                && s.connectionNodes.last == node ? true : nil
+        }
+        guard back != nil else { return Task.isCancelled ? .cancelled : .neverBack }
+        return .restarted
     }
 
     private func runRemoval(crewKey: CrewKey) async throws -> NodeConfigReport {
@@ -366,7 +677,7 @@ public actor NodeConfigExecutor {
         defer { watcher.stop() }
         let (me, state) = try await completeState(watcher: watcher)
         guard let removals = state.connectRemovals(crewKey: crewKey) else { throw NodeConfigError.notConfiguredForCrew }
-        guard !removals.isEmpty else { return NodeConfigReport() }
+        guard !removals.isEmpty else { return NodeConfigReport(transactionUnconfirmed: unconfirmed.contains(me)) }
         let extra = state.enabledExtraChannels
         var written: [String] = []
         for step in removals {
@@ -377,7 +688,50 @@ public actor NodeConfigExecutor {
         let after = try await readyState().1
         return NodeConfigReport(
             differs: extra.map { "channel[\($0)].role" }, written: written,
-            remaining: after.enabledExtraChannels.map { "channel[\($0)].role" })
+            remaining: after.enabledExtraChannels.map { "channel[\($0)].role" },
+            transactionUnconfirmed: unconfirmed.contains(me))
+    }
+
+    /// What the discard reboot did, for the end of the restarting period.
+    private final class DiscardLedger {
+        /// When the last reboot write returned (handed to the node).
+        var lastHandOverMs: Int64?
+        /// When the last delivered reboot was answered.
+        var lastAnswerMs: Int64?
+    }
+
+    /// Spec 13.4: runs the discard (below) with the node held as restarting from the moment the
+    /// failure is detected, and settles the hold, the unconfirmed mark and the guard when it ends.
+    /// A confirmed discard releases the hold at the new handshake and clears the mark; an abandoned
+    /// or cancelled one keeps the node held until the later of that moment and the earlier of the
+    /// next link loss and 10 s after the later of the last reboot's hand-over and the answer to the
+    /// last delivered reboot (`fallbackBaseMs` when no reboot was written) and marks it.
+    /// `writesOnCancel`: a cancel already pending when the failure is detected still writes the one
+    /// reboot (a failed write inside the transaction); an unknown commit or a run on a marked node
+    /// writes none for a cancel.
+    private func discardTransaction(
+        stepLabel: String, _ failure: NodeConfigError, node: UInt32, watcher: NodeConfigWatcher,
+        guardCountAtStart: Int, writesOnCancel: Bool = true, fallbackBaseMs: Int64? = nil
+    ) async -> NodeConfigError {
+        await session.holdSends(node: node)
+        let ledger = DiscardLedger()
+        let error = await runDiscard(
+            stepLabel: stepLabel, failure, node: node, watcher: watcher, ledger: ledger, writesOnCancel: writesOnCancel)
+        discardsEnded += 1
+        if case .transactionDiscarded(_, _, .confirmed) = error {
+            clearUnconfirmed(node)
+            dumpReadAtDiscards = discardsEnded
+            await session.releaseSendHold()
+            // The check for the handshake that confirmed it is queued before the turn goes on.
+            await waitForGuardToHandle(throughWatcherCount: watcher.snapshot().handshakes, since: guardCountAtStart)
+        } else {
+            markUnconfirmed(node)
+            await settleRestartHold(node: node, baseMs: [ledger.lastHandOverMs, ledger.lastAnswerMs].compactMap { $0 }.max() ?? fallbackBaseMs)
+            // Spec 13.4: the node may still hold the open transaction, so the check runs on no
+            // handshake that completed before now, only on a later one.
+            await skipGuardHandshakes(throughWatcherCount: watcher.snapshot().handshakes, since: guardCountAtStart)
+        }
+        return error
     }
 
     /// Spec 13.4: after a failed write inside the transaction, reboot the node so it
@@ -395,12 +749,13 @@ public actor NodeConfigExecutor {
     /// (a cancel inside the transaction counts as a failure of the next write) still writes the
     /// reboot once, in a task the cancel does not reach, and reports it without waiting for the
     /// answer or the restart. Returns the error to report.
-    private func discardTransaction(
-        failedAt step: NodeConfigStep, _ failure: NodeConfigError, node: UInt32, watcher: NodeConfigWatcher
+    private func runDiscard(
+        stepLabel: String, _ failure: NodeConfigError, node: UInt32, watcher: NodeConfigWatcher,
+        ledger: DiscardLedger, writesOnCancel: Bool
     ) async -> NodeConfigError {
         let reason = Self.describe(failure)
         func discarded(_ state: NodeConfigRebootState, _ note: String? = nil) -> NodeConfigError {
-            .transactionDiscarded(step: step.label, reason: note.map { "\(reason); \($0)" } ?? reason, reboot: state)
+            .transactionDiscarded(step: stepLabel, reason: note.map { "\(reason); \($0)" } ?? reason, reboot: state)
         }
         // Counted from the moment the failure was detected (this call).
         let deadline = clock.nowMs() + discardTiming.deadlineMs
@@ -422,7 +777,10 @@ public actor NodeConfigExecutor {
         /// The run was cancelled: the state it had reached, nothing more written.
         /// `writtenId`: a reboot that was already written, whose answer is not awaited.
         func cancelled(writtenId: UInt32? = nil) -> NodeConfigError {
-            if let id = writtenId, watcher.snapshot().outcomes[id]?.contains(.handedToNode) == true { delivered = true }
+            if let id = writtenId, watcher.snapshot().outcomes[id]?.contains(.handedToNode) == true {
+                delivered = true
+                ledger.lastAnswerMs = watcher.snapshot().outcomeAtMs[id] ?? ledger.lastAnswerMs
+            }
             if delivered { return discarded(.deliveredNoRestartSeen, "run cancelled") }
             guard writtenId != nil else {
                 return discarded(.neverDelivered, problem.map { "\($0); run cancelled" } ?? "reboot not sent: run cancelled")
@@ -440,7 +798,7 @@ public actor NodeConfigExecutor {
             let packet = OutgoingPacket(
                 portNum: Int(PortNum.adminApp.rawValue), payload: payload, to: node, channel: 0, wantAck: false)
             let session = self.session
-            let sender = Task { try await session.send(packet, expectingNode: node) }
+            let sender = Task { try await session.send(packet, expectingNode: node, isDiscardReboot: true) }
             let cutoff = Task { [clock] in
                 do { try await clock.sleep(forMs: max(1, deadline - clock.nowMs())) } catch { return }
                 sender.cancel()
@@ -452,13 +810,14 @@ public actor NodeConfigExecutor {
                 sent = await sender.result
             }
             cutoff.cancel()
+            if case .success = sent { ledger.lastHandOverMs = clock.nowMs() }
             return sent
         }
 
         // Cancelled when the failure is detected: the cancel counts as a failure of the next
         // write, so the discard reboot is written once now (only on a connection to `node`),
         // with no repeat and no wait for the answer or the restart.
-        if Task.isCancelled {
+        if writesOnCancel, Task.isCancelled {
             let snap = watcher.snapshot()
             guard snap.isReady, snap.connections > 0, snap.connectionNodes[snap.connections - 1] == node else {
                 return cancelled()
@@ -545,6 +904,7 @@ public actor NodeConfigExecutor {
                 delivered = true
                 let at = watcher.snapshot().outcomeAtMs[id] ?? clock.nowMs()
                 answeredAtMs = at
+                ledger.lastAnswerMs = at
                 // The restart is measured from the earliest answer on this connection.
                 if awaiting?.connection != connection { awaiting = (connection, at) }
             case .rejectedByNode(let code)?:
@@ -569,7 +929,10 @@ public actor NodeConfigExecutor {
     private func runSOS(_ payload: Data) async throws -> NodeConfigSOSReport {
         let watcher = await NodeConfigWatcher(session: session, clock: clock)
         defer { watcher.stop() }
-        // Step 1 (spec 13.6): a complete dump, and no enabled channel above 0 but the SOS
+        // Step 1 (spec 13.6) starts on the node as it is after any restarting period (`exclusive`
+        // waited for it): a discard that ended since the dump was read may have left it stale.
+        if dumpReadAtDiscards != discardsEnded { try await refresh(watcher: watcher) }
+        // A complete dump, and no enabled channel above 0 but the SOS
         // channel an interrupted SOS left at index 1, on any node.
         let (me, state) = try await completeState(watcher: watcher)
         guard NodeConfigSOS.preconditionHolds(state.channels) else { throw NodeConfigError.extraChannelsPresent }
@@ -624,11 +987,14 @@ public actor NodeConfigExecutor {
     /// unconfirmed came after that handshake (it ran while the discard was pending).
     private func connectGuardFired(crewKey: CrewKey, serial: Int) async {
         do {
-            let report = try await exclusive { () -> NodeConfigReport? in
+            let report = try await exclusive(guardCheck: true) { () -> NodeConfigReport? in
                 if serial <= self.guardBarrier { return nil }
                 return try await self.runRemoval(crewKey: crewKey)
             }
             if let report, !report.differs.isEmpty { guardContinuation?.yield(.removed(report)) }
+        } catch is CancellationError {
+            // The guard was restarted or stopped while this check waited: nothing to tell the new stream.
+            return
         } catch NodeConfigError.notConfiguredForCrew {
             guardContinuation?.yield(.notConfiguredForCrew)
         } catch let error as NodeConfigError {
@@ -658,20 +1024,20 @@ public actor NodeConfigExecutor {
         return second
     }
 
-    /// How a write that was handed to the node ended, when a lost answer is not a failure.
-    private enum Answer {
-        case accepted
-        /// No QueueStatus, or the link dropped: the node may or may not have acted on it.
-        case unknown(String)
+    /// The session reads `.ready` a moment after the handshake the watcher counted.
+    private func awaitReady(_ watcher: NodeConfigWatcher) async throws {
+        let ready = await watcher.wait(timeoutMs: timeouts.refreshMs) { s in s.isReady ? true : nil }
+        guard ready != nil else {
+            try Task.checkCancellation()
+            throw NodeConfigError.notReady
+        }
     }
 
     /// One admin message to our own node (spec 13.4 "Sending admin messages").
-    @discardableResult
     private func write(
-        _ step: NodeConfigStep, state: NodeConfigState, to me: UInt32, watcher: NodeConfigWatcher,
-        answerMayBeLost: Bool = false
-    ) async throws -> Answer {
-        guard let admin = step.adminMessage(current: state) else { return .accepted }
+        _ step: NodeConfigStep, state: NodeConfigState, to me: UInt32, watcher: NodeConfigWatcher
+    ) async throws {
+        guard let admin = step.adminMessage(current: state) else { return }
         let payload: Data
         do {
             payload = try admin.serializedData()
@@ -680,19 +1046,16 @@ public actor NodeConfigExecutor {
         }
         let packet = OutgoingPacket(
             portNum: Int(PortNum.adminApp.rawValue), payload: payload, to: me, channel: 0, wantAck: false)
-        return try await sendAndWait(packet, label: step.label, node: me, watcher: watcher, answerMayBeLost: answerMayBeLost)
+        try await sendAndWait(packet, label: step.label, node: me, watcher: watcher)
     }
 
-    /// Sends and waits for the node's QueueStatus. `answerMayBeLost`: the commit and the
-    /// discard reboot take the link down, possibly before their QueueStatus, so a
-    /// missing answer or a lost link is `.unknown` instead of an error. Not handed to
-    /// the node, or refused by it, always throws. `node` is the node the run is for (its dump
-    /// was checked): a link that came back to another node must not receive the packet, as a
-    /// remote admin packet or as the SOS text on that node's channel 1 (`notReady`).
-    @discardableResult
+    /// Sends and waits for the node's QueueStatus. Not handed to the node, or refused by it, always
+    /// throws. `node` is the node the run is for (its dump was checked): a link that came back to
+    /// another node must not receive the packet, as a remote admin packet or as the SOS text on
+    /// that node's channel 1 (`notReady`). (The commit has its own wait, `performCommit`.)
     private func sendAndWait(
-        _ packet: OutgoingPacket, label: String, node: UInt32, watcher: NodeConfigWatcher, answerMayBeLost: Bool = false
-    ) async throws -> Answer {
+        _ packet: OutgoingPacket, label: String, node: UInt32, watcher: NodeConfigWatcher
+    ) async throws {
         let id: UInt32
         do {
             id = try await session.send(packet, expectingNode: node)
@@ -709,11 +1072,10 @@ public actor NodeConfigExecutor {
         }
         switch outcome {
         case .handedToNode?:
-            return .accepted
+            return
         case .rejectedByNode(let code)?:
             throw NodeConfigError.writeRejected(step: label, code: code)
         case .linkLost?:
-            if answerMayBeLost { return .unknown("link lost") }
             throw NodeConfigError.writeFailed(step: label, reason: "link lost")
         case .failed(_, let name)?:
             throw NodeConfigError.writeFailed(step: label, reason: name)
@@ -721,46 +1083,9 @@ public actor NodeConfigExecutor {
             throw NodeConfigError.writeFailed(step: label, reason: "TOO_LARGE")
         case .heardOnMesh?, nil:
             // A wait cut short by the cancel is no missing answer; the write itself was handed over.
-            if Task.isCancelled {
-                if answerMayBeLost { return .unknown("cancelled") }
-                throw CancellationError()
-            }
-            if answerMayBeLost { return .unknown("no QueueStatus for \(label)") }
+            if Task.isCancelled { throw CancellationError() }
             throw NodeConfigError.timedOut("no QueueStatus for \(label)")
         }
-    }
-
-    /// An accepted commit reboots the node: wait for the link (or the handshake) to go,
-    /// then for a new handshake. A node that never goes down is re-read in place.
-    private func waitForReboot(since before: NodeConfigWatcher.Snapshot, watcher: NodeConfigWatcher) async throws {
-        let wentDown = await watcher.wait(timeoutMs: timeouts.rebootStartMs) { s in
-            s.leftReady > before.leftReady ? true : nil
-        }
-        guard wentDown != nil else {
-            // Cancelled: no re-read request to a node that is about to reboot.
-            try Task.checkCancellation()
-            try await refresh(watcher: watcher)
-            return
-        }
-        let back = await watcher.wait(timeoutMs: timeouts.reconnectMs) { s in
-            s.handshakes > before.handshakes && s.isReady ? true : nil
-        }
-        guard back != nil else {
-            try Task.checkCancellation()
-            throw NodeConfigError.timedOut("the node did not come back after the reboot")
-        }
-    }
-
-    /// The discard reboot is confirmed only by the link going down and a new handshake.
-    private func waitForRestart(since before: NodeConfigWatcher.Snapshot, watcher: NodeConfigWatcher) async -> Bool {
-        let wentDown = await watcher.wait(timeoutMs: timeouts.rebootStartMs) { s in
-            s.leftReady > before.leftReady ? true : nil
-        }
-        guard wentDown != nil else { return false }
-        let back = await watcher.wait(timeoutMs: timeouts.reconnectMs) { s in
-            s.handshakes > before.handshakes && s.isReady ? true : nil
-        }
-        return back != nil
     }
 
     private func refresh(watcher: NodeConfigWatcher) async throws {
@@ -782,20 +1107,198 @@ public actor NodeConfigExecutor {
             try Task.checkCancellation()
             throw NodeConfigError.timedOut("no fresh config dump")
         }
+        dumpReadAtDiscards = discardsEnded
     }
 
     // MARK: Serialisation
 
-    private func exclusive<T: Sendable>(_ body: () async throws -> T) async throws -> T {
-        while busy {
-            await withCheckedContinuation { waiters.append($0) }
-        }
-        busy = true
-        defer {
-            busy = false
-            if !waiters.isEmpty { waiters.removeFirst().resume() }
+    /// One run at a time, first come first served, except that a connect-guard check goes before every
+    /// other waiting run (`guardCheck`; spec 13.6 step 1: the section 13.5 check runs first on the
+    /// handshake that ended a restarting period). A caller waiting in line, or for a restarting
+    /// period (`waitsForRestartHold`, spec 13.4), can be cancelled: it leaves the line and the body
+    /// never runs.
+    private func exclusive<T: Sendable>(
+        waitsForRestartHold: Bool = true, guardCheck: Bool = false, _ body: () async throws -> T
+    ) async throws -> T {
+        try await acquire(guardCheck: guardCheck)
+        var owned = true
+        defer { if owned { release() } }
+        try Task.checkCancellation()
+        if waitsForRestartHold { try await waitForRestartHoldToEnd() }
+        // A guard check that was queued meanwhile goes first; this run is next after it.
+        while !guardCheck, guardTickets > 0 {
+            owned = false
+            release()
+            try await acquire(guardCheck: false, front: true)
+            owned = true
+            try Task.checkCancellation()
         }
         return try await body()
+    }
+
+    private func acquire(guardCheck: Bool, front: Bool = false) async throws {
+        do {
+            if !busy, guardCheck || (guardTickets == 0 && waiters.isEmpty) {
+                busy = true
+            } else {
+                try await waitInLine(priority: guardCheck, front: front)
+            }
+        } catch {
+            if guardCheck { guardTicketDone() }
+            throw error
+        }
+        if guardCheck { guardTickets -= 1 }
+    }
+
+    private func release() {
+        busy = false
+        pump()
+    }
+
+    /// Hands the free turn on: to a guard check first, else to the first waiter, unless a guard check
+    /// is on its way (it takes the turn when it arrives).
+    private func pump() {
+        guard !busy else { return }
+        if let index = waiters.firstIndex(where: \.priority) {
+            grant(index)
+        } else if guardTickets == 0, !waiters.isEmpty {
+            grant(0)
+        }
+    }
+
+    private func grant(_ index: Int) {
+        busy = true
+        waiters.remove(at: index).continuation.resume()  // ownership passes straight on
+    }
+
+    /// A guard check that will not need the turn after all (cancelled before it started).
+    private func guardTicketDone() {
+        guardTickets -= 1
+        pump()
+    }
+
+    private func waitInLine(priority: Bool, front: Bool) async throws {
+        let id = nextWaiterId
+        nextWaiterId += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let ahead = waiters.filter(\.priority).count
+                let index = priority ? ahead : front ? ahead : waiters.count
+                waiters.insert(Waiter(id: id, priority: priority, continuation: continuation), at: index)
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+    }
+
+    private func cancelWaiter(_ id: Int) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }  // already handed the turn
+        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    }
+
+    /// A run starts once the restarting period of the one before it has ended (spec 13.4): a timed
+    /// hold from an abandoned or cancelled discard (or commit) ends at its time or at the next link
+    /// loss; in the latter case the run then waits for the next completed handshake with that node,
+    /// at most `reconnectMs` (90 s; past that it fails as `notReady`), and lets the guard's check for
+    /// that handshake go first. One executor per `Session` is assumed: an untimed hold belongs to a
+    /// run of this executor, and none is going, so one found here is stale (and is released, which
+    /// would also end the hold of another executor's run).
+    private func waitForRestartHoldToEnd() async throws {
+        var heldNode: UInt32?
+        while let hold = await session.activeSendHold() {
+            guard let until = hold.untilMs else {
+                await session.releaseSendHold()
+                return
+            }
+            heldNode = hold.node
+            let watcher = await NodeConfigWatcher(session: session, clock: clock)
+            _ = await watcher.wait(timeoutMs: until - clock.nowMs()) { s in s.isReady ? nil : true }
+            watcher.stop()
+            try Task.checkCancellation()
+        }
+        guard let node = heldNode else { return }
+        let guardCountAtStart = guardHandshakes
+        let watcher = await NodeConfigWatcher(session: session, clock: clock)
+        defer { watcher.stop() }
+        // Already back on that node (the hold ran out by time): this returns at once.
+        let back = await watcher.wait(timeoutMs: timeouts.reconnectMs) { s in
+            s.isReady && s.connectionNodes.last == node ? true : nil
+        }
+        guard back != nil else {
+            try Task.checkCancellation()
+            throw NodeConfigError.notReady
+        }
+        await waitForGuardToHandle(throughWatcherCount: watcher.snapshot().handshakes, since: guardCountAtStart)
+    }
+
+    // MARK: Restarting period and the unconfirmed mark (spec 13.4)
+
+    /// Ends the hold a run leaves behind when it does not settle it: an untimed one.
+    private func endUntimedRestartHold() async {
+        if let hold = await session.activeSendHold(), hold.untilMs == nil { await session.releaseSendHold() }
+    }
+
+    /// The hold after a discard or a commit that was not confirmed: until `baseMs` plus 10 s (the
+    /// later of the last reboot's hand-over and the answer to the last delivered one), or the next link loss. The
+    /// session drops it at once if that time has passed or the link is down.
+    private func settleRestartHold(node: UInt32, baseMs: Int64?) async {
+        guard let baseMs else {
+            await session.releaseSendHold()
+            return
+        }
+        await session.holdSends(node: node, untilMs: baseMs + Self.restartHoldAfterAnswerMs)
+    }
+
+    private func markUnconfirmed(_ node: UInt32) {
+        unconfirmed.insert(node)
+        restartWatch?.cancel()
+        restartWatch = nil
+    }
+
+    private func clearUnconfirmed(_ node: UInt32) {
+        unconfirmed.remove(node)
+        restartWatch?.cancel()
+        restartWatch = nil
+    }
+
+    /// A delivered commit that a cancel cut short: the node stays marked until it is seen to restart,
+    /// a link loss (not the client stopping the session) and then a handshake with it.
+    private func watchForRestart(of node: UInt32) async {
+        let events = await session.sessionEvents()
+        restartWatch?.cancel()
+        restartWatch = Task { [weak self] in
+            var up = false
+            var lost = false
+            var first = true
+            for await event in events {
+                switch event {
+                case .state(let state):
+                    switch state {
+                    case .handshaking, .ready:
+                        up = true
+                    case .stopped:
+                        up = false
+                    default:
+                        // The first state is the current one: a link that is already down was lost since the commit.
+                        if up || first { lost = true }
+                        up = false
+                    }
+                    first = false
+                case .handshakeComplete(let me):
+                    if lost, me.nodeNum == node {
+                        await self?.restartSeen(node)
+                        return
+                    }
+                default:
+                    continue
+                }
+            }
+        }
+    }
+
+    private func restartSeen(_ node: UInt32) {
+        guard restartWatch != nil else { return }
+        clearUnconfirmed(node)
     }
 
     private static func describe(_ error: Error) -> String {
@@ -821,6 +1324,10 @@ final class NodeConfigWatcher: @unchecked Sendable {
         var handshakes = 0
         /// Times the session left `.ready`.
         var leftReady = 0
+        /// Times it left `.ready` and not because the client stopped it (spec 13.4: a restart the
+        /// client caused is no evidence), and the handshakes counted at the last such time.
+        var downs = 0
+        var handshakesAtLastDown = 0
         var isReady = false
         /// Counts every change, so a waiter can ask "anything new?".
         var version = 0
@@ -903,7 +1410,13 @@ final class NodeConfigWatcher: @unchecked Sendable {
                     self.update { snapshot in
                         let ready: Bool
                         if case .ready = s { ready = true } else { ready = false }
-                        if snapshot.isReady, !ready { snapshot.leftReady += 1 }
+                        if snapshot.isReady, !ready {
+                            snapshot.leftReady += 1
+                            if s != .stopped {
+                                snapshot.downs += 1
+                                snapshot.handshakesAtLastDown = snapshot.handshakes
+                            }
+                        }
                         snapshot.isReady = ready
                         let up: Bool
                         switch s {

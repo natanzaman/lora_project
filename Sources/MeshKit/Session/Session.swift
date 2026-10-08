@@ -43,6 +43,14 @@ public actor Session: PacketSender {
     private var nextReconnectDelay: Int64?
     private var linkEndWaiter: CheckedContinuation<Void, Never>?
     private var sessionState: SessionState = .stopped
+    /// The node-restarting hold (spec 13.4): while it is on, every packet to that node is
+    /// refused with `nodeRestarting` except the discard reboot. `untilMs` nil: until released;
+    /// set: also until then, and dropped when the session leaves `.ready`.
+    private struct SendHold {
+        var node: UInt32
+        var untilMs: Int64?
+    }
+    private var sendHold: SendHold?
     private var lastSenderState: PacketSenderState = .unavailable
     /// The transport reported `.connected` for the current link.
     private var linkUp = false
@@ -309,11 +317,42 @@ public actor Session: PacketSender {
         return configState.matchesCrew(crewIdentity)
     }
 
-    /// The gate, the crew-channel rule and the direct-packet rule for `packet` on the current
-    /// node state, without writing (the engine's pre-seal check). `send` runs the same rules at
+    /// The gate, the crew-channel rule, the direct-packet rule and the restart hold for `packet` on the
+    /// current node state, without writing (the engine's pre-seal check). `send` runs the same rules at
     /// the write, after the size limits.
     public func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError? {
         sendRefusal(packet)
+    }
+
+    /// Refuses every packet to `node` with `nodeRestarting` until `releaseSendHold()`, or until
+    /// `untilMs` (this session's clock) when given; a timed hold also ends when the session
+    /// leaves `.ready`, and is not set at all while it is not ready or `untilMs` has passed
+    /// (spec 13.4 "Node restarting"). `NodeConfigExecutor` owns the hold; one executor per session is
+    /// assumed (a run of another executor would release an untimed hold as stale). Replaces any hold.
+    func holdSends(node: UInt32, untilMs: Int64? = nil) {
+        if let untilMs {
+            guard case .ready = sessionState, untilMs > clock.nowMs() else {
+                sendHold = nil
+                return
+            }
+        }
+        sendHold = SendHold(node: node, untilMs: untilMs)
+    }
+
+    func releaseSendHold() {
+        sendHold = nil
+    }
+
+    /// The hold that is on now, if any: a timed one past its time is dropped here.
+    func activeSendHold() -> (node: UInt32, untilMs: Int64?)? {
+        if let hold = sendHold, let until = hold.untilMs, clock.nowMs() >= until { sendHold = nil }
+        return sendHold.map { ($0.node, $0.untilMs) }
+    }
+
+    /// Whether a packet written now to our own node is held back (the hold is for that node).
+    private var nodeIsRestarting: Bool {
+        guard let hold = activeSendHold() else { return false }
+        return hold.node == currentMyNodeNum
     }
 
     public func send(_ packet: OutgoingPacket) async throws -> UInt32 {
@@ -323,20 +362,33 @@ public actor Session: PacketSender {
         return try await sendQueued(packet, pinnedNode: nil)
     }
 
-    private func sendQueued(_ packet: OutgoingPacket, pinnedNode: UInt32?) async throws -> UInt32 {
+    private func sendQueued(
+        _ packet: OutgoingPacket, pinnedNode: UInt32?, exemptFromRestartHold: Bool = false,
+        holdsNodeOnWrite: Bool = false
+    ) async throws -> UInt32 {
         let woken = try await acquireQueueSlot()
-        return try await write(packet, afterSlotWake: woken, pinnedNode: pinnedNode)
+        return try await write(
+            packet, afterSlotWake: woken, pinnedNode: pinnedNode, exemptFromRestartHold: exemptFromRestartHold,
+            holdsNodeOnWrite: holdsNodeOnWrite)
     }
 
     /// `send`, but only while the session is ready on `node` (its `my_node_num`): a packet
     /// meant for our own node must never go out through another node as a remote admin
     /// packet. Checked here and again at the write, after the waits for a queue slot and
     /// the write lock, which is where a link that came back to another node would show.
-    func send(_ packet: OutgoingPacket, expectingNode node: UInt32) async throws -> UInt32 {
+    ///
+    /// `isDiscardReboot`: the one packet the restart hold lets through (spec 13.5). `holdsNodeOnWrite`:
+    /// the commit, which starts the restarting period in the same turn as its write, so no packet
+    /// queued behind it on the write lock gets out (spec 13.4).
+    func send(
+        _ packet: OutgoingPacket, expectingNode node: UInt32, isDiscardReboot: Bool = false,
+        holdsNodeOnWrite: Bool = false
+    ) async throws -> UInt32 {
         guard case .ready(let myNum) = sessionState, myNum == node else { throw PacketSendError.notReady }
         guard fits(packet, myNodeNum: myNum) else { throw PacketSendError.payloadTooLarge }
-        if let refusal = sendRefusal(packet) { throw refusal }
-        return try await sendQueued(packet, pinnedNode: node)
+        if let refusal = sendRefusal(packet, exemptFromRestartHold: isDiscardReboot) { throw refusal }
+        return try await sendQueued(
+            packet, pinnedNode: node, exemptFromRestartHold: isDiscardReboot, holdsNodeOnWrite: holdsNodeOnWrite)
     }
 
     /// Spec 6.3, for every port: the node answers `TOO_LARGE` above its broadcast
@@ -386,6 +438,8 @@ public actor Session: PacketSender {
 
     private func setState(_ new: SessionState) {
         guard new != sessionState else { return }
+        // A timed hold ends with the next link loss (spec 13.4): the session leaves `.ready`.
+        if case .ready = sessionState, sendHold?.untilMs != nil { sendHold = nil }
         sessionState = new
         emit(.state(new))
         let sender = senderState()
@@ -985,8 +1039,9 @@ public actor Session: PacketSender {
     /// channel 0 is not the crew's; the second a PRIVATE_APP packet on a channel other than 0
     /// once it is (the SOS channel is public); the third direct packets, which the firmware
     /// may re-route to the channel their destination was last heard on, which can be the
-    /// public SOS channel.
-    private func sendRefusal(_ packet: OutgoingPacket) -> PacketSendError? {
+    /// public SOS channel. Last, every packet while the node is restarting (the restart hold),
+    /// except the discard reboot.
+    private func sendRefusal(_ packet: OutgoingPacket, exemptFromRestartHold: Bool = false) -> PacketSendError? {
         let target: SendGateTarget
         if packet.to == MeshKit.broadcastNode {
             target = .broadcast
@@ -995,9 +1050,14 @@ public actor Session: PacketSender {
         } else {
             target = .other
         }
+        let restarting = !exemptFromRestartHold && nodeIsRestarting
         // No dump yet: no slot 0, so no match; the direct rule never fired without a state.
-        guard let state = configState ?? (crewIdentity == nil ? nil : NodeConfigState()) else { return nil }
-        return state.sendRefusal(crew: crewIdentity, portNum: packet.portNum, target: target, channel: packet.channel)
+        guard let state = configState ?? (crewIdentity == nil ? nil : NodeConfigState()) else {
+            return restarting ? .nodeRestarting : nil
+        }
+        return state.sendRefusal(
+            crew: crewIdentity, portNum: packet.portNum, target: target, channel: packet.channel,
+            nodeRestarting: restarting)
     }
 
     /// The channel an admin `set_channel` to our own node writes, if that is what this is.
@@ -1161,7 +1221,10 @@ public actor Session: PacketSender {
     }
 
     /// `pinnedNode`: the write is for our own node and must not go out through another one.
-    private func write(_ packet: OutgoingPacket, afterSlotWake: Bool, pinnedNode: UInt32?) async throws -> UInt32 {
+    private func write(
+        _ packet: OutgoingPacket, afterSlotWake: Bool, pinnedNode: UInt32?, exemptFromRestartHold: Bool = false,
+        holdsNodeOnWrite: Bool = false
+    ) async throws -> UInt32 {
         do {
             try await acquireWriteLock(settlesWake: afterSlotWake, cancellable: true)
         } catch {
@@ -1179,7 +1242,7 @@ public actor Session: PacketSender {
             throw PacketSendError.payloadTooLarge
         }
         // An SOS channel may have appeared, or channel 0 changed, while this packet waited.
-        if let refusal = sendRefusal(packet) {
+        if let refusal = sendRefusal(packet, exemptFromRestartHold: exemptFromRestartHold) {
             releaseSlot()
             throw refusal
         }
@@ -1240,6 +1303,8 @@ public actor Session: PacketSender {
             releaseSlot()
             throw PacketSendError.transportFailed(Self.describe(error))
         }
+        // Before the write lock is released: the next packet in line sees the hold.
+        if holdsNodeOnWrite { sendHold = SendHold(node: myNum, untilMs: nil) }
         return id
     }
 

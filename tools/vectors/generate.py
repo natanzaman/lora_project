@@ -1705,10 +1705,12 @@ def nc_complete(node):
     return node
 
 
-def nc_send_gate(key, node, packet):
+def nc_send_gate(key, node, packet, node_restarting=False):
     """Spec 13.5, refusal order: the send gate (notConfiguredForCrew), then the crew-channel rule
-    (notCrewChannel), then the direct-packet rule (extraChannelEnabled). `packet` =
+    (notCrewChannel), then the direct-packet rule (extraChannelEnabled), then nodeRestarting (only
+    with `node_restarting`, and it refuses every packet the first three let through). `packet` =
     {portnum, to, channel} with `to` one of broadcast / own / other. Returns the refusal or None."""
+    assert isinstance(node_restarting, bool)
     private_app = packet["portnum"] == 256
     direct = packet["to"] == "other"
     matches = nc_crew_match(key, node)
@@ -1721,6 +1723,8 @@ def nc_send_gate(key, node, packet):
         for i in range(1, 8):
             if i not in have or have[i].get("role", "DISABLED") != "DISABLED":
                 return "extraChannelEnabled"
+    if node_restarting:
+        return "nodeRestarting"
     return None
 
 
@@ -1755,14 +1759,35 @@ def nc_connect(key, node):
     return True, [{"op": "set_channel", "index": i, "role": "DISABLED"} for i in reversed(extra)]
 
 
-def nc_abort(writes, fail_at):
-    """Spec 13.4: what is sent when write `fail_at` fails."""
+def nc_abort(writes, fail_at, outcome=None):
+    """Spec 13.4: what is sent when write `fail_at` fails. `outcome` "unknown" (the commit was handed
+    over and not answered in time) gives the same `sent`; it is refused anywhere but at the commit."""
+    if outcome is not None:
+        if outcome != "unknown":
+            raise ValueError(f"outcome must be 'unknown', got {outcome!r}")
+        if writes[fail_at]["op"] != "commit_edit_settings":
+            raise ValueError("outcome is only allowed with fail_at at the commit's index")
     sent = list(writes[: fail_at + 1])
     ops = [w["op"] for w in writes]
     if "begin_edit_settings" in ops and fail_at >= ops.index("begin_edit_settings"):
         sent.append(dict(NC_REBOOT))
     assert sent.count({"op": "commit_edit_settings"}) <= (1 if writes[fail_at]["op"] == "commit_edit_settings" else 0)
     return sent
+
+
+COMMIT_WAIT_MS = 10_000  # spec 13.4, "The commit"
+
+
+def nc_commit_outcome(answer, link_lost_at_ms):
+    """Spec 13.4, "The commit": delivered when `res` is 0 and the answer came at most 10 000 ms
+    after the hand-over and, if the link was lost, not after the loss; failed for a non-zero `res`
+    under the same time conditions; unknown otherwise."""
+    if answer is None:
+        return "unknown"
+    in_time = answer["at_ms"] <= COMMIT_WAIT_MS and (link_lost_at_ms is None or answer["at_ms"] <= link_lost_at_ms)
+    if not in_time:
+        return "unknown"
+    return "delivered" if answer["res"] == 0 else "failed"
 
 
 def nc_with_planned_telemetry(node):
@@ -2263,7 +2288,7 @@ def gen_node_config():
     import copy
 
     doc = {"format": 1, "layout": "crew-only", "plan": [], "plan_errors": [], "diff": [], "connect": [],
-           "transaction_abort": [], "send_gate": [], "sos": {}, "sos_precondition": []}
+           "transaction_abort": [], "send_gate": [], "commit_outcome": [], "sos": {}, "sos_precondition": []}
     pin_a = 100000 + 4711
     owner_utf8 = "Zo\u00eb's \u2764 tracker"  # 2-byte and 3-byte sequences
 
@@ -2648,6 +2673,30 @@ def gen_node_config():
         sent_ops = [w["op"] for w in c["sent"]]
         assert "commit_edit_settings" not in sent_ops[:-2] or sent_ops[-2] == "commit_edit_settings", c["name"]
 
+    # Draft 7 (spec 13.4, "The commit"): a commit handed over and not answered in time is not a failure
+    # of the write, but the client treats it as one: the same `sent`. One duplicate of every case
+    # whose failing write is the commit, with "outcome":"unknown".
+    failed_commit = [c for c in doc["transaction_abort"]
+                     if nc_diff(bytes.fromhex(c["crew_key"]), c["options"], c["node"])[1][c["fail_at"]]["op"]
+                     == "commit_edit_settings"]
+    assert len(failed_commit) >= 4, len(failed_commit)
+    for c in failed_commit:
+        writes = nc_diff(bytes.fromhex(c["crew_key"]), c["options"], c["node"])[1]
+        assert c["name"].endswith(f"_fail_at_{c['fail_at']}") and c["fail_at"] == len(writes) - 1, c["name"]
+        unknown = dict(copy.deepcopy(c), name=c["name"][: -len(f"_fail_at_{c['fail_at']}")] + "_commit_unknown",
+                       outcome="unknown", sent=nc_abort(writes, c["fail_at"], outcome="unknown"))
+        assert unknown["sent"] == c["sent"], c["name"]
+        doc["transaction_abort"].append(unknown)
+    # The generator refuses `outcome` anywhere but at the commit (and any value but "unknown").
+    for bad_at, bad_outcome in ((0, "unknown"), (len(writes) - 2, "unknown"), (len(writes) - 1, "failed"),
+                                (len(writes) - 1, "delivered")):
+        try:
+            nc_abort(writes, bad_at, outcome=bad_outcome)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"nc_abort accepted outcome {bad_outcome!r} at {bad_at}")
+
     # Spec 13.5 send gate: PRIVATE_APP and direct packets need the crew match; own-node packets
     # and the SOS text never do; the extra-channel rule for direct packets still applies.
     packets = {
@@ -2661,13 +2710,17 @@ def gen_node_config():
         "admin_to_own_node": {"portnum": 6, "to": "own", "channel": 0},
     }
 
-    def gate(name, node, packet_name, key=K1, expect=None, complete=True):
+    def gate(name, node, packet_name, key=K1, expect=None, complete=True, restarting=None):
+        """`restarting` None leaves `node_restarting` out of the case (it means false); True or False writes it."""
         node = {"channels": (nc_complete(node) if complete else node).get("channels", [])}  # only channels matter here
         packet = packets[packet_name]
-        refusal = nc_send_gate(key, node, packet)
+        refusal = nc_send_gate(key, node, packet, bool(restarting))
         assert refusal == expect, (name, packet_name, refusal, expect)
-        doc["send_gate"].append({"name": f"{name}__{packet_name}", "crew_key": hx(key), "node": node,
-                                 "packet": packet, "refusal": refusal})
+        case = {"name": f"{name}__{packet_name}", "crew_key": hx(key), "node": node, "packet": packet}
+        if restarting is not None:
+            case["node_restarting"] = restarting
+        case["refusal"] = refusal
+        doc["send_gate"].append(case)
 
     gate_nodes = {}
     gate_nodes["crew_node"] = copy.deepcopy(good)
@@ -2757,6 +2810,116 @@ def gen_node_config():
         for c in json.load(f)["send_gate"]:
             assert nc_send_gate(bytes.fromhex(c["crew_key"]), c["node"], c["packet"]) == c["refusal"], c["name"]
             doc["send_gate"].append(c)
+
+    # Draft 7 (spec 13.4/13.5): while the node is restarting every packet other than the discard reboot is
+    # refused with nodeRestarting, the packets the send gate exempts included, but only after the other three
+    # reasons. `node_restarting` false or absent changes nothing.
+    def restarting_expect(match, packet, extra_enabled):
+        private_app, direct = packet["portnum"] == 256, packet["to"] == "other"
+        if not match and (private_app or direct):
+            return "notConfiguredForCrew"
+        if match and private_app and packet["channel"] != 0:
+            return "notCrewChannel"
+        if direct and extra_enabled:
+            return "extraChannelEnabled"
+        return "nodeRestarting"
+
+    sos_on_crew = copy.deepcopy(good)
+    sos_on_crew["channels"].append(nc_public_channel(1, "LongFast", 0))
+    sos_on_factory = copy.deepcopy(factory)
+    sos_on_factory["channels"].append(nc_public_channel(1, "LongFast", 0))
+    for node_name, node, match, extra in (
+            ("restarting_crew_node", good, True, False), ("restarting_factory_node", factory, False, False),
+            ("restarting_other_crew_node", gate_nodes["other_crew_node"], False, False),
+            ("restarting_slot0_secondary_crew_name_and_psk", gate_nodes["slot0_secondary_crew_name_and_psk"], False, False),
+            ("restarting_empty_node", {}, False, False),
+            ("restarting_crew_node_with_sos_channel", sos_on_crew, True, True),
+            ("restarting_factory_node_with_sos_channel", sos_on_factory, False, True)):
+        for packet_name, packet in packets.items():
+            gate(node_name, node, packet_name, expect=restarting_expect(match, packet, extra), restarting=True)
+    # The exempt packets, named: admin to the own node, the SOS text (TEXT_MESSAGE_APP broadcast on channel 1),
+    # PRIVATE_APP on channel 0 of a crew node, a position request. Each is allowed without the flag.
+    for packet_name in ("admin_to_own_node", "sos_text_broadcast_ch1", "envelope_broadcast_ch0",
+                        "private_app_to_own_node", "position_request_direct"):
+        gate("exempt_crew_node", good, packet_name, expect=None)
+        gate("exempt_crew_node_restarting_false", good, packet_name, expect=None, restarting=False)
+    for packet_name in ("admin_to_own_node", "sos_text_broadcast_ch1", "envelope_broadcast_ch0",
+                        "private_app_to_own_node", "position_request_direct"):
+        gate("exempt_crew_node_restarting", good, packet_name, expect="nodeRestarting", restarting=True)
+    gate("exempt_factory_node", factory, "admin_to_own_node", expect=None)
+    gate("exempt_factory_node", factory, "sos_text_broadcast_ch1", expect=None)
+    gate("exempt_factory_node_restarting", factory, "admin_to_own_node", expect="nodeRestarting", restarting=True)
+    gate("exempt_factory_node_restarting", factory, "sos_text_broadcast_ch1", expect="nodeRestarting", restarting=True)
+    # An explicit false keeps every result (a refusing and an allowed packet on a crew and a factory node).
+    gate("restarting_false", good, "envelope_broadcast_ch1", expect="notCrewChannel", restarting=False)
+    gate("restarting_false", factory, "envelope_broadcast_ch0", expect="notConfiguredForCrew", restarting=False)
+    gate("restarting_false", sos_on_crew, "position_request_direct", expect="extraChannelEnabled", restarting=False)
+    gate("restarting_false", good, "text_direct", expect=None, restarting=False)
+    gate("restarting_false", factory, "admin_to_own_node", expect=None, restarting=False)
+    # Precedence, one case each (the order is crew match, crew channel, extra channel, restarting).
+    gate("precedence", factory, "envelope_broadcast_ch0", expect="notConfiguredForCrew", restarting=True)
+    gate("precedence", good, "envelope_broadcast_ch1", expect="notCrewChannel", restarting=True)
+    gate("precedence", sos_on_crew, "private_app_direct_ch1", expect="notCrewChannel", restarting=True)
+    gate("precedence", sos_on_crew, "position_request_direct", expect="extraChannelEnabled", restarting=True)
+    gate("precedence", sos_on_factory, "text_direct", expect="notConfiguredForCrew", restarting=True)
+    gate("precedence_slot_3_missing", {**copy.deepcopy(good), "channels": [good["channels"][0]] + [
+        {"index": i, "role": "DISABLED"} for i in (1, 2, 4, 5, 6, 7)]}, "position_request_direct",
+         expect="extraChannelEnabled", complete=False, restarting=True)
+    gate("precedence_slot_3_missing", {**copy.deepcopy(good), "channels": [good["channels"][0]] + [
+        {"index": i, "role": "DISABLED"} for i in (1, 2, 4, 5, 6, 7)]}, "admin_to_own_node",
+         expect="nodeRestarting", complete=False, restarting=True)
+    gate("key_id_zero_crew_node_restarting", nc_configured_node(K0), "envelope_broadcast_ch0", key=K0,
+         expect="nodeRestarting", restarting=True)
+    gate("key_id_zero_key_on_k1_node_restarting", good, "envelope_broadcast_ch0", key=K0,
+         expect="notConfiguredForCrew", restarting=True)
+
+    # Spec 13.4, "The commit": the outcome of a handed-over commit from its answer and the link loss, in ms
+    # from the hand-over. Delivered or failed needs the answer at most 10 000 ms after the hand-over and, if
+    # the link was lost, not after the loss; everything else is unknown.
+    def commit(name, answer_at, res, lost, expect):
+        answer = None if answer_at is None else {"at_ms": answer_at, "res": res}
+        got = nc_commit_outcome(answer, lost)
+        assert got == expect, (name, got, expect)
+        doc["commit_outcome"].append({"name": name, "answer": answer, "link_lost_at_ms": lost, "outcome": got})
+
+    commit("res0_at_0", 0, 0, None, "delivered")
+    commit("res0_at_1", 1, 0, None, "delivered")
+    commit("res0_at_5000", 5000, 0, None, "delivered")
+    commit("res0_at_9999", 9999, 0, None, "delivered")
+    commit("res0_at_10000", 10000, 0, None, "delivered")
+    commit("res0_at_10001", 10001, 0, None, "unknown")
+    commit("res0_at_60000", 60000, 0, None, "unknown")
+    commit("res1_at_0", 0, 1, None, "failed")
+    commit("res1_at_5000", 5000, 1, None, "failed")
+    commit("res3_at_9999", 9999, 3, None, "failed")
+    commit("res3_at_10000", 10000, 3, None, "failed")
+    commit("res7_at_10000", 10000, 7, None, "failed")
+    commit("res7_at_10001", 10001, 7, None, "unknown")
+    commit("res1_at_10001", 10001, 1, None, "unknown")
+    commit("no_answer_no_loss", None, None, None, "unknown")
+    commit("no_answer_loss_at_0", None, None, 0, "unknown")
+    commit("no_answer_loss_at_300", None, None, 300, "unknown")
+    commit("no_answer_loss_at_10000", None, None, 10000, "unknown")
+    commit("no_answer_loss_at_20000", None, None, 20000, "unknown")
+    commit("res0_at_4000_loss_at_4000", 4000, 0, 4000, "delivered")
+    commit("res0_at_4001_loss_at_4000", 4001, 0, 4000, "unknown")
+    commit("res0_at_3999_loss_at_4000", 3999, 0, 4000, "delivered")
+    commit("res0_at_3000_loss_at_3500", 3000, 0, 3500, "delivered")
+    commit("res0_at_0_loss_at_0", 0, 0, 0, "delivered")
+    commit("res0_at_1_loss_at_0", 1, 0, 0, "unknown")
+    commit("res1_at_3000_loss_at_2999", 3000, 1, 2999, "unknown")
+    commit("res1_at_3000_loss_at_3000", 3000, 1, 3000, "failed")
+    commit("res3_at_3000_loss_at_3001", 3000, 3, 3001, "failed")
+    commit("res7_at_4001_loss_at_4000", 4001, 7, 4000, "unknown")
+    commit("res0_at_10000_loss_at_10000", 10000, 0, 10000, "delivered")
+    commit("res0_at_10000_loss_at_9999", 10000, 0, 9999, "unknown")
+    commit("res0_at_10000_loss_at_10001", 10000, 0, 10001, "delivered")
+    commit("res0_at_10001_loss_at_10001", 10001, 0, 10001, "unknown")
+    commit("res0_at_5000_loss_at_30000", 5000, 0, 30000, "delivered")
+    commit("res1_at_10000_loss_at_10000", 10000, 1, 10000, "failed")
+    commit("res1_at_10001_loss_at_20000", 10001, 1, 20000, "unknown")
+    commit("res0_at_10001_loss_at_20000", 10001, 0, 20000, "unknown")
+    commit("res0_at_0_loss_at_20000", 0, 0, 20000, "delivered")
 
     # Spec 13.6 step 1 (Draft 6): the precondition on a complete dump (all 8 slots). The crew match is not used.
     def sos_ch(**over):
@@ -2852,7 +3015,7 @@ def gen_node_config():
                 "position_precision": 0, "uplink_enabled": False, "downlink_enabled": False},
         "remove": {"op": "set_channel", "index": 1, "role": "DISABLED"},
     }
-    names = [c["name"] for k in ("plan", "plan_errors", "diff", "connect", "transaction_abort", "send_gate", "sos_precondition") for c in doc[k]]
+    names = [c["name"] for k in ("plan", "plan_errors", "diff", "connect", "transaction_abort", "send_gate", "commit_outcome", "sos_precondition") for c in doc[k]]
     assert len(names) == len(set(names))
     return doc
 
@@ -2889,6 +3052,7 @@ def main():
         f"diff {len(files['node_config.json']['diff'])} connect {len(files['node_config.json']['connect'])} "
         f"transaction_abort {len(files['node_config.json']['transaction_abort'])} "
         f"send_gate {len(files['node_config.json']['send_gate'])} "
+        f"commit_outcome {len(files['node_config.json']['commit_outcome'])} "
         f"sos_precondition {len(files['node_config.json']['sos_precondition'])}"
     )
 

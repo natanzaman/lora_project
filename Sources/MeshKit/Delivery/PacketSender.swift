@@ -78,6 +78,10 @@ public enum PacketSendError: Error, Sendable, Equatable {
     /// the SOS channel (public LongFast) must never carry an envelope (spec 13.5). Final for
     /// the caller (a caller error), no delivery attempt; MeshKit's own engine writes channel 0.
     case notCrewChannel
+    /// The node is restarting (spec 13.4: from the commit's hand-over, or a failed write inside
+    /// the transaction, until the periods defined there end): no packet is written to it but the
+    /// discard reboot. Never left the phone: not final for the caller, and no delivery attempt.
+    case nodeRestarting
 }
 
 /// What the delivery layer needs from the session: hand a packet to the node and
@@ -104,7 +108,7 @@ public protocol PacketSender: Sendable {
     func requireCrew(_ crewKey: CrewKey?) async
 
     /// What `send` would refuse `packet` with on the gate rules of spec 13.5 right now
-    /// (`notConfiguredForCrew`, `notCrewChannel`, `extraChannelEnabled`), nil if they allow it; writes
+    /// (`notConfiguredForCrew`, `notCrewChannel`, `extraChannelEnabled`, `nodeRestarting`), nil if they allow it; writes
     /// nothing. `DeliveryEngine` asks before sealing, so a text held back by the gate costs
     /// no attempt, no stored change and no update. Not a promise: the answer can change
     /// before the write, which `send` checks again. No default, for the same reason.

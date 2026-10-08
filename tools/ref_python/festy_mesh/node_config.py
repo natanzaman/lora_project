@@ -308,14 +308,20 @@ def _is_int(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def send_gate(crew_key: CrewKey, node_state: dict, packet: dict) -> str | None:
-    """Section 13.5: None (allowed), "notConfiguredForCrew", "notCrewChannel" or "extraChannelEnabled".
+def send_gate(crew_key: CrewKey, node_state: dict, packet: dict, node_restarting: bool = False) -> str | None:
+    """Section 13.5: None (allowed), "notConfiguredForCrew", "notCrewChannel", "extraChannelEnabled"
+    or "nodeRestarting".
 
     packet = {"portnum": int, "to": "broadcast"|"own"|"other", "channel": int}.
     When several rules refuse a packet the reason is, in this order: the send gate (the crew
     match does not hold), the crew-channel rule (PRIVATE_APP on a channel other than 0, only
-    where the crew match holds), the direct-packet rule.
+    where the crew match holds), the direct-packet rule, node restarting.
+    node_restarting is True while the node is restarting (section 13.4) and the packet is not
+    the discard reboot: every packet is then refused, whatever its port, to and channel (the
+    ones the other rules let through included), but only after the other three reasons.
     """
+    if not isinstance(node_restarting, bool):
+        raise TypeError("node_restarting must be a bool")
     if not isinstance(node_state, dict):
         raise TypeError("node state must be a dict")
     if not isinstance(packet, dict):
@@ -345,6 +351,9 @@ def send_gate(crew_key: CrewKey, node_state: dict, packet: dict) -> str | None:
     if direct and any(i not in channels or not _same(_CHANNEL_ROLE_ZERO, _channel_role(channels[i]))
                       for i in range(1, CHANNEL_SLOTS)):
         return "extraChannelEnabled"
+    # Node restarting: last, and for every packet (the send gate's exemptions do not apply).
+    if node_restarting:
+        return "nodeRestarting"
     return None
 
 
@@ -391,13 +400,55 @@ def sos_precondition(node_state: dict) -> str:
     return "extraChannelsPresent"
 
 
-def transaction_abort_sent(crew_key: CrewKey, options: dict, node_state: dict, fail_at: int) -> list[dict]:
-    """Section 13.4: writes sent when the write at fail_at fails."""
+def transaction_abort_sent(crew_key: CrewKey, options: dict, node_state: dict, fail_at: int,
+                           outcome: str | None = None) -> list[dict]:
+    """Section 13.4: writes sent when the write at fail_at fails.
+
+    outcome None: the write failed (a non-zero res, ...). outcome "unknown": the commit was
+    handed over and no answer came in time; only valid with fail_at at the commit's index, and
+    `sent` is the same as for a failed commit. Any other combination raises ValueError.
+    """
     _, writes = diff(crew_key, options, node_state)
     if not isinstance(fail_at, int) or isinstance(fail_at, bool) or fail_at < 0 or fail_at >= len(writes):
         raise ValueError("fail_at out of range")
+    if outcome is not None:
+        if outcome != "unknown":
+            raise ValueError(f"outcome must be 'unknown' when present, got {outcome!r}")
+        if writes[fail_at]["op"] != "commit_edit_settings":
+            raise ValueError("outcome is only valid with fail_at at the commit's index")
     sent = writes[:fail_at + 1]
     begin_index = next((i for i, op in enumerate(writes) if op["op"] == "begin_edit_settings"), None)
     if begin_index is not None and fail_at >= begin_index:
         sent.append({"op": "reboot", "seconds": 2})
     return sent
+
+
+# ---- The commit's outcome (13.4, "The commit") ------------------------------------------
+
+COMMIT_ANSWER_WINDOW_MS = 10_000
+
+
+def commit_outcome(answer: dict | None, link_lost_at_ms: int | None) -> str:
+    """Section 13.4: "delivered", "failed" or "unknown" for a commit that was handed to the node.
+
+    answer is None (no QueueStatus for the commit ever arrived) or {"at_ms", "res"}; times are
+    milliseconds from the hand-over, link_lost_at_ms is None or when the link loss was processed.
+    The answer counts only if it came at most 10 000 ms (inclusive) after the hand-over and, if
+    the link was lost, not after the loss (the same time counts). Then res 0 is delivered and any
+    other res failed; everything else is unknown (fixed at the loss or at 10 000 ms, so a later
+    answer is ignored).
+    """
+    if link_lost_at_ms is not None and (not _is_int(link_lost_at_ms) or link_lost_at_ms < 0):
+        raise ValueError(f"link_lost_at_ms must be null or a non-negative integer, got {link_lost_at_ms!r}")
+    if answer is None:
+        return "unknown"
+    if not isinstance(answer, dict) or set(answer) != {"at_ms", "res"}:
+        raise ValueError("answer must be null or an object with exactly at_ms and res")
+    at_ms, res = answer["at_ms"], answer["res"]
+    if not _is_int(at_ms) or at_ms < 0:
+        raise ValueError(f"at_ms must be a non-negative integer, got {at_ms!r}")
+    if not _is_int(res):
+        raise ValueError(f"res must be an integer, got {res!r}")
+    if at_ms > COMMIT_ANSWER_WINDOW_MS or (link_lost_at_ms is not None and at_ms > link_lost_at_ms):
+        return "unknown"
+    return "delivered" if res == 0 else "failed"

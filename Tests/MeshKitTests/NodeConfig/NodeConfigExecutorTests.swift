@@ -169,25 +169,44 @@ final class NodeConfigExecutorTests: XCTestCase {
         await rig.startAndWaitReady()
         let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
         XCTAssertEqual(report.remaining, [])
+        XCTAssertEqual(report.commitEvidence, .answered)
         XCTAssertGreaterThanOrEqual(rig.transport.connectCount, 2)
     }
 
-    func testBLEStyleCommitWithoutQueueStatusStillSucceeds() async throws {
+    /// BLE: the link drops at the commit, before its QueueStatus. That is an unknown commit (spec 13.4
+    /// "The commit"), not a success: a discard reboot is sent and its confirmation is the evidence.
+    func testBLEStyleCommitWithoutQueueStatusIsVerifiedByARebootNotAssumed() async throws {
         let (rig, executor) = await makeRig { $0.adminReboot = .dropLinkBeforeStatus }
+        let faults = MockAdminFaults(node: rig.node, failAt: nil)
+        faults.scriptReboots([], then: .answer(restartAfterMs: 2000))
+        faults.install(on: rig.transport, clock: rig.clock)
         await rig.startAndWaitReady()
         let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
         XCTAssertEqual(report.remaining, [])
         XCTAssertEqual(report.written.last, "commit_edit_settings")
+        XCTAssertEqual(report.commitEvidence, .verifiedByRestart)
+        XCTAssertEqual(Array(nodeConfigAdminNames(faults.sent).suffix(2)), ["commit", "reboot 2"])
+        XCTAssertTrue(report.isConfigured)
     }
 
-    func testNodeThatNeverRebootsIsReReadInPlace() async throws {
+    /// An answered commit with no link loss for 20 s: the node was not seen to restart, so the
+    /// commit counts as unknown from then (no "re-read in place and succeed"): a discard reboot,
+    /// and with no restart after it the commit is unconfirmed and the node marked.
+    func testAnsweredCommitWithNoRestartIsTreatedAsUnknownAndUnconfirmed() async throws {
         let (rig, executor) = await makeRig { $0.adminReboot = .never }
         await rig.startAndWaitReady()
-        let report = try await driving(rig, stepMs: 1000) { [crewKey, options] in
-            try await executor.apply(crewKey: crewKey, options: options)
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig, stepMs: 1000) { try await executor.apply(crewKey: crewKey, options: options) }
         }
-        XCTAssertEqual(report.remaining, [])
-        XCTAssertEqual(rig.node.wantConfigNonces.count, 2)
+        XCTAssertEqual(
+            error as? NodeConfigError,
+            .commitUnconfirmed(reason: "the node was not seen to restart after the commit", reboot: .deliveredNoRestartSeen))
+        XCTAssertEqual(Array(adminVariants(rig.node).suffix(2)), ["reboot 2", "reboot 2"], "repeated while the link stays up")
+        XCTAssertEqual(adminVariants(rig.node).first { $0 == "commit" || $0 == "reboot 2" }, "commit")
+        XCTAssertEqual(rig.node.wantConfigNonces.count, 1, "no re-read in place")
+        let check = try await executor.check(crewKey: crewKey, options: options)
+        XCTAssertTrue(check.transactionUnconfirmed)
+        XCTAssertFalse(check.isConfigured)
     }
 
     func testOnlyChannelChangesAreReadBackWithoutAReboot() async throws {
@@ -225,18 +244,24 @@ final class NodeConfigExecutorTests: XCTestCase {
         XCTAssertEqual(error as? NodeConfigError, .timedOut("no QueueStatus for set_channel 0"))
     }
 
-    func testManagedNodeReportsWhatStillDiffers() async throws {
+    /// A managed node ignores admin writes yet answers them: the commit is answered but the node is
+    /// never seen to restart, so it is unconfirmed (spec 13.4), not "configured" or "still differs".
+    func testManagedNodeIsReportedUnconfirmedNotConfigured() async throws {
         let (rig, executor) = await makeRig { node in
             var fw = node.firmware
             fw.isManaged = true
             node.firmware = fw
         }
         await rig.startAndWaitReady()
-        let report = try await driving(rig, stepMs: 1000) { [crewKey, options] in
-            try await executor.apply(crewKey: crewKey, options: options)
+        let error = await sessionThrownError { [crewKey, options] in
+            try await self.driving(rig, stepMs: 1000) { try await executor.apply(crewKey: crewKey, options: options) }
         }
-        XCTAssertEqual(report.remaining, report.differs)
-        XCTAssertFalse(report.isConfigured)
+        guard case NodeConfigError.commitUnconfirmed(_, let reboot)? = error as? NodeConfigError else {
+            return XCTFail("\(String(describing: error))")
+        }
+        XCTAssertEqual(reboot, .deliveredNoRestartSeen)
+        let check = try await executor.check(crewKey: crewKey, options: options)
+        XCTAssertFalse(check.isConfigured)
     }
 
     func testLicensedOwnerLosesThePskAndTheReadbackSaysSo() async throws {
@@ -606,52 +631,90 @@ final class NodeConfigExecutorTests: XCTestCase {
         XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin)
     }
 
-    /// The node commits and reboots but the commit's QueueStatus is lost: no discard
-    /// reboot, and the readback after the new handshake decides.
-    func testUnansweredCommitFollowedByARebootIsReadBackWithoutADiscard() async throws {
+    /// The node commits and reboots but the commit's QueueStatus is lost: the outcome is unknown, so
+    /// a discard reboot follows (a reboot sent twice is harmless), and only its confirmation lets
+    /// the readback decide (spec 13.4 "The commit").
+    func testUnansweredCommitFollowedByARebootIsVerifiedByASecondConfirmedReboot() async throws {
         for reboot in [MockNode.AdminReboot.inPlace, .dropLink] {
             let (rig, executor) = await makeRig { $0.adminReboot = reboot }
             let faults = MockAdminFaults(node: rig.node, failAt: Self.commitIndex, fault: .answerLost)
-            faults.install(on: rig.transport)
+            faults.scriptReboots([], then: .answer(restartAfterMs: 2000))
+            faults.install(on: rig.transport, clock: rig.clock)
             await rig.startAndWaitReady()
             let report = try await driving(rig) { [crewKey, options] in
                 try await executor.apply(crewKey: crewKey, options: options)
             }
             XCTAssertEqual(report.written.last, "commit_edit_settings", "\(reboot)")
             XCTAssertEqual(report.remaining, [], "\(reboot)")
-            XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "commit", "\(reboot): no discard reboot")
+            XCTAssertTrue(report.isConfigured, "\(reboot)")
+            XCTAssertEqual(report.commitEvidence, .verifiedByRestart, "\(reboot)")
+            XCTAssertEqual(Array(nodeConfigAdminNames(faults.sent).suffix(2)), ["commit", "reboot 2"], "\(reboot)")
             XCTAssertNil(rig.node.firmware.saved, "\(reboot): committed")
-            XCTAssertEqual(rig.node.wantConfigNonces.count, 2, "\(reboot): one handshake after the reboot")
+            XCTAssertEqual(rig.node.wantConfigNonces.count, 3, "\(reboot): the commit's restart, then the reboot's")
+            let check = try await executor.check(crewKey: crewKey, options: options)
+            XCTAssertFalse(check.transactionUnconfirmed, "\(reboot): a confirmed reboot clears the mark")
             await rig.stop()
         }
     }
 
-    /// No answer and no reboot: the outcome stays unknown, so it is reported and no
-    /// discard reboot is sent.
-    func testUnansweredCommitWithNoRebootIsUnconfirmedAndNotDiscarded() async throws {
+    /// The commit never reached the node (no answer, nothing applied): the reboot is confirmed, the
+    /// readback is the saved configuration and lists what differs. Never a success.
+    func testUnansweredCommitThatNeverArrivedIsConfirmedByRebootAndReportsWhatDiffers() async throws {
+        let (rig, executor) = await makeRig()
+        let faults = MockAdminFaults(node: rig.node, failAt: Self.commitIndex, fault: .silent)
+        faults.scriptReboots([], then: .answer(restartAfterMs: 2000))
+        faults.install(on: rig.transport, clock: rig.clock)
+        await rig.startAndWaitReady()
+        let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
+        XCTAssertEqual(report.commitEvidence, .verifiedByRestart)
+        XCTAssertFalse(report.isConfigured)
+        XCTAssertEqual(report.remaining, [
+            "lora.channel_num", "position.position_broadcast_secs", "position.broadcast_smart_minimum_distance",
+            "bluetooth.fixed_pin", "telemetry.environment_screen_enabled", "telemetry.device_telemetry_enabled",
+            "telemetry.device_update_interval",
+        ])
+        XCTAssertEqual(Array(nodeConfigAdminNames(faults.sent).suffix(2)), ["commit", "reboot 2"])
+        XCTAssertFalse(rig.node.firmware.inTransaction, "the reboot dropped the open transaction")
+        XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin)
+        // Confirmed: not marked, and the client did not retry by itself.
+        XCTAssertEqual(adminVariants(rig.node).filter { $0 == "commit" }.count, 0)
+    }
+
+    /// An unknown commit whose discard reboot is not confirmed: unconfirmed with the reboot's state,
+    /// never a success, and the node is marked.
+    func testUnansweredCommitWhoseRebootIsNotConfirmedIsUnconfirmedWithTheRebootState() async throws {
         // The node never took it, or took it (saved) and did not reboot.
-        let cases: [(MockAdminFaults.Fault, MockNode.AdminReboot, Bool)] = [
-            (.silent, .inPlace, false), (.answerLost, .never, true),
-        ]
-        for (fault, reboot, nodeCommitted) in cases {
-            let (rig, executor) = await makeRig { $0.adminReboot = reboot }
+        let cases: [(MockAdminFaults.Fault, Bool)] = [(.silent, false), (.answerLost, true)]
+        for (fault, nodeCommitted) in cases {
+            let (rig, executor) = await makeRig { $0.adminReboot = .never }
             let faults = MockAdminFaults(node: rig.node, failAt: Self.commitIndex, fault: fault)
-            faults.install(on: rig.transport)
+            faults.install(on: rig.transport, clock: rig.clock)
             await rig.startAndWaitReady()
             let error = await sessionThrownError { [crewKey, options] in
                 try await self.driving(rig, stepMs: 1000) { try await executor.apply(crewKey: crewKey, options: options) }
             }
             XCTAssertEqual(
-                error as? NodeConfigError, .commitUnconfirmed(reason: "no QueueStatus for commit_edit_settings"), "\(fault)")
-            XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "commit", "\(fault): no discard reboot")
-            XCTAssertEqual(rig.node.firmware.inTransaction, !nodeCommitted, "\(fault)")
+                error as? NodeConfigError,
+                .commitUnconfirmed(reason: "no QueueStatus for commit_edit_settings", reboot: .deliveredNoRestartSeen), "\(fault)")
+            let names = nodeConfigAdminNames(faults.sent)
+            let firstReboot = try XCTUnwrap(names.firstIndex(of: "reboot 2"), "\(fault)")
+            XCTAssertEqual(names[firstReboot - 1], "commit", "\(fault): the discard reboot follows the commit")
+            XCTAssertEqual(Set(names[firstReboot...]), ["reboot 2"], "\(fault)")
+            // The reboot dropped the open transaction of the node that never got the commit (its settings are
+            // back to what flash held); the node that did get the commit has them saved.
+            XCTAssertFalse(rig.node.firmware.inTransaction, "\(fault)")
+            XCTAssertEqual(
+                rig.node.firmware == faults.firmwareBeforeBegin, !nodeCommitted, "\(fault): which settings the node holds")
             XCTAssertEqual(rig.node.wantConfigNonces.count, 1, "\(fault): no re-read")
+            let check = try await executor.check(crewKey: crewKey, options: options)
+            XCTAssertTrue(check.transactionUnconfirmed, "\(fault)")
+            XCTAssertFalse(check.isConfigured, "\(fault)")
             await rig.stop()
         }
     }
 
-    /// The link drops at the commit and never comes back: unknown, so no discard.
-    func testCommitWhoseLinkDropsForGoodIsUnconfirmed() async throws {
+    /// The link drops at the commit and never comes back: unknown, the reboot cannot be written.
+    func testCommitWhoseLinkDropsForGoodIsUnconfirmedAndTheRebootNeverDelivered() async throws {
         let (rig, executor) = await makeRig()
         let faults = MockAdminFaults(node: rig.node, failAt: Self.commitIndex, fault: .dropLink)
         faults.onFail { [transport = rig.transport] in transport.connectError = "out of range" }
@@ -660,7 +723,10 @@ final class NodeConfigExecutorTests: XCTestCase {
         let error = await sessionThrownError { [crewKey, options] in
             try await self.driving(rig, stepMs: 1000) { try await executor.apply(crewKey: crewKey, options: options) }
         }
-        XCTAssertEqual(error as? NodeConfigError, .commitUnconfirmed(reason: "link lost"))
+        XCTAssertEqual(
+            error as? NodeConfigError,
+            .commitUnconfirmed(
+                reason: "link lost; reboot not sent: the link did not come back", reboot: .neverDelivered))
         XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "commit")
         XCTAssertTrue(rig.node.firmware.inTransaction)
     }

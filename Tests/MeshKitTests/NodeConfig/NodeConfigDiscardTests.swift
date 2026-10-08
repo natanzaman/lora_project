@@ -521,7 +521,9 @@ final class NodeConfigDiscardTests: XCTestCase {
         XCTAssertLessThan(finished - failedAt, 90_000 + 500)
     }
 
-    /// A broadcast text: something else that writes through the session while the run is going.
+    /// A broadcast text: something else that writes through the session while the run is going. It
+    /// is sent as exempt from the restart hold (only the discard reboot is, in production), since
+    /// the hold would otherwise refuse it before it ever took the write lock.
     private func otherSend(_ rig: SessionRig) -> OutgoingPacket {
         OutgoingPacket(
             portNum: Int(PortNum.textMessageApp.rawValue), payload: Data([0xB0]), to: MeshKit.broadcastNode,
@@ -543,7 +545,7 @@ final class NodeConfigDiscardTests: XCTestCase {
         // Reboots go out every 10 s; the one due at +80 s queues behind this send, which sits in the transport.
         _ = await drive(rig) { rig.clock.nowMs() >= failedAt + 75_000 }
         gate.holdTextPackets()
-        let other = Task { try? await rig.session.send(self.otherSend(rig)) }
+        let other = Task { try? await rig.session.send(self.otherSend(rig), expectingNode: rig.ownNum, isDiscardReboot: true) }
         let held = await waitReal { gate.heldCount == 1 }
         XCTAssertTrue(held)
         _ = await drive(rig) { rig.clock.nowMs() >= failedAt + 95_000 }
@@ -572,7 +574,7 @@ final class NodeConfigDiscardTests: XCTestCase {
         let failedAt = try XCTUnwrap(faults.failedAtMs)
         _ = await drive(rig) { rig.clock.nowMs() >= failedAt + 75_000 }
         gate.holdTextPackets()
-        let other = Task { try? await rig.session.send(self.otherSend(rig)) }
+        let other = Task { try? await rig.session.send(self.otherSend(rig), expectingNode: rig.ownNum, isDiscardReboot: true) }
         let held = await waitReal { gate.heldCount == 1 }
         XCTAssertTrue(held)
         _ = await drive(rig) { rig.clock.nowMs() >= failedAt + 95_000 }
@@ -602,7 +604,7 @@ final class NodeConfigDiscardTests: XCTestCase {
         // Another send takes the write lock and stays in the transport; then the node's queue fills.
         _ = await drive(rig) { rig.clock.nowMs() >= failedAt + 62_000 }
         gate.holdTextPackets()
-        let other = Task { try? await rig.session.send(self.otherSend(rig)) }
+        let other = Task { try? await rig.session.send(self.otherSend(rig), expectingNode: rig.ownNum, isDiscardReboot: true) }
         let held = await waitReal { gate.heldCount == 1 }
         XCTAssertTrue(held)
         rig.transport.emit(Fixtures.queueStatus(res: 0, free: 0, meshPacketId: 0))
@@ -681,7 +683,7 @@ final class NodeConfigDiscardTests: XCTestCase {
         let failedAt = try XCTUnwrap(faults.failedAtMs)
         _ = await drive(rig) { rig.clock.nowMs() >= failedAt + 5_000 }
         gate.holdTextPackets()
-        let other = Task { try? await rig.session.send(self.otherSend(rig)) }
+        let other = Task { try? await rig.session.send(self.otherSend(rig), expectingNode: rig.ownNum, isDiscardReboot: true) }
         let held = await waitReal { gate.heldCount == 1 }
         XCTAssertTrue(held)
         _ = await drive(rig) { rig.clock.nowMs() >= failedAt + 12_000 }  // the second reboot waits for the lock
@@ -746,8 +748,10 @@ final class NodeConfigDiscardTests: XCTestCase {
         let ended = await waitReal { applying.done.value }
         XCTAssertTrue(ended, "the run did not return after the cancel")
         guard case .failure(let error) = await applying.task.value else { return XCTFail("apply succeeded") }
-        guard case NodeConfigError.commitUnconfirmed(let reason) = error else { return XCTFail("\(error)") }
+        guard case NodeConfigError.commitUnconfirmed(let reason, let reboot) = error else { return XCTFail("\(error)") }
         XCTAssertTrue(reason.contains("cancelled"), reason)
+        XCTAssertEqual(reboot, .neverDelivered, "no reboot is written for the cancel")
+        XCTAssertFalse(nodeConfigAdminNames(faults.sent).contains("reboot 2"))
         XCTAssertFalse(reason.contains("QueueStatus"), reason)
         XCTAssertEqual(nodeConfigAdminNames(faults.sent).last, "commit", "the commit was written")
         await rig.settle()

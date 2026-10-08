@@ -266,6 +266,71 @@ final class NodeConfigCancelTests: XCTestCase {
         await run.rig.stop()
     }
 
+    /// The one reboot a cancel inside the transaction writes also holds the node: until 10 s after its
+    /// hand-over, or the next link loss (spec 13.4).
+    func testTheCancelOnceRebootHoldsTheNodeForTenSecondsAfterItsHandOver() async throws {
+        let run = await startRun(reboots: [.swallow], then: .swallow, cancelOn: onBegin)
+        let error = await finished(run)
+        guard case NodeConfigError.transactionDiscarded? = error else { return XCTFail("\(String(describing: error))") }
+        let writtenAt = try XCTUnwrap(run.faults.reboots.first).atMs
+        // The reboot returned between `writtenAt` and one driver step later.
+        var refusal = await probe(run.rig)
+        XCTAssertEqual(refusal, .nodeRestarting)
+        await run.rig.advance(max(0, writtenAt + 9_999 - run.rig.clock.nowMs()))
+        refusal = await probe(run.rig)
+        XCTAssertEqual(refusal, .nodeRestarting)
+        await run.rig.advance(300 + 1)
+        refusal = await probe(run.rig)
+        XCTAssertNil(refusal)
+        let check = try await run.executor.check(crewKey: crewKey, options: options)
+        XCTAssertTrue(check.transactionUnconfirmed, "a cancelled discard marks the node")
+        await run.rig.stop()
+    }
+
+    /// The hold after a cancelled discard counts from the later of the last reboot's hand-over and the
+    /// answer to the last delivered one (spec 13.4): reboot 1 was answered, reboot 2 is handed over
+    /// 10 s later and unanswered when the cancel comes, so the node stays held until 10 s after reboot 2.
+    func testTheHoldCountsFromTheLastHandOverWhenItIsLaterThanTheLastAnswer() async throws {
+        let run = await startRun(failAt: 2, reboots: [.answer(restartAfterMs: nil), .swallow], then: .swallow)
+        let second = await drive(run.rig) { run.faults.reboots.count == 2 }
+        XCTAssertTrue(second)
+        let firstAnswer = run.faults.reboots[0].atMs
+        let secondWrite = run.faults.reboots[1].atMs
+        XCTAssertGreaterThanOrEqual(secondWrite - firstAnswer, 10_000)
+        run.cancel()
+        let error = await finished(run)
+        guard case NodeConfigError.transactionDiscarded(_, let reason, let reboot)? = error else {
+            return XCTFail("\(String(describing: error))")
+        }
+        XCTAssertEqual(reboot, .deliveredNoRestartSeen)
+        XCTAssertTrue(reason.contains("cancelled"), reason)
+        // 10 s after the answer to reboot 1 is already past; 10 s after reboot 2's hand-over is not.
+        var refusal = await probe(run.rig)
+        XCTAssertEqual(refusal, .nodeRestarting)
+        await run.rig.advance(max(0, secondWrite + 9_999 - run.rig.clock.nowMs()))
+        refusal = await probe(run.rig)
+        XCTAssertEqual(refusal, .nodeRestarting)
+        await run.rig.advance(300 + 1)
+        refusal = await probe(run.rig)
+        XCTAssertNil(refusal)
+        await run.rig.stop()
+    }
+
+    /// With the link lost first, no hold remains.
+    func testTheCancelOnceRebootsHoldEndsAtTheNextLinkLoss() async throws {
+        let run = await startRun(reboots: [.swallow], then: .swallow, cancelOn: onBegin)
+        let error = await finished(run)
+        guard case NodeConfigError.transactionDiscarded? = error else { return XCTFail("\(String(describing: error))") }
+        var refusal = await probe(run.rig)
+        XCTAssertEqual(refusal, .nodeRestarting)
+        run.rig.transport.simulateDrop(reason: "the restart")
+        let ended = await eventually { await self.probe(run.rig) == nil }
+        XCTAssertTrue(ended)
+        refusal = await probe(run.rig)
+        XCTAssertNil(refusal)
+        await run.rig.stop()
+    }
+
     /// The same cancel with a node that answers the reboot: delivered when the answer is in the
     /// snapshot as the cancel is handled, otherwise written with the answer not awaited. Either
     /// way the node restarts on its own and the transaction is gone.
@@ -365,7 +430,8 @@ final class NodeConfigCancelTests: XCTestCase {
     }
 
     /// The commit sits in the transport with its answer lost: the outcome is unknown, so the
-    /// report is the commit-unconfirmed one with the cancel as the reason, and no discard reboot.
+    /// report is the commit-unconfirmed one with the cancel as the reason, and no discard reboot
+    /// is written for the cancel (spec 13.4 "Cancelling").
     func testCancelWithAnUnknownCommitOutcomeIsUnconfirmedAndWritesNoReboot() async throws {
         let gate = SendGate()
         let run = await startRun(sendGate: gate, failAt: 6, fault: .answerLost, node: { $0.node.adminReboot = .never })
@@ -380,10 +446,84 @@ final class NodeConfigCancelTests: XCTestCase {
         run.cancel()
         gate.releaseAll()
         let error = await finished(run)
-        guard case NodeConfigError.commitUnconfirmed(let reason)? = error else { return XCTFail("\(String(describing: error))") }
-        XCTAssertTrue(reason.contains("cancelled"), reason)
+        guard case NodeConfigError.commitUnconfirmed(let reason, let reboot)? = error else {
+            return XCTFail("\(String(describing: error))")
+        }
+        XCTAssertTrue(reason.contains("run cancelled"), reason)
+        XCTAssertEqual(reboot, .neverDelivered)
         XCTAssertTrue(run.faults.reboots.isEmpty, "a discard reboot after a commit of unknown outcome")
+        // The node may be restarting by itself: held for 10 s after the commit's hand-over (spec 13.4).
+        let handedOver = try XCTUnwrap(run.faults.failedAtMs)
+        var refusal = await probe(run.rig)
+        XCTAssertEqual(refusal, .nodeRestarting)
+        await run.rig.advance(max(0, handedOver + 9_999 - run.rig.clock.nowMs()))
+        refusal = await probe(run.rig)
+        XCTAssertEqual(refusal, .nodeRestarting)
+        await run.rig.advance(1_000)
+        refusal = await probe(run.rig)
+        XCTAssertNil(refusal)
+        let check = try await run.executor.check(crewKey: crewKey, options: options)
+        XCTAssertTrue(check.transactionUnconfirmed, "marked unconfirmed")
         await run.rig.stop()
+    }
+
+    /// Cancelled while the discard that follows an unknown commit is pending: it is abandoned like any
+    /// cancelled discard, and a reboot already delivered stays reported as delivered.
+    func testCancelWhileTheDiscardOfAnUnknownCommitIsPendingKeepsTheDeliveredRebootState() async throws {
+        let run = await startRun(
+            failAt: 6, fault: .silent, reboots: [.answer(restartAfterMs: nil)], then: .answer(restartAfterMs: nil))
+        let first = await drive(run.rig) { run.faults.reboots.count == 1 }
+        XCTAssertTrue(first, "the commit never became unknown")
+        await run.rig.settle(ms: 100)
+        run.cancel()
+        let error = await finished(run)
+        guard case NodeConfigError.commitUnconfirmed(let reason, let reboot)? = error else {
+            return XCTFail("\(String(describing: error))")
+        }
+        XCTAssertEqual(reboot, .deliveredNoRestartSeen)
+        XCTAssertTrue(reason.contains("run cancelled"), reason)
+        XCTAssertEqual(run.faults.reboots.count, 1, "nothing written after the cancel")
+        await run.rig.stop()
+    }
+
+    /// A cancel after the commit was answered and before the node was seen to restart: the run stops
+    /// waiting (no readback), the node is marked unconfirmed and held; its restart clears both.
+    func testCancelAfterADeliveredCommitMarksTheNodeUntilItsRestartIsSeen() async throws {
+        let run = await startRun(restartMs: 7_000)
+        let committed = await eventually { nodeConfigAdminNames(run.faults.sent).last == "commit" }
+        XCTAssertTrue(committed)
+        await run.rig.settle(ms: 100)
+        XCTAssertFalse(run.done.value, "waiting for the node to go down")
+        run.cancel()
+        let ended = await eventually { run.done.value }
+        XCTAssertTrue(ended)
+        guard case .failure(let error)? = run.outcome.value else { return XCTFail("\(String(describing: run.outcome.value))") }
+        XCTAssertTrue(error is CancellationError, "\(error)")
+        XCTAssertTrue(run.faults.reboots.isEmpty, "no reboot for a delivered commit")
+        let wants = Fixtures.wantConfigIds(in: run.rig.sentToRadio).count
+        XCTAssertEqual(wants, 1, "no readback")
+        var refusal = await probe(run.rig)
+        XCTAssertEqual(refusal, .nodeRestarting, "the node is about to restart")
+        let marked = try await run.executor.check(crewKey: crewKey, options: options)
+        XCTAssertTrue(marked.transactionUnconfirmed)
+        XCTAssertFalse(marked.isConfigured)
+
+        // The node restarts 7 s after the commit: link loss, then the next handshake.
+        let back = await drive(run.rig) { run.rig.transport.connectCount >= 2 }
+        XCTAssertTrue(back)
+        await run.rig.waitReady()
+        let cleared = await eventually {
+            let report = try? await run.executor.check(crewKey: self.crewKey, options: self.options)
+            return report?.transactionUnconfirmed == false
+        }
+        XCTAssertTrue(cleared, "the restart clears the mark")
+        refusal = await probe(run.rig)
+        XCTAssertNil(refusal)
+        await run.rig.stop()
+    }
+
+    private func probe(_ rig: SessionRig) async -> PacketSendError? {
+        await rig.session.sendRefusal(for: OutgoingPacket(payload: Data([1]), to: MeshKit.broadcastNode))
     }
 
     // MARK: While a discard is pending

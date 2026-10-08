@@ -95,19 +95,24 @@ final class NodeConfigVectorTests: XCTestCase {
         // Draft 6 (N16): an envelope on channel 1 of a crew node is a crew-channel refusal.
         let ch1 = try XCTUnwrap(cases.first { (try? Self.string($0, "name")) == "crew_node__envelope_broadcast_ch1" })
         XCTAssertTrue(Self.same(ch1["refusal"] ?? .null, .string("notCrewChannel")), "the vectors predate spec Draft 6")
+        var restarting = 0
         for c in cases {
             let name = try Self.string(c, "name")
             let (state, packet, expected) = try Self.sendGateCase(c)
+            if packet.nodeRestarting { restarting += 1 }
             let refusal = state.sendRefusal(
                 crew: CrewChannelIdentity(crewKey: try Self.key(c)), portNum: packet.portNum, target: packet.target,
-                channel: packet.channel)
+                channel: packet.channel, nodeRestarting: packet.nodeRestarting)
             XCTAssertEqual(refusal.map { "\($0)" }, expected, name)
-            // A client with no crew is not gated: only the direct-packet rule can refuse.
+            // A client with no crew is not gated: only the direct-packet rule (and a restarting node) can refuse.
             let ungated = state.sendRefusal(
-                crew: nil, portNum: packet.portNum, target: packet.target, channel: packet.channel)
+                crew: nil, portNum: packet.portNum, target: packet.target, channel: packet.channel,
+                nodeRestarting: packet.nodeRestarting)
             let direct = packet.target == .other && state.mayHaveExtraChannels
-            XCTAssertEqual(ungated.map { "\($0)" }, direct ? "extraChannelEnabled" : nil, name)
+            XCTAssertEqual(
+                ungated.map { "\($0)" }, direct ? "extraChannelEnabled" : packet.nodeRestarting ? "nodeRestarting" : nil, name)
         }
+        XCTAssertGreaterThan(restarting, 0, "the vectors predate spec Draft 7 (node_restarting)")
     }
 
     /// The same cases through a real `Session` over `MockNode`: a refused packet never
@@ -126,6 +131,7 @@ final class NodeConfigVectorTests: XCTestCase {
             rig.node.firmware = MockFirmware(state: state)
             await rig.session.requireCrew(try Self.key(c))
             await rig.startAndWaitReady()
+            if packet.nodeRestarting { await rig.session.holdSends(node: Fixtures.ownNodeNum) }
             let to: UInt32
             switch packet.target {
             case .broadcast: to = MeshKit.broadcastNode
@@ -145,7 +151,7 @@ final class NodeConfigVectorTests: XCTestCase {
 
     private static func sendGateCase(
         _ c: [String: J]
-    ) throws -> (NodeConfigState, (portNum: Int, target: SendGateTarget, channel: UInt32), String?) {
+    ) throws -> (NodeConfigState, (portNum: Int, target: SendGateTarget, channel: UInt32, nodeRestarting: Bool), String?) {
         let name = try string(c, "name")
         let state = try Self.state(try object(c, "node"), case: name)
         let p = try object(c, "packet")
@@ -162,7 +168,13 @@ final class NodeConfigVectorTests: XCTestCase {
         case .string(let s)?: expected = s
         default: throw Failure("\(name): refusal")
         }
-        return (state, (try int(p, "portnum"), target, UInt32(try int(p, "channel"))), expected)
+        let restarting: Bool
+        switch c["node_restarting"] {
+        case nil: restarting = false
+        case .bool(let value)?: restarting = value
+        default: throw Failure("\(name): node_restarting")
+        }
+        return (state, (try int(p, "portnum"), target, UInt32(try int(p, "channel")), restarting), expected)
     }
 
     func testConnectThroughTheExecutor() async throws {
@@ -197,6 +209,7 @@ final class NodeConfigVectorTests: XCTestCase {
     func testTransactionAbort() throws {
         let cases = try Self.objects(try loadDoc(), "transaction_abort")
         XCTAssertGreaterThanOrEqual(cases.count, 21)
+        var unknown = 0
         for c in cases {
             let name = try Self.string(c, "name")
             let plan = try NodeConfigPlan(crewKey: try Self.key(c), options: try Self.options(c))
@@ -204,7 +217,48 @@ final class NodeConfigVectorTests: XCTestCase {
             let failAt = try Self.int(c, "fail_at")
             XCTAssertLessThan(failAt, diff.writes.count, name)
             try Self.compare(diff.sent(failingAt: failAt), try Self.array(c, "sent"), case: name)
+            if try Self.isUnknownOutcome(c) {
+                unknown += 1
+                XCTAssertEqual(diff.writes[failAt], .commitEditSettings, "\(name): only the commit can be unknown")
+            }
         }
+        XCTAssertGreaterThan(unknown, 0, "the vectors predate spec Draft 7 (outcome unknown)")
+    }
+
+    /// `"outcome":"unknown"` (the only value) on a `transaction_abort` case: the commit was handed over
+    /// and no answer came in time (spec 10).
+    private static func isUnknownOutcome(_ c: [String: J]) throws -> Bool {
+        switch c["outcome"] {
+        case nil: return false
+        case .string("unknown")?: return true
+        default: throw Failure("outcome")
+        }
+    }
+
+    /// Spec 13.4 "The commit": the verdict from the answer and the link loss, on the pure function.
+    func testCommitOutcome() throws {
+        let cases = try Self.objects(try loadDoc(), "commit_outcome")
+        XCTAssertGreaterThanOrEqual(cases.count, 30)
+        var seen = Set<String>()
+        for c in cases {
+            let name = try Self.string(c, "name")
+            var answer: (atMs: Int64, res: Int32)?
+            switch c["answer"] {
+            case .null?: answer = nil
+            case .object(let a)?: answer = (Int64(try Self.int(a, "at_ms")), Int32(try Self.int(a, "res")))
+            default: throw Failure("\(name): answer")
+            }
+            let lost: Int64?
+            switch c["link_lost_at_ms"] {
+            case .null?: lost = nil
+            case .int(let v)?: lost = v
+            default: throw Failure("\(name): link_lost_at_ms")
+            }
+            let expected = try Self.string(c, "outcome")
+            seen.insert(expected)
+            XCTAssertEqual(NodeConfigExecutor.commitOutcome(answer: answer, linkLostAtMs: lost).rawValue, expected, name)
+        }
+        XCTAssertEqual(seen, ["delivered", "failed", "unknown"])
     }
 
     /// The executor sends exactly `sent`, never commits a partial transaction, and the
@@ -226,15 +280,23 @@ final class NodeConfigVectorTests: XCTestCase {
             rig.node.adminReboot = .dropLink
             rig.node.adminRebootDelayMs = 2000
             rig.node.firmware = MockFirmware(state: state)
-            let faults = MockAdminFaults(node: rig.node, failAt: failAt, fault: .reject(3))
+            // An unknown commit: handed over, no answer (the node never got it).
+            let unknown = try Self.isUnknownOutcome(c)
+            let faults = MockAdminFaults(node: rig.node, failAt: failAt, fault: unknown ? .silent : .reject(3))
             faults.install(on: rig.transport)
             await rig.startAndWaitReady()
             let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
+            var report: NodeConfigReport?
             let error = await sessionThrownError {
-                try await nodeConfigDriving(rig) { try await executor.apply(crewKey: key, options: options) }
+                report = try await nodeConfigDriving(rig) { try await executor.apply(crewKey: key, options: options) }
             }
             try Self.compareAdmin(faults.sent, try Self.array(c, "sent"), case: name)
-            if failed.isChannelWrite {
+            if unknown {
+                // A confirmed reboot after an unknown commit: the readback decides, evidence is the restart.
+                XCTAssertNil(error, name)
+                XCTAssertEqual(report?.commitEvidence, .verifiedByRestart, name)
+                XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin, "\(name): the transaction was not discarded")
+            } else if failed.isChannelWrite {
                 XCTAssertEqual(error as? NodeConfigError, .writeRejected(step: failed.label, code: 3), name)
             } else {
                 XCTAssertEqual(

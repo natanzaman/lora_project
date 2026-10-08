@@ -52,7 +52,7 @@ class CrewKeyCheckerTests(unittest.TestCase):
 
 def node_config_doc(**over) -> dict:
     doc = {"format": 1, "layout": "crew-only", "plan": [], "plan_errors": [], "diff": [], "connect": [],
-           "transaction_abort": [], "send_gate": [], "sos": {"add": nc.sos_add_op(), "remove": nc.sos_remove_op()},
+           "transaction_abort": [], "send_gate": [], "commit_outcome": [], "sos": {"add": nc.sos_add_op(), "remove": nc.sos_remove_op()},
            "sos_precondition": []}
     doc.update(over)
     return doc
@@ -106,6 +106,118 @@ class NodeConfigCheckerTests(unittest.TestCase):
         case = sos_pre_case("ok")
         case["extra"] = 1
         self.assertTrue(run_node_config(node_config_doc(sos_precondition=[case])).failures)
+
+
+def restarting_gate_case(refusal, restarting=True) -> dict:
+    case = gate_case(refusal, channel=0)
+    case["packet"] = {"portnum": 6, "to": "own", "channel": 0}
+    if restarting is not None:
+        case["node_restarting"] = restarting
+    return case
+
+
+def abort_case(fail_at: int, outcome=None, **over) -> dict:
+    """A crew-channel node that lacks the rest of the plan; `COMMIT_AT` is the commit's index (-1: the last write)."""
+    node = {"channels": [{"index": 0, "role": "PRIMARY", "name": KEY.channel_name,
+                          "psk": KEY.channel_psk.hex(), "has_module_settings": True, "position_precision": 32,
+                          "uplink_enabled": False, "downlink_enabled": False}]}
+    options = {"ble_pin": 104711}  # check-secrets: allow
+    _, writes = nc.diff(KEY, options, node)
+    fail_at = fail_at % len(writes)
+    sent = writes[:fail_at + 1] + [{"op": "reboot", "seconds": 2}]
+    case = {"name": "a", "crew_key": RAW.hex(), "options": options, "node": node, "fail_at": fail_at, "sent": sent}
+    if outcome is not None:
+        case["outcome"] = outcome
+    case.update(over)
+    return case
+
+
+def commit_case(answer, lost, outcome, name="c") -> dict:
+    return {"name": name, "answer": answer, "link_lost_at_ms": lost, "outcome": outcome}
+
+
+class NodeRestartingCheckerTests(unittest.TestCase):
+    def test_node_restarting_true_false_and_absent(self) -> None:
+        for case in (restarting_gate_case("nodeRestarting", True), restarting_gate_case(None, False),
+                     restarting_gate_case(None, None)):
+            self.assertEqual(run_node_config(node_config_doc(send_gate=[case])).failures, [], case)
+
+    def test_wrong_answers_fail(self) -> None:
+        for case in (restarting_gate_case(None, True), restarting_gate_case("nodeRestarting", False),
+                     restarting_gate_case("nodeRestarting", None)):
+            self.assertTrue(run_node_config(node_config_doc(send_gate=[case])).failures, case)
+
+    def test_node_restarting_must_be_a_bool(self) -> None:
+        for bad in (1, 0, "true", None):
+            case = restarting_gate_case("nodeRestarting", bad)
+            self.assertTrue(run_node_config(node_config_doc(send_gate=[case])).failures, bad)
+
+    def test_unknown_key_still_rejected(self) -> None:
+        case = restarting_gate_case("nodeRestarting")
+        case["extra"] = 1
+        self.assertTrue(run_node_config(node_config_doc(send_gate=[case])).failures)
+
+
+class TransactionAbortOutcomeCheckerTests(unittest.TestCase):
+    def failures(self, *cases: dict) -> list:
+        return run_node_config(node_config_doc(transaction_abort=list(cases))).failures
+
+    def test_failed_commit_and_unknown_commit_have_the_same_sent(self) -> None:
+        failed, unknown = abort_case(-1), abort_case(-1, "unknown", name="b")
+        self.assertEqual(failed["sent"], unknown["sent"])
+        self.assertEqual(self.failures(failed, unknown), [])
+
+    def test_unknown_outcome_with_a_wrong_sent_fails(self) -> None:
+        bad = abort_case(-1, "unknown")
+        bad["sent"] = bad["sent"][:-1]
+        self.assertTrue(self.failures(bad))
+
+    def test_outcome_not_at_the_commit_is_invalid(self) -> None:
+        for fail_at in (0, 1, -2):
+            self.assertTrue(self.failures(abort_case(fail_at, "unknown")), fail_at)
+            self.assertEqual(self.failures(abort_case(fail_at)), [], fail_at)
+
+    def test_only_unknown_is_a_valid_outcome(self) -> None:
+        for outcome in ("failed", "delivered", "Unknown", "", True):
+            case = abort_case(-1)
+            case["outcome"] = outcome
+            self.assertTrue(self.failures(case), outcome)
+
+
+class CommitOutcomeCheckerTests(unittest.TestCase):
+    def failures(self, *cases: dict) -> list:
+        return run_node_config(node_config_doc(commit_outcome=list(cases))).failures
+
+    def test_correct_cases_pass(self) -> None:
+        self.assertEqual(self.failures(
+            commit_case({"at_ms": 10000, "res": 0}, None, "delivered", "a"),
+            commit_case({"at_ms": 10001, "res": 0}, None, "unknown", "b"),
+            commit_case({"at_ms": 5000, "res": 7}, None, "failed", "c"),
+            commit_case(None, 300, "unknown", "d"),
+            commit_case({"at_ms": 4000, "res": 0}, 4000, "delivered", "e"),
+            commit_case({"at_ms": 4001, "res": 0}, 4000, "unknown", "f")), [])
+
+    def test_wrong_outcome_fails(self) -> None:
+        for case in (commit_case({"at_ms": 10001, "res": 0}, None, "delivered"),
+                     commit_case({"at_ms": 5000, "res": 3}, None, "delivered"),
+                     commit_case({"at_ms": 4001, "res": 0}, 4000, "delivered"),
+                     commit_case(None, None, "failed")):
+            self.assertTrue(self.failures(case), case)
+
+    def test_malformed_cases_fail(self) -> None:
+        for case in (commit_case({"at_ms": 1, "res": 0}, None, "maybe"),
+                     commit_case({"at_ms": 1}, None, "unknown"),
+                     commit_case({"at_ms": 1, "res": "0"}, None, "delivered"),
+                     commit_case({"at_ms": 1, "res": 0}, "5", "delivered"),
+                     {"name": "c", "answer": None, "outcome": "unknown"},
+                     dict(commit_case(None, None, "unknown"), extra=1)):
+            self.assertTrue(self.failures(case), case)
+
+    def test_family_is_required(self) -> None:
+        doc = node_config_doc()
+        del doc["commit_outcome"]
+        with self.assertRaises(cv.FormatError):
+            run_node_config(doc)
 
 
 class CaseNameTests(unittest.TestCase):

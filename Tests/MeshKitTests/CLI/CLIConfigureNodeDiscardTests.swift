@@ -44,7 +44,8 @@ final class CLIConfigureNodeDiscardTests: XCTestCase {
     /// refused and whose discard reboot is scripted; returns the exit status and output.
     private func run(
         restartsAfterMs: Int64? = 2000, reboots: [MockAdminFaults.RebootAction] = [],
-        then rest: MockAdminFaults.RebootAction? = nil, interruptAfterFirstReboot: Bool = false
+        then rest: MockAdminFaults.RebootAction? = nil, interruptAfterFirstReboot: Bool = false,
+        failAt: Int = 1, fault: MockAdminFaults.Fault = .reject(3)
     ) async throws -> (status: Int32, stdout: String, stderr: String, faults: MockAdminFaults, node: MockNode) {
         let clock = ManualClock()
         let transport = MockTransport()
@@ -62,8 +63,8 @@ final class CLIConfigureNodeDiscardTests: XCTestCase {
                 transport?.emit(replies)
             }
         }
-        // set_channel 0, begin (refused).
-        let faults = MockAdminFaults(node: node, failAt: 1, fault: .reject(3))
+        // set_channel 0, begin (refused); `failAt` 6 is the commit.
+        let faults = MockAdminFaults(node: node, failAt: failAt, fault: fault)
         faults.scriptReboots(reboots, then: rest)
         faults.install(on: transport, clock: clock)
 
@@ -134,6 +135,78 @@ final class CLIConfigureNodeDiscardTests: XCTestCase {
         XCTAssertFalse(r.stderr.contains("The node rebooted"), r.stderr)
         XCTAssertFalse(r.stderr.contains("reached the node but"), r.stderr)
         XCTAssertEqual(r.stderr.components(separatedBy: "may still hold the open transaction").count - 1, 1, r.stderr)
+    }
+
+    // MARK: An unknown commit (spec 13.4 "The commit")
+
+    private static let commitIndex = 6
+
+    /// No answer to the commit, then a confirmed reboot: the readback is the saved configuration. A
+    /// commit that never arrived shows as differing ids, not as a success.
+    func testUnknownCommitConfirmedByRebootSaysSoAndShowsWhatStillDiffers() async throws {
+        let r = try await run(then: .answer(restartAfterMs: 2000), failAt: Self.commitIndex, fault: .silent)
+        XCTAssertEqual(r.status, 1, r.stderr)
+        XCTAssertTrue(r.stdout.contains("commit: no answer from the node; a discard reboot was confirmed"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("readback: still differs:"), r.stdout)
+        XCTAssertFalse(r.stdout.contains("readback: configured"), r.stdout)
+        XCTAssertEqual(nodeConfigAdminNames(r.faults.sent).suffix(2), ["commit", "reboot 2"])
+    }
+
+    /// No answer and the reboot not confirmed: the reboot's state, unsaved values until a power cycle,
+    /// and the mark.
+    func testUnknownCommitWithNoConfirmedRebootSaysTheRebootStateAndThePowerCycle() async throws {
+        let r = try await run(
+            restartsAfterMs: nil, then: .answer(restartAfterMs: nil), failAt: Self.commitIndex, fault: .silent)
+        XCTAssertEqual(r.status, 1, r.stderr)
+        XCTAssertTrue(r.stderr.contains("commit_edit_settings was sent but its outcome is not confirmed"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("A discard reboot reached the node but it was not seen to restart"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("may hold unsaved values until it is power cycled"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("marked unconfirmed"), r.stderr)
+        XCTAssertFalse(r.stdout.contains("readback: configured"), r.stdout)
+        XCTAssertGreaterThan(r.faults.reboots.count, 1, "repeated while the link stayed up")
+        XCTAssertFalse(r.stderr.contains(String(pin)) || r.stdout.contains(String(pin)))
+    }
+
+    /// Ctrl-C while the discard of an unknown commit is pending: the user still hears about the node.
+    func testInterruptDuringTheDiscardOfAnUnknownCommitTellsThePowerCycle() async throws {
+        let r = try await run(
+            restartsAfterMs: nil, then: .answer(restartAfterMs: nil), interruptAfterFirstReboot: true,
+            failAt: Self.commitIndex, fault: .silent)
+        XCTAssertEqual(r.status, 1, r.stderr)
+        XCTAssertTrue(r.stderr.contains("interrupted"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("commit_edit_settings was sent but its outcome is not confirmed"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("power cycled"), r.stderr)
+        XCTAssertFalse(r.stderr.contains("run --check-only to see the node's state"), r.stderr)
+    }
+
+    func testCommitUnconfirmedMessagesNameEveryRebootState() {
+        for (state, expected) in [
+            (NodeConfigRebootState.confirmed, "The discard reboot after it was confirmed"),
+            (.deliveredNoRestartSeen, "reached the node but it was not seen to restart"),
+            (.neverDelivered, "No discard reboot reached the node"),
+        ] {
+            let text = CLIConfigureNodeCommand.describe(.commitUnconfirmed(reason: "link lost", reboot: state))
+            XCTAssertTrue(text.contains(expected), text)
+            XCTAssertTrue(text.contains("link lost"), text)
+            XCTAssertTrue(text.contains("unsaved values"), text)
+            XCTAssertTrue(text.contains("marked unconfirmed"), text)
+        }
+    }
+
+    func testJSONCarriesTheCommitAndTransactionFields() throws {
+        let report = NodeConfigReport(
+            written: ["commit_edit_settings"], commitEvidence: .verifiedByRestart, transactionPending: false,
+            transactionUnconfirmed: true)
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(CLIConfigureNodeCommand.json(report).utf8)) as? [String: Any])
+        XCTAssertEqual(json["commitEvidence"] as? String, "verifiedByRestart")
+        XCTAssertEqual(json["transactionPending"] as? Bool, false)
+        XCTAssertEqual(json["transactionUnconfirmed"] as? Bool, true)
+        XCTAssertEqual(json["configured"] as? Bool, false)
+        let plain = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(CLIConfigureNodeCommand.json(NodeConfigReport()).utf8)) as? [String: Any])
+        XCTAssertNil(plain["commitEvidence"])
+        XCTAssertEqual(plain["configured"] as? Bool, true)
     }
 
     /// Ctrl-C during the discard: the user hears about the node that may still hold the open

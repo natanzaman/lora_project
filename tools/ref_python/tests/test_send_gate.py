@@ -215,5 +215,56 @@ class InputValidationTests(unittest.TestCase):
         self.assertEqual(node, before)
 
 
+def restarting(node: dict, packet: dict, key: CrewKey = KEY):
+    return nc.send_gate(key, node, packet, node_restarting=True)
+
+
+class NodeRestartingTests(unittest.TestCase):
+    """Draft 7: nodeRestarting refuses every packet, but is checked last."""
+
+    ALL_PACKETS = (pkt(PRIVATE_APP, "broadcast"), pkt(PRIVATE_APP, "own"), pkt(PRIVATE_APP, "other"),
+                   pkt(PRIVATE_APP, "broadcast", 1), pkt(TEXT, "broadcast", 1), pkt(TEXT, "broadcast"),
+                   pkt(TEXT, "other"), pkt(POSITION, "other"), pkt(ADMIN, "own"), pkt(255, "broadcast", 7))
+
+    def test_default_and_false_change_nothing(self) -> None:
+        nodes = (node_of(crew_slot0()), node_of(crew_slot0(), **{"1": "SECONDARY"}), node_of(crew_slot0(OTHER)), {})
+        for node in nodes:
+            for packet in self.ALL_PACKETS:
+                plain = gate(node, packet)
+                self.assertEqual(nc.send_gate(KEY, node, packet, False), plain, packet)
+                self.assertEqual(nc.send_gate(KEY, node, packet, node_restarting=False), plain, packet)
+
+    def test_exempt_packets_are_refused_while_restarting(self) -> None:
+        for node in (node_of(crew_slot0()), node_of(slot(0, "PRIMARY", psk="01")), {}):
+            for packet in (pkt(ADMIN, "own"), pkt(TEXT, "broadcast", 1), pkt(TEXT, "own")):
+                self.assertIsNone(gate(node, packet))
+                self.assertEqual(restarting(node, packet), "nodeRestarting", (node, packet))
+        crew = node_of(crew_slot0())
+        for packet in (pkt(PRIVATE_APP, "broadcast"), pkt(PRIVATE_APP, "own"), pkt(POSITION, "other")):
+            self.assertIsNone(gate(crew, packet))
+            self.assertEqual(restarting(crew, packet), "nodeRestarting", packet)
+
+    def test_other_reasons_come_first(self) -> None:
+        crew, foreign = node_of(crew_slot0()), node_of(crew_slot0(OTHER))
+        sos = node_of(crew_slot0(), **{"1": "SECONDARY"})
+        self.assertEqual(restarting(foreign, pkt(PRIVATE_APP, "broadcast")), NOT_CONFIGURED)
+        self.assertEqual(restarting(foreign, pkt(TEXT, "other")), NOT_CONFIGURED)
+        self.assertEqual(restarting({}, pkt(POSITION, "other")), NOT_CONFIGURED)
+        self.assertEqual(restarting(crew, pkt(PRIVATE_APP, "broadcast", 1)), NOT_CREW_CHANNEL)
+        self.assertEqual(restarting(sos, pkt(PRIVATE_APP, "other", 1)), NOT_CREW_CHANNEL)
+        self.assertEqual(restarting(sos, pkt(POSITION, "other")), EXTRA)
+        self.assertEqual(restarting(sos, pkt(TEXT, "broadcast", 1)), "nodeRestarting")
+
+    def test_missing_slot_counts_as_enabled_for_direct_packets(self) -> None:
+        node = {"channels": [crew_slot0()] + [slot(i) for i in (1, 2, 4, 5, 6, 7)]}
+        self.assertEqual(restarting(node, pkt(POSITION, "other")), EXTRA)
+        self.assertEqual(restarting(node, pkt(POSITION, "broadcast")), "nodeRestarting")
+
+    def test_flag_must_be_a_bool(self) -> None:
+        for bad in (1, 0, None, "true"):
+            with self.assertRaises(TypeError, msg=bad):
+                nc.send_gate(KEY, node_of(crew_slot0()), pkt(TEXT, "own"), bad)
+
+
 if __name__ == "__main__":
     unittest.main()

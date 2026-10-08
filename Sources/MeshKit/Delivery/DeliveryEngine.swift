@@ -627,13 +627,15 @@ public actor DeliveryEngine {
         return try await withTaskCancellationHandler { try await send.value } onCancel: { send.cancel() }
     }
 
-    /// Whether the sender's send gate refuses an envelope broadcast now (spec 13.5). Nothing is
-    /// written. Any other answer is left to `send` itself, which checks again at the write.
+    /// Whether the sender holds an envelope broadcast back now: the send gate or a restarting node
+    /// (spec 13.5; neither counts an attempt). Nothing is written. Any other answer is left to
+    /// `send` itself, which checks again at the write.
     private func sendIsGated() async -> Bool {
         let probe = OutgoingPacket(
             payload: Data(), to: MeshKit.broadcastNode, channel: channelIndex,
             wantAck: false, hopLimit: MeshKit.defaultHopLimit)
-        return await sender.sendRefusal(for: probe) == .notConfiguredForCrew
+        let refusal = await sender.sendRefusal(for: probe)
+        return refusal == .notConfiguredForCrew || refusal == .nodeRestarting
     }
 
     private func refund(msgId: UInt64) {

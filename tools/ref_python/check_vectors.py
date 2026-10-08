@@ -421,8 +421,8 @@ def apply_node_writes(node: dict, writes: list[dict]) -> dict:
 def check_node_config(data: dict, rep: Reporter) -> None:
     require_top_level_keys(
         data,
-        {"format", "layout", "plan", "plan_errors", "diff", "connect", "transaction_abort", "send_gate", "sos",
-         "sos_precondition"},
+        {"format", "layout", "plan", "plan_errors", "diff", "connect", "transaction_abort", "send_gate", "commit_outcome",
+         "sos", "sos_precondition"},
         rep.fname,
     )
     def layout() -> None:
@@ -496,13 +496,18 @@ def check_node_config(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def gate(case: dict = case, name: str = name) -> None:
-            require_exact_keys(case, {"name", "crew_key", "node", "packet", "refusal"}, name)
+            # `node_restarting` is optional; absent means false (spec 10).
+            require_exact_keys({k: v for k, v in case.items() if k != "node_restarting"},
+                               {"name", "crew_key", "node", "packet", "refusal"}, name)
             key, node, packet = crew_key_of(case), get(case, "node"), get(case, "packet")
+            restarting = case.get("node_restarting", False)
+            if not isinstance(restarting, bool):
+                raise FormatError(f"node_restarting must be a bool, got {restarting!r}")
             refusal = get(case, "refusal")
-            if refusal not in (None, "notConfiguredForCrew", "notCrewChannel", "extraChannelEnabled"):
-                raise FormatError("refusal must be null, notConfiguredForCrew, notCrewChannel or "
-                                  f"extraChannelEnabled, got {refusal!r}")
-            expect_eq(rep, name, "refusal", refusal, nc.send_gate(key, node, packet))
+            if refusal not in (None, "notConfiguredForCrew", "notCrewChannel", "extraChannelEnabled", "nodeRestarting"):
+                raise FormatError("refusal must be null, notConfiguredForCrew, notCrewChannel, "
+                                  f"extraChannelEnabled or nodeRestarting, got {refusal!r}")
+            expect_eq(rep, name, "refusal", refusal, nc.send_gate(key, node, packet, restarting))
 
         rep.run(name, gate, "send_gate")
 
@@ -523,14 +528,45 @@ def check_node_config(data: dict, rep: Reporter) -> None:
         name = rep.name_of(case)
 
         def abort(case: dict = case, name: str = name) -> None:
-            require_exact_keys(case, {"name", "crew_key", "options", "node", "fail_at", "sent"}, name)
+            # `outcome` is optional and its only value is "unknown", only with fail_at at the commit.
+            require_exact_keys({k: v for k, v in case.items() if k != "outcome"},
+                               {"name", "crew_key", "options", "node", "fail_at", "sent"}, name)
             key, options, node = crew_key_of(case), options_of(case), get(case, "node")
             fail_at = jint(get(case, "fail_at"), "fail_at")
+            outcome = case.get("outcome")
+            if "outcome" in case and outcome != "unknown":
+                raise FormatError(f"outcome must be 'unknown' when present, got {outcome!r}")
             exp_sent = ops_of(get(case, "sent"), "sent")
-            got_sent = nc.transaction_abort_sent(key, options, node, fail_at)
+            try:
+                got_sent = nc.transaction_abort_sent(key, options, node, fail_at, outcome)
+            except ValueError as e:  # an invalid combination makes the vector invalid, not the client wrong
+                raise FormatError(str(e)) from e
             expect_ops(rep, name, "sent", exp_sent, got_sent)
 
         rep.run(name, abort, "transaction_abort")
+
+    for case in get(data, "commit_outcome"):
+        name = rep.name_of(case)
+
+        def commit_outcome(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "answer", "link_lost_at_ms", "outcome"}, name)
+            answer, lost = get(case, "answer"), get(case, "link_lost_at_ms")
+            if answer is not None:
+                require_exact_keys(answer, {"at_ms", "res"}, f"{name} answer")
+                jint(answer["at_ms"], "at_ms")
+                jint(answer["res"], "res")
+            if lost is not None:
+                jint(lost, "link_lost_at_ms")
+            expected = get(case, "outcome")
+            if expected not in ("delivered", "failed", "unknown"):
+                raise FormatError(f"outcome must be delivered, failed or unknown, got {expected!r}")
+            try:
+                got = nc.commit_outcome(answer, lost)
+            except ValueError as e:
+                raise FormatError(str(e)) from e
+            expect_eq(rep, name, "outcome", expected, got)
+
+        rep.run(name, commit_outcome, "commit_outcome")
 
     def sos() -> None:
         ops = get(data, "sos")
@@ -547,8 +583,8 @@ MINIMUMS: dict[str, dict[str, int]] = {
     "envelope.json": {"seal_open": 35, "open_ok": 50, "open_errors": 153, "seal_errors": 28},
     "qr.json": {"encode": 17, "decode_ok": 38, "decode_errors": 97},
     "replay.json": {"scenarios": 19},
-    "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 27, "transaction_abort": 11,
-                         "send_gate": 102, "sos": 1, "sos_precondition": 74},
+    "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 27, "transaction_abort": 25,
+                         "send_gate": 282, "commit_outcome": 38, "sos": 1, "sos_precondition": 74},
 }
 
 CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {
