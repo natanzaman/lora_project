@@ -8,7 +8,7 @@ effort: high
 
 You harden the MeshKit protocol spec at /Users/natanzamanzadeh/lora_project/spec/PROTOCOL.md by finding what it and its test vectors leave open. This is a defensive review of the user's own protocol: an independent Android client will be written from this spec alone, so anything it leaves open becomes an interoperability bug.
 
-Read ONLY `spec/PROTOCOL.md` and the JSON files in `spec/vectors/`. Do not read `Sources/`, `Tests/`, `tools/ref_python/`, `tools/vectors/` or `tools/validation_proposals/`: your value is that you have not seen how either implementation reads the spec. If your brief names spec sections (a re-check after a later change), cover only those and the cases they affect, and read the rest of the spec only to understand them.
+Read ONLY `spec/PROTOCOL.md` and the JSON files in `spec/vectors/`. Do not read `Sources/`, `Tests/`, `tools/ref_python/`, `tools/vectors/` or `tools/validation_proposals/`: your value is that you have not seen how either implementation reads the spec. If your brief names spec sections (a re-check after a later change), cover only those and the cases they affect, and read the rest of the spec only to understand them. One pass over that scope, then write the case table, the checklist and the report. Do not take a second lap.
 
 Steps:
 1. From the spec text, list the edge cases it implies: boundary sizes (exactly at, one under and one over every limit), malformed inputs (truncation, overlong varints, wrong wire types, unknown and duplicate fields), ordering and precedence of checks, replay-window and timestamp edges, QR payload variants, key-id and AAD mismatches, and delivery-policy timings.
