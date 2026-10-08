@@ -115,6 +115,9 @@ public actor NodeConfigExecutor {
     private let timeouts: Timeouts
     private let discardTiming: DiscardTiming
 
+    /// Set by `sendAndWait` once the session took the packet: tells a cancel that cut a write
+    /// short (handed over, answer unknown) from one that stopped it before the node saw it.
+    private var writeHandedOver = false
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var guardTask: Task<Void, Never>?
@@ -185,7 +188,9 @@ public actor NodeConfigExecutor {
     }
 
     /// Spec 13.6: adds the public channel at index 1, broadcasts `text` on it, removes
-    /// it again (always attempted) and reads back.
+    /// it again (always attempted) and reads back. A channel an interrupted SOS left at index 1
+    /// does not block it, on any node. Cancelling before the precondition has been checked
+    /// throws `CancellationError` with nothing written; from then on the SOS runs to the end.
     public func sendSOS(_ text: String) async throws -> NodeConfigSOSReport {
         let payload = Data(text.utf8)
         guard (1...NodeConfigSOS.maxTextBytes).contains(payload.count) else { throw NodeConfigError.badSOSText }
@@ -308,7 +313,11 @@ public actor NodeConfigExecutor {
         var committed = false
         for step in diff.writes {
             if step == .beginEditSettings { inTransaction = true }
+            writeHandedOver = false
             do {
+                // A cancel between two writes (spec 13.4 "Cancelling"): before the transaction the
+                // run just stops; inside it the cancel counts as a failure of this write (below).
+                try Task.checkCancellation()
                 if step == .commitEditSettings {
                     // Refused, or never handed over, is a failure (the catch below
                     // discards). Handed over with no answer is not: the readback decides.
@@ -330,8 +339,11 @@ public actor NodeConfigExecutor {
                     current = step.applied(to: current)
                 }
             } catch let caught where inTransaction && !committed && (caught is NodeConfigError || caught is CancellationError) {
-                // A partial plan is never committed; channels written before stay. A cancel
-                // before the write was handed over fails the step like any other.
+                // A cancel that stopped `begin_edit_settings` before the node saw it opened no
+                // transaction: nothing to discard (spec 13.4 "Cancelling"). Every other cancel inside
+                // the transaction fails the step like any other write.
+                if caught is CancellationError, step == .beginEditSettings, !writeHandedOver { throw caught }
+                // A partial plan is never committed; channels written before stay.
                 let failure = (caught as? NodeConfigError) ?? NodeConfigError.writeFailed(step: step.label, reason: Self.describe(caught))
                 let error = await discardTransaction(failedAt: step, failure, node: me, watcher: watcher)
                 if case .transactionDiscarded(_, _, let state) = error, state != .confirmed {
@@ -377,8 +389,12 @@ public actor NodeConfigExecutor {
     /// `deadlineMs` after the failure. The run holds the executor, so the connect guard's
     /// check waits (and skips the handshakes of an unconfirmed discard). The reason holds
     /// what went wrong; what to do about an open transaction is the client's to say.
-    /// Cancelling the task stops it at once (the spec does not cover this): nothing more is
-    /// written and the report is where the run had got to. Returns the error to report.
+    /// Cancelling (spec 13.4): a cancel while the discard is pending stops it at once and abandons
+    /// it like the 90 s limit (no reboot on this or a later connection; nothing more is written
+    /// and the report is where the run had got to). A run cancelled when the failure is detected
+    /// (a cancel inside the transaction counts as a failure of the next write) still writes the
+    /// reboot once, in a task the cancel does not reach, and reports it without waiting for the
+    /// answer or the restart. Returns the error to report.
     private func discardTransaction(
         failedAt step: NodeConfigStep, _ failure: NodeConfigError, node: UInt32, watcher: NodeConfigWatcher
     ) async -> NodeConfigError {
@@ -413,6 +429,46 @@ public actor NodeConfigExecutor {
             }
             let note = "reboot written, answer not awaited: run cancelled"
             return discarded(.neverDelivered, problem.map { "\($0); \(note)" } ?? note)
+        }
+
+        /// One reboot write, pinned to `node`: never a remote admin packet through another node
+        /// the snapshot is behind on. The send may wait for a free slot in the node's queue (up
+        /// to 30 s): it is cancelled at the deadline, so no reboot is written after it. In an
+        /// unstructured task, so that `propagateCancel` decides whether the run's cancel reaches
+        /// it (session.send throws `CancellationError` for a cancelled task).
+        func writeReboot(propagateCancel: Bool) async -> Result<UInt32, Error> {
+            let packet = OutgoingPacket(
+                portNum: Int(PortNum.adminApp.rawValue), payload: payload, to: node, channel: 0, wantAck: false)
+            let session = self.session
+            let sender = Task { try await session.send(packet, expectingNode: node) }
+            let cutoff = Task { [clock] in
+                do { try await clock.sleep(forMs: max(1, deadline - clock.nowMs())) } catch { return }
+                sender.cancel()
+            }
+            let sent: Result<UInt32, Error>
+            if propagateCancel {
+                sent = await withTaskCancellationHandler { await sender.result } onCancel: { sender.cancel() }
+            } else {
+                sent = await sender.result
+            }
+            cutoff.cancel()
+            return sent
+        }
+
+        // Cancelled when the failure is detected: the cancel counts as a failure of the next
+        // write, so the discard reboot is written once now (only on a connection to `node`),
+        // with no repeat and no wait for the answer or the restart.
+        if Task.isCancelled {
+            let snap = watcher.snapshot()
+            guard snap.isReady, snap.connections > 0, snap.connectionNodes[snap.connections - 1] == node else {
+                return cancelled()
+            }
+            switch await writeReboot(propagateCancel: false) {
+            case .success(let id): return cancelled(writtenId: id)
+            case .failure(let error):
+                problem = "reboot not sent: \(Self.describe(error))"
+                return cancelled()
+            }
         }
 
         while clock.nowMs() < deadline {
@@ -458,20 +514,7 @@ public actor NodeConfigExecutor {
 
             lastWriteAtMs = now
             answeredAtMs = nil
-            // The send may wait for a free slot in the node's queue (up to 30 s): it is
-            // cancelled at the deadline, so no reboot is written after it. Pinned to `node`:
-            // never a remote admin packet through another node the snapshot is behind on.
-            let packet = OutgoingPacket(
-                portNum: Int(PortNum.adminApp.rawValue), payload: payload, to: node, channel: 0, wantAck: false)
-            let session = self.session
-            let sender = Task { try await session.send(packet, expectingNode: node) }
-            let cutoff = Task { [clock] in
-                do { try await clock.sleep(forMs: max(1, deadline - clock.nowMs())) } catch { return }
-                sender.cancel()
-            }
-            // Cancelling the run cancels the send too (it is unstructured).
-            let sent = await withTaskCancellationHandler { await sender.result } onCancel: { sender.cancel() }
-            cutoff.cancel()
+            let sent = await writeReboot(propagateCancel: true)
             if Task.isCancelled {
                 if case .success(let written) = sent { return cancelled(writtenId: written) }
                 return cancelled()
@@ -526,8 +569,13 @@ public actor NodeConfigExecutor {
     private func runSOS(_ payload: Data) async throws -> NodeConfigSOSReport {
         let watcher = await NodeConfigWatcher(session: session, clock: clock)
         defer { watcher.stop() }
+        // Step 1 (spec 13.6): a complete dump, and no enabled channel above 0 but the SOS
+        // channel an interrupted SOS left at index 1, on any node.
         let (me, state) = try await completeState(watcher: watcher)
-        guard state.enabledExtraChannels.isEmpty else { throw NodeConfigError.extraChannelsPresent }
+        guard NodeConfigSOS.preconditionHolds(state.channels) else { throw NodeConfigError.extraChannelsPresent }
+        // Cancellable only until step 1 has finished: nothing is written before this point. No
+        // suspension between this check and the task below.
+        try Task.checkCancellation()
         // From the add on, the removal and the readback must be attempted whatever happens
         // (spec 13.6 step 4), the caller giving up included: an unstructured task does not
         // inherit its cancellation, and the caller still gets the report.
@@ -550,7 +598,7 @@ public actor NodeConfigExecutor {
                 let packet = OutgoingPacket(
                     portNum: Int(PortNum.textMessageApp.rawValue), payload: payload, to: MeshKit.broadcastNode,
                     channel: UInt32(NodeConfigSOS.channelIndex), wantAck: false, hopLimit: MeshKit.defaultHopLimit)
-                try await sendAndWait(packet, label: "sos text", watcher: watcher)
+                try await sendAndWait(packet, label: "sos text", node: me, watcher: watcher)
                 report.sent = true
             } catch {
                 report.failures.append("send: \(Self.describe(error))")
@@ -632,20 +680,23 @@ public actor NodeConfigExecutor {
         }
         let packet = OutgoingPacket(
             portNum: Int(PortNum.adminApp.rawValue), payload: payload, to: me, channel: 0, wantAck: false)
-        return try await sendAndWait(packet, label: step.label, watcher: watcher, answerMayBeLost: answerMayBeLost)
+        return try await sendAndWait(packet, label: step.label, node: me, watcher: watcher, answerMayBeLost: answerMayBeLost)
     }
 
     /// Sends and waits for the node's QueueStatus. `answerMayBeLost`: the commit and the
     /// discard reboot take the link down, possibly before their QueueStatus, so a
     /// missing answer or a lost link is `.unknown` instead of an error. Not handed to
-    /// the node, or refused by it, always throws.
+    /// the node, or refused by it, always throws. `node` is the node the run is for (its dump
+    /// was checked): a link that came back to another node must not receive the packet, as a
+    /// remote admin packet or as the SOS text on that node's channel 1 (`notReady`).
     @discardableResult
     private func sendAndWait(
-        _ packet: OutgoingPacket, label: String, watcher: NodeConfigWatcher, answerMayBeLost: Bool = false
+        _ packet: OutgoingPacket, label: String, node: UInt32, watcher: NodeConfigWatcher, answerMayBeLost: Bool = false
     ) async throws -> Answer {
         let id: UInt32
         do {
-            id = try await session.send(packet)
+            id = try await session.send(packet, expectingNode: node)
+            writeHandedOver = true
         } catch PacketSendError.notReady {
             throw NodeConfigError.notReady
         } catch is CancellationError {
@@ -898,8 +949,11 @@ final class NodeConfigWatcher: @unchecked Sendable {
                     if let value = check(state) { return .some(value) }
                     // Cancelled before the handler could find a waiter to end.
                     if Task.isCancelled { return .some(nil) }
+                    // The deadline is fixed now, not when the task first runs: a clock that moved
+                    // in between must not push the timeout out.
+                    let until = clock.nowMs() + timeoutMs
                     let timer = Task { [weak self, clock] in
-                        do { try await clock.sleep(forMs: timeoutMs) } catch { return }
+                        do { try await clock.sleep(forMs: until - clock.nowMs()) } catch { return }
                         self?.expire(waiterId)
                     }
                     waiters[waiterId] = Waiter(check: { check($0) }, continuation: continuation, timer: timer)

@@ -665,6 +665,7 @@ final class DeliveryRetryTests: XCTestCase {
 
     // MARK: Expiry and purge
 
+    /// Spec 11 "Expiry": 12 h since it was queued, inclusive.
     func testQueuedRecordExpiresAfterMaxAge() async throws {
         let h = DeliveryHarness()
         await h.startEngine()
@@ -672,7 +673,7 @@ final class DeliveryRetryTests: XCTestCase {
         let maxAge = h.config.maxOutboundAgeMs
         XCTAssertEqual(maxAge, 12 * 3_600_000)
         await h.parked()
-        await h.advance(maxAge)
+        await h.advance(maxAge - 1)
         await h.settle()
         let notYet = await h.record(m.msgId)
         XCTAssertEqual(notYet?.state, .queued)
@@ -682,7 +683,8 @@ final class DeliveryRetryTests: XCTestCase {
         await h.engine.stop()
     }
 
-    func testHandedRecordsDoNotExpire() async throws {
+    /// Since Draft 6 (N21) a text handed to the node expires too, here with the link down.
+    func testHandedRecordsExpireAfterMaxAge() async throws {
         let h = await readyHarness()
         let m = try await h.engine.send(text: "on the node")
         let first = await h.waitSent(1)
@@ -694,9 +696,8 @@ final class DeliveryRetryTests: XCTestCase {
         await h.sender.setState(.unavailable)
         await h.settle()
         await h.advance(13 * 3_600_000)
-        await h.settle()
-        let rec = await h.record(m.msgId)
-        XCTAssertEqual(rec?.state, .handedToNode)
+        let expired = await h.waitRecord(m.msgId) { $0.state == .failed && $0.failure == .expired }
+        XCTAssertTrue(expired)
         await h.engine.stop()
     }
 

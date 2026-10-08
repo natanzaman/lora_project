@@ -456,8 +456,14 @@ public actor DeliveryEngine {
         return nextAttemptDeadline()
     }
 
+    /// Spec 11 "Expiry": at least `maxOutboundAgeMs` (inclusive) since it was queued, whatever the
+    /// state of an unfinished text and whatever keeps it from finishing.
+    private func isExpired(_ record: OutboundMessage, now: Int64) -> Bool {
+        now - record.sentAtMs >= config.maxOutboundAgeMs
+    }
+
     private func isDue(_ record: OutboundMessage, now: Int64) -> Bool {
-        !record.state.isTerminal && record.attempts < config.maxAttempts
+        !record.state.isTerminal && !isExpired(record, now: now) && record.attempts < config.maxAttempts
             && (record.nextAttemptAtMs ?? Int64.max) <= now && !unsavedMsgIds.contains(record.msgId)
     }
 
@@ -468,7 +474,8 @@ public actor DeliveryEngine {
         for index in records.indices {
             var record = records[index]
             guard !record.state.isTerminal else { continue }
-            if record.state == .queued, now - record.sentAtMs > config.maxOutboundAgeMs {
+            // First, so that expiry wins over a retry or a verdict falling due at the same instant.
+            if isExpired(record, now: now) {
                 fail(&record, .expired)
             } else if record.attempts >= config.maxAttempts,
                       let due = record.nextAttemptAtMs, due <= now {
@@ -546,8 +553,9 @@ public actor DeliveryEngine {
             return false
         }
 
-        // State may have moved while persisting.
+        // State may have moved while persisting (expired included: after expiry nothing is written).
         guard let current = records.first(where: { $0.msgId == msgId }), !current.state.isTerminal,
+              !isExpired(current, now: clock.nowMs()),
               case .ready(let nodeNow) = senderState, nodeNow == myNode else {
             refund(msgId: msgId)
             await persist()
@@ -556,9 +564,9 @@ public actor DeliveryEngine {
 
         sendsInFlight += 1
         do {
-            let packetId = try await sender.send(OutgoingPacket(
+            let packetId = try await sendUntilExpiry(OutgoingPacket(
                 payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
-                wantAck: true, hopLimit: MeshKit.defaultHopLimit))
+                wantAck: true, hopLimit: MeshKit.defaultHopLimit), expiresAtMs: current.sentAtMs + config.maxOutboundAgeMs)
             // No await between mapping and taking the early results.
             packetToMsg[packetId] = msgId
             packetsByMsg[msgId, default: []].append(packetId)
@@ -579,6 +587,19 @@ public actor DeliveryEngine {
             }
             await persist()
             return true
+        } catch PacketSendError.notCrewChannel {
+            // Refused under the crew-channel rule (spec 11, 13.5): a caller error, final, and no
+            // attempt is counted. Unreachable while `channelIndex` is 0.
+            sendsInFlight -= 1
+            if sendsInFlight == 0 { earlyResults.removeAll() }
+            if let index = records.firstIndex(where: { $0.msgId == msgId }), !records[index].state.isTerminal {
+                var refused = records[index]
+                refused.attempts = max(0, refused.attempts - 1)
+                fail(&refused, .notCrewChannel)
+                commit(refused, at: index, now: clock.nowMs())
+            }
+            await persist()
+            return true
         } catch {
             // It never left the phone: refund the attempt and wait for ready/time.
             sendsInFlight -= 1
@@ -588,6 +609,22 @@ public actor DeliveryEngine {
             await persist()
             return false
         }
+    }
+
+    /// `sender.send` in a child task that is cancelled when the text expires (spec 11 "Expiry":
+    /// after it nothing more of the text is written). The send may wait for a free node slot
+    /// and for the write lock; a cancelled send writes nothing and throws `CancellationError`,
+    /// which the caller treats as "never left the phone". Cancelling this task cancels it too.
+    private func sendUntilExpiry(_ packet: OutgoingPacket, expiresAtMs: Int64) async throws -> UInt32 {
+        let sender = self.sender
+        let clock = self.clock
+        let send = Task { try await sender.send(packet) }
+        let timer = Task {
+            do { try await clock.sleep(forMs: expiresAtMs - clock.nowMs()) } catch { return }
+            send.cancel()
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler { try await send.value } onCancel: { send.cancel() }
     }
 
     /// Whether the sender's send gate refuses an envelope broadcast now (spec 13.5). Nothing is
@@ -617,7 +654,7 @@ public actor DeliveryEngine {
                 consider(record.updatedAtMs + config.terminalRetentionMs)
                 continue
             }
-            if record.state == .queued { consider(record.sentAtMs + config.maxOutboundAgeMs + 1) }
+            consider(record.sentAtMs + config.maxOutboundAgeMs)
             // `send` signals the loop once the first save is in: no busy wait meanwhile.
             guard let due = record.nextAttemptAtMs, !unsavedMsgIds.contains(record.msgId) else { continue }
             if record.attempts >= config.maxAttempts {
@@ -718,8 +755,9 @@ public actor DeliveryEngine {
             removePending(chunk)
             await persist()
             return true
-        } catch EnvelopeError.payloadTooLarge, PacketSendError.payloadTooLarge {
-            // Too large is final (spec 11): retrying the same entries would block receipts forever.
+        } catch EnvelopeError.payloadTooLarge, PacketSendError.payloadTooLarge, PacketSendError.notCrewChannel {
+            // Too large, or not the crew channel, is final (spec 11): retrying the same entries
+            // would block receipts forever.
             sendsInFlight -= 1
             if sendsInFlight == 0 { earlyResults.removeAll() }
             removePending(chunk)

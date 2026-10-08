@@ -23,7 +23,8 @@ public enum DeliveryState: String, Sendable, Codable, Equatable {
 public enum DeliveryFailure: String, Sendable, Codable, Equatable {
     /// All attempts made and no receipt arrived in time.
     case noReceipt
-    /// Still never handed to a node after `maxOutboundAgeMs`.
+    /// Not delivered and not failed `maxOutboundAgeMs` after it was queued, whatever its state
+    /// and whatever kept it (gate, link down, no free slot); a later receipt still delivers it.
     case expired
     /// The node refused the packet `maxRejects` times over the text's life, or it could
     /// not be sealed for a reason other than its size.
@@ -35,6 +36,9 @@ public enum DeliveryFailure: String, Sendable, Codable, Equatable {
     /// Its envelope is over a send limit, or our own node answered `TOO_LARGE`:
     /// permanent, so it is not retried (spec 11). Unreachable with valid texts.
     case tooLarge
+    /// The client refused its packet under the crew-channel rule (spec 11, 13.5): final, no
+    /// attempt counted. Unreachable while the engine writes the crew channel, index 0.
+    case notCrewChannel
 }
 
 /// One text we sent, with its tracked delivery state. Persisted verbatim.
@@ -129,7 +133,7 @@ public struct DeliveryConfig: Sendable, Equatable {
     // Outbound queue
     /// Cap on queued-or-in-flight (non-terminal) texts.
     public var maxOutbound = 200
-    /// Never-handed-to-node texts older than this fail `.expired` (12 h, under the 24 h replay window).
+    /// Unfinished texts this old fail `.expired`, inclusive, in any state (12 h, under the 24 h replay window).
     public var maxOutboundAgeMs: Int64 = 12 * 3_600_000
     /// Delivered/failed records are purged this long after their last update.
     public var terminalRetentionMs: Int64 = 24 * 3_600_000

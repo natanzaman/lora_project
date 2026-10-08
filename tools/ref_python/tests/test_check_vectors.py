@@ -2,6 +2,7 @@ import json
 import unittest
 
 import check_vectors as cv
+from festy_mesh import node_config as nc
 from festy_mesh import qr
 from festy_mesh.crew import CrewKey
 
@@ -47,6 +48,64 @@ class CrewKeyCheckerTests(unittest.TestCase):
                            ({"channel_psk": "11" * 32, "envelope_key": "11" * 32}, "channel_psk vs envelope_key")):
             rep = run_crew(crew_case(**over))
             self.assertTrue(any(pair in f for f in rep.failures), (pair, rep.failures))
+
+
+def node_config_doc(**over) -> dict:
+    doc = {"format": 1, "layout": "crew-only", "plan": [], "plan_errors": [], "diff": [], "connect": [],
+           "transaction_abort": [], "send_gate": [], "sos": {"add": nc.sos_add_op(), "remove": nc.sos_remove_op()},
+           "sos_precondition": []}
+    doc.update(over)
+    return doc
+
+
+def run_node_config(doc: dict) -> cv.Reporter:
+    rep = cv.Reporter("node_config.json")
+    cv.check_node_config(doc, rep)
+    return rep
+
+
+def gate_case(refusal, channel: int = 1) -> dict:
+    node = {"channels": [{"index": 0, "role": "PRIMARY", "name": KEY.channel_name, "psk": KEY.channel_psk.hex()}]
+            + [{"index": i, "role": "DISABLED"} for i in range(1, 8)]}
+    return {"name": "g", "crew_key": RAW.hex(), "node": node, "refusal": refusal,
+            "packet": {"portnum": 256, "to": "broadcast", "channel": channel}}
+
+
+def sos_pre_case(precondition, channel_index: int = 1) -> dict:
+    channels = [{"index": 0, "role": "PRIMARY"}] + [{"index": i, "role": "DISABLED"} for i in range(1, 8)]
+    channels[channel_index] = {"index": channel_index, "role": "SECONDARY", "name": "LongFast", "psk": "01"}
+    return {"name": "s", "crew_key": RAW.hex(), "node": {"channels": channels}, "precondition": precondition}
+
+
+class NodeConfigCheckerTests(unittest.TestCase):
+    def test_crew_channel_refusal_is_accepted(self) -> None:
+        self.assertEqual(run_node_config(node_config_doc(send_gate=[gate_case("notCrewChannel")])).failures, [])
+
+    def test_old_draft_5_answer_for_channel_1_fails(self) -> None:
+        rep = run_node_config(node_config_doc(send_gate=[gate_case(None)]))
+        self.assertTrue(any("refusal" in f for f in rep.failures), rep.failures)
+
+    def test_unknown_refusal_is_a_format_error(self) -> None:
+        rep = run_node_config(node_config_doc(send_gate=[gate_case("notTheCrewChannel")]))
+        self.assertTrue(rep.failures)
+
+    def test_sos_precondition_checked(self) -> None:
+        self.assertEqual(run_node_config(node_config_doc(sos_precondition=[sos_pre_case("ok")])).failures, [])
+        self.assertEqual(run_node_config(node_config_doc(
+            sos_precondition=[sos_pre_case("extraChannelsPresent", 2)])).failures, [])
+        for wrong in (sos_pre_case("extraChannelsPresent"), sos_pre_case("ok", 2), sos_pre_case("maybe")):
+            self.assertTrue(run_node_config(node_config_doc(sos_precondition=[wrong])).failures, wrong)
+
+    def test_sos_precondition_family_is_required(self) -> None:
+        doc = node_config_doc()
+        del doc["sos_precondition"]
+        with self.assertRaises(cv.FormatError):  # main() reports it as a load failure
+            run_node_config(doc)
+
+    def test_sos_precondition_case_keys_are_exact(self) -> None:
+        case = sos_pre_case("ok")
+        case["extra"] = 1
+        self.assertTrue(run_node_config(node_config_doc(sos_precondition=[case])).failures)
 
 
 class CaseNameTests(unittest.TestCase):

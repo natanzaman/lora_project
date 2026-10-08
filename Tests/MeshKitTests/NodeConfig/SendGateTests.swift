@@ -176,6 +176,74 @@ final class SendGateTests: XCTestCase {
         await crew.stop()
     }
 
+    // MARK: The crew-channel rule (N16)
+
+    /// Spec 13.5: on a node whose crew match holds, a PRIVATE_APP packet on a channel other
+    /// than 0 is refused, nothing is written, and `sendRefusal(for:)` agrees.
+    func testAnEnvelopeOnAnotherChannelIsRefusedOnACrewNode() async throws {
+        let rig = await makeRig { self.crewNode($0, extras: [1]) }
+        await rig.startAndWaitReady()
+        let before = rig.node.packetsReceived.count
+        for channel: UInt32 in [1, 2, 7] {
+            let error = await sessionThrownError { try await self.envelope(rig, channel: channel) }
+            XCTAssertEqual(error as? PacketSendError, .notCrewChannel, "channel \(channel)")
+            let probe = OutgoingPacket(payload: Data([1]), to: MeshKit.broadcastNode, channel: channel)
+            let asked = await rig.session.sendRefusal(for: probe)
+            XCTAssertEqual(asked, .notCrewChannel, "channel \(channel)")
+        }
+        XCTAssertEqual(rig.node.packetsReceived.count, before, "nothing may reach the transport")
+        _ = try await envelope(rig, channel: 0)
+        await rig.stop()
+    }
+
+    /// Only PRIVATE_APP is covered: the SOS text on channel 1 and admin messages pass; a client
+    /// with no crew is not a client acting for a crew.
+    func testOtherPortsOnAnotherChannelAndASessionWithoutACrewAreNotRefused() async throws {
+        let rig = await makeRig { self.crewNode($0) }
+        await rig.startAndWaitReady()
+        _ = try await rig.session.send(OutgoingPacket(
+            portNum: Int(PortNum.textMessageApp.rawValue), payload: Data("help".utf8),
+            to: MeshKit.broadcastNode, channel: 1))
+        _ = try await rig.session.send(adminPacket(.disableChannel(5), rig: rig))
+        await rig.session.requireCrew(nil)
+        _ = try await envelope(rig, channel: 1)
+        XCTAssertEqual(rig.node.packetsReceived.count, 3)
+        await rig.stop()
+    }
+
+    /// Order: `notConfiguredForCrew`, `notCrewChannel`, `extraChannelEnabled`; the size limit before all.
+    func testRefusalOrderGateThenCrewChannelThenExtraChannelsAndSizeFirst() async throws {
+        // Not this crew's node: the gate, whatever the channel.
+        let factory = await makeRig()
+        await factory.startAndWaitReady()
+        let gated = await sessionThrownError { try await self.envelope(factory, channel: 1) }
+        XCTAssertEqual(gated as? PacketSendError, .notConfiguredForCrew)
+        await factory.stop()
+
+        // This crew's node with an extra channel: a direct PRIVATE_APP packet on channel 1 is a
+        // crew-channel refusal, on channel 0 the direct-packet rule's.
+        let crew = await makeRig { self.crewNode($0, extras: [2]) }
+        await crew.startAndWaitReady()
+        let wrongChannel = await sessionThrownError { try await self.envelope(crew, to: Fixtures.friendNodeNum, channel: 1) }
+        XCTAssertEqual(wrongChannel as? PacketSendError, .notCrewChannel)
+        let direct = await sessionThrownError { try await self.envelope(crew, to: Fixtures.friendNodeNum, channel: 0) }
+        XCTAssertEqual(direct as? PacketSendError, .extraChannelEnabled)
+        // A direct text (not PRIVATE_APP) on channel 1 is the direct-packet rule's alone.
+        let text = await sessionThrownError {
+            try await crew.session.send(OutgoingPacket(
+                portNum: Int(PortNum.textMessageApp.rawValue), payload: Data("x".utf8),
+                to: Fixtures.friendNodeNum, channel: 1))
+        }
+        XCTAssertEqual(text as? PacketSendError, .extraChannelEnabled)
+        // Too large wins over the crew-channel rule.
+        let big = await sessionThrownError {
+            try await crew.session.send(OutgoingPacket(
+                payload: Data(repeating: 1, count: MeshKit.maxBroadcastPayloadBytes + 1), to: MeshKit.broadcastNode, channel: 1))
+        }
+        XCTAssertEqual(big as? PacketSendError, .payloadTooLarge)
+        await crew.stop()
+    }
+
     // MARK: Without a crew
 
     func testASessionWithoutACrewIsNotGated() async throws {

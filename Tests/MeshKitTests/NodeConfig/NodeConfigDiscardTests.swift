@@ -243,6 +243,9 @@ final class NodeConfigDiscardTests: XCTestCase {
         faults.scriptReboots([], then: .answer(restartAfterMs: nil))
         await rig.startAndWaitReady()
         let applying = startApply(rig, executor)
+        // Handle the failure in real time first, so that `failedAt` and the executor's deadline are one clock value.
+        let first = await waitReal { faults.reboots.count == 1 }
+        XCTAssertTrue(first)
         let result = try await discard(applying, rig)
         XCTAssertEqual(result.step, "set_config lora")
         XCTAssertEqual(result.reboot, .deliveredNoRestartSeen)
@@ -269,6 +272,8 @@ final class NodeConfigDiscardTests: XCTestCase {
         faults.scriptReboots([], then: .refuse(5))
         await rig.startAndWaitReady()
         let applying = startApply(rig, executor)
+        let first = await waitReal { faults.reboots.count == 1 }
+        XCTAssertTrue(first)
         let result = try await discard(applying, rig)
         XCTAssertEqual(result.reboot, .neverDelivered)
         XCTAssertEqual(
@@ -308,7 +313,8 @@ final class NodeConfigDiscardTests: XCTestCase {
         let failedAt = try XCTUnwrap(faults.failedAtMs) + 10_000
         let finished = try XCTUnwrap(applying.finishedAtMs.value)
         XCTAssertGreaterThanOrEqual(finished - failedAt, 90_000)
-        XCTAssertLessThan(finished - failedAt, 90_000 + 250)
+        // The 10 s are a timeout the driver steps over, so the failure is seen up to one step late.
+        XCTAssertLessThan(finished - failedAt, 90_000 + 2 * 250)
     }
 
     /// A late `QueueStatus` res 0 for the failed write is not the reboot's answer.
@@ -777,7 +783,8 @@ final class NodeConfigDiscardTests: XCTestCase {
         let (rig, executor, faults) = await makeRig()
         faults.scriptReboots([.answer(restartAfterMs: 10_200), .answer(restartAfterMs: nil)])
         await rig.startAndWaitReady()
-        let result = try await discard(startApply(rig, executor), rig)
+        // The repeat (+10 s) must be written before the restart (+10.2 s): step finer than that 200 ms gap.
+        let result = try await discard(startApply(rig, executor), rig, stepMs: 50)
         XCTAssertEqual(result.reboot, .confirmed)
         XCTAssertEqual(faults.reboots.count, 2, "the early answer was forgotten")
     }

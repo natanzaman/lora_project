@@ -91,15 +91,20 @@ final class NodeConfigVectorTests: XCTestCase {
     /// Spec 13.5: the send gate, then the direct-packet rule, on the pure function.
     func testSendGate() throws {
         let cases = try Self.objects(try loadDoc(), "send_gate")
-        XCTAssertGreaterThanOrEqual(cases.count, 58)
+        XCTAssertGreaterThanOrEqual(cases.count, 100)
+        // Draft 6 (N16): an envelope on channel 1 of a crew node is a crew-channel refusal.
+        let ch1 = try XCTUnwrap(cases.first { (try? Self.string($0, "name")) == "crew_node__envelope_broadcast_ch1" })
+        XCTAssertTrue(Self.same(ch1["refusal"] ?? .null, .string("notCrewChannel")), "the vectors predate spec Draft 6")
         for c in cases {
             let name = try Self.string(c, "name")
             let (state, packet, expected) = try Self.sendGateCase(c)
             let refusal = state.sendRefusal(
-                crew: CrewChannelIdentity(crewKey: try Self.key(c)), portNum: packet.portNum, target: packet.target)
+                crew: CrewChannelIdentity(crewKey: try Self.key(c)), portNum: packet.portNum, target: packet.target,
+                channel: packet.channel)
             XCTAssertEqual(refusal.map { "\($0)" }, expected, name)
             // A client with no crew is not gated: only the direct-packet rule can refuse.
-            let ungated = state.sendRefusal(crew: nil, portNum: packet.portNum, target: packet.target)
+            let ungated = state.sendRefusal(
+                crew: nil, portNum: packet.portNum, target: packet.target, channel: packet.channel)
             let direct = packet.target == .other && state.mayHaveExtraChannels
             XCTAssertEqual(ungated.map { "\($0)" }, direct ? "extraChannelEnabled" : nil, name)
         }
@@ -238,6 +243,55 @@ final class NodeConfigVectorTests: XCTestCase {
                 XCTAssertEqual(rig.node.firmware, faults.firmwareBeforeBegin, "\(name): the transaction was not discarded")
             }
             XCTAssertFalse(rig.node.adminReceived.contains { $0.commitEditSettings }, "\(name): committed")
+            await rig.stop()
+        }
+    }
+
+    /// Spec 13.6 step 1 (N18), the pure function and then `sendSOS` against a node serving the
+    /// same channels: `ok` runs the SOS and removes its channel, anything else is refused before
+    /// any write. The crew match does not change the result.
+    func testSOSPrecondition() throws {
+        let cases = try Self.objects(try loadDoc(), "sos_precondition")
+        XCTAssertGreaterThanOrEqual(cases.count, 60)
+        var oks = 0
+        for c in cases {
+            let name = try Self.string(c, "name")
+            let state = try Self.state(try Self.object(c, "node"), case: name)
+            XCTAssertTrue(state.missingChannels.isEmpty, "\(name): a precondition case lists all 8 slots")
+            let expected = try Self.string(c, "precondition")
+            XCTAssertTrue(["ok", "extraChannelsPresent"].contains(expected), name)
+            oks += expected == "ok" ? 1 : 0
+            XCTAssertEqual(NodeConfigSOS.preconditionHolds(state.channels) ? "ok" : "extraChannelsPresent", expected, name)
+        }
+        XCTAssertGreaterThan(oks, 0)
+        XCTAssertLessThan(oks, cases.count)
+    }
+
+    func testSOSPreconditionThroughTheExecutor() async throws {
+        let cases = try Self.objects(try loadDoc(), "sos_precondition")
+        for c in cases {
+            let name = try Self.string(c, "name")
+            let state = try Self.state(try Self.object(c, "node"), case: name)
+            let rig = await SessionRig.make()
+            rig.node.emulatesAdmin = true
+            rig.node.firmware = MockFirmware(state: state)
+            await rig.startAndWaitReady()
+            rig.node.resetObservations()
+            let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
+            let result: Result<NodeConfigSOSReport, Error>
+            do {
+                result = .success(try await nodeConfigDriving(rig) { try await executor.sendSOS("help") })
+            } catch {
+                result = .failure(error)
+            }
+            if try Self.string(c, "precondition") == "ok" {
+                let report = try result.get()
+                XCTAssertTrue(report.sent && report.channelRemoved && report.failures.isEmpty, "\(name): \(report)")
+                XCTAssertEqual(rig.node.packetsReceived.count, 3, name)
+            } else {
+                XCTAssertThrowsError(try result.get(), name) { XCTAssertEqual($0 as? NodeConfigError, .extraChannelsPresent, name) }
+                XCTAssertTrue(rig.node.packetsReceived.isEmpty, "\(name): written before the refusal")
+            }
             await rig.stop()
         }
     }

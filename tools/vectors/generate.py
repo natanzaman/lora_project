@@ -1706,17 +1706,44 @@ def nc_complete(node):
 
 
 def nc_send_gate(key, node, packet):
-    """Spec 13.5 send gate, then the direct-packet rule. `packet` = {portnum, to, channel} with
-    `to` one of broadcast / own / other. Returns the refusal name or None."""
+    """Spec 13.5, refusal order: the send gate (notConfiguredForCrew), then the crew-channel rule
+    (notCrewChannel), then the direct-packet rule (extraChannelEnabled). `packet` =
+    {portnum, to, channel} with `to` one of broadcast / own / other. Returns the refusal or None."""
+    private_app = packet["portnum"] == 256
     direct = packet["to"] == "other"
-    if not nc_crew_match(key, node) and (packet["portnum"] == 256 or direct):
+    matches = nc_crew_match(key, node)
+    if not matches and (private_app or direct):
         return "notConfiguredForCrew"
+    if matches and private_app and packet["channel"] != 0:
+        return "notCrewChannel"
     if direct:
         have = {c["index"]: c for c in node.get("channels", [])}
         for i in range(1, 8):
             if i not in have or have[i].get("role", "DISABLED") != "DISABLED":
                 return "extraChannelEnabled"
     return None
+
+
+def nc_is_sos_channel(ch):
+    """Spec 13.6 step 1: the SOS channel is role SECONDARY, name bytes 4c6f6e6746617374, psk bytes 01,
+    position precision 0 (no module_settings counts as 0). Other fields do not count."""
+    precision = ch.get("position_precision", 0) if ch.get("has_module_settings", False) else 0
+    return (ch.get("role", "DISABLED") == "SECONDARY"
+            and ch.get("name", "").encode("utf-8") == bytes.fromhex("4c6f6e6746617374")
+            and bytes.fromhex(ch.get("psk", "")) == b"\x01"
+            and precision == 0)
+
+
+def nc_sos_precondition(node):
+    """Spec 13.6 step 1 on a complete dump: 'ok' or 'extraChannelsPresent'. The crew match is not used."""
+    chans = node["channels"]
+    assert sorted(c["index"] for c in chans) == list(range(8)), "a precondition case lists all 8 slots"
+    enabled = [c for c in chans if c["index"] >= 1 and c.get("role", "DISABLED") != "DISABLED"]
+    if not enabled:
+        return "ok"
+    if len(enabled) == 1 and enabled[0]["index"] == 1 and nc_is_sos_channel(enabled[0]):
+        return "ok"
+    return "extraChannelsPresent"
 
 
 def nc_connect(key, node):
@@ -2236,7 +2263,7 @@ def gen_node_config():
     import copy
 
     doc = {"format": 1, "layout": "crew-only", "plan": [], "plan_errors": [], "diff": [], "connect": [],
-           "transaction_abort": [], "send_gate": [], "sos": {}}
+           "transaction_abort": [], "send_gate": [], "sos": {}, "sos_precondition": []}
     pin_a = 100000 + 4711
     owner_utf8 = "Zo\u00eb's \u2764 tracker"  # 2-byte and 3-byte sequences
 
@@ -2661,8 +2688,11 @@ def gen_node_config():
                                  ("slot0_secondary_crew_name_and_psk", False), ("empty_node", False)):
         for packet_name in packets:
             gated = packets[packet_name]["portnum"] == 256 or packets[packet_name]["to"] == "other"
+            # Draft 6 crew-channel rule: PRIVATE_APP on a channel other than 0 on a matching node.
+            wrong_channel = packets[packet_name]["portnum"] == 256 and packets[packet_name]["channel"] != 0
             gate(node_name, gate_nodes[node_name], packet_name,
-                 expect=("notConfiguredForCrew" if gated and not expect_ok else None))
+                 expect=("notConfiguredForCrew" if gated and not expect_ok
+                         else "notCrewChannel" if wrong_channel and expect_ok else None))
     # An enabled extra channel (an SOS in progress or a leftover): direct packets are refused
     # for that reason on a crew node, and for the crew gate first on any other node.
     n = copy.deepcopy(good)
@@ -2675,6 +2705,41 @@ def gen_node_config():
     f4 = copy.deepcopy(factory)
     f4["channels"].append(nc_public_channel(1, "LongFast", 0))
     gate("factory_node_with_extra_channel", f4, "text_direct", expect="notConfiguredForCrew")
+    # Draft 6 crew-channel rule (spec 13.5): a PRIVATE_APP packet on a channel other than 0 is refused on a
+    # crew node whatever its `to`; it comes after the send gate and before the direct-packet rule.
+    for ch in (1, 2, 7):
+        packets[f"envelope_broadcast_ch{ch}"] = {"portnum": 256, "to": "broadcast", "channel": ch}
+        packets[f"private_app_to_own_node_ch{ch}"] = {"portnum": 256, "to": "own", "channel": ch}
+        packets[f"private_app_direct_ch{ch}"] = {"portnum": 256, "to": "other", "channel": ch}
+    packets["position_broadcast_ch1"] = {"portnum": 3, "to": "broadcast", "channel": 1}
+    packets["admin_to_own_node_ch1"] = {"portnum": 6, "to": "own", "channel": 1}
+    packets["text_direct_ch1"] = {"portnum": 1, "to": "other", "channel": 1}
+    packets["portnum_255_broadcast_ch1"] = {"portnum": 255, "to": "broadcast", "channel": 1}
+    packets["portnum_257_broadcast_ch1"] = {"portnum": 257, "to": "broadcast", "channel": 1}
+    for ch in (2, 7):
+        gate("crew_node", good, f"envelope_broadcast_ch{ch}", expect="notCrewChannel")
+    for ch in (1, 2, 7):
+        gate("crew_node", good, f"private_app_to_own_node_ch{ch}", expect="notCrewChannel")
+        gate("crew_node", good, f"private_app_direct_ch{ch}", expect="notCrewChannel")
+    n = copy.deepcopy(good)
+    n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    gate("crew_node_with_sos_channel", n, "envelope_broadcast_ch1", expect="notCrewChannel")
+    gate("crew_node_with_sos_channel", n, "private_app_to_own_node_ch1", expect="notCrewChannel")
+    # notCrewChannel wins over extraChannelEnabled for a direct PRIVATE_APP packet.
+    gate("crew_node_with_sos_channel", n, "private_app_direct_ch1", expect="notCrewChannel")
+    gate("crew_node_with_sos_channel", n, "private_app_direct_ch7", expect="notCrewChannel")
+    # Not covered by the rule: other ports on channel 1 (null, or the direct-packet rule).
+    for packet_name in ("position_broadcast_ch1", "admin_to_own_node_ch1", "text_direct_ch1",
+                        "portnum_255_broadcast_ch1", "portnum_257_broadcast_ch1"):
+        gate("crew_node", good, packet_name)
+        gate("crew_node_with_sos_channel", n, packet_name,
+             expect="extraChannelEnabled" if packets[packet_name]["to"] == "other" else None)
+    # On a node whose crew match does not hold, the send gate comes first.
+    gate("factory_node", factory, "private_app_direct_ch1", expect="notConfiguredForCrew")
+    f5 = copy.deepcopy(factory)
+    f5["channels"].append(nc_public_channel(1, "LongFast", 0))
+    gate("factory_node_with_sos_channel", f5, "envelope_broadcast_ch1", expect="notConfiguredForCrew")
+    gate("other_crew_node", gate_nodes["other_crew_node"], "private_app_to_own_node_ch1", expect="notConfiguredForCrew")
     # A slot the dump did not carry counts as enabled for the direct-packet rule (spec 13.5).
     gate("crew_node_slot_3_missing", {**copy.deepcopy(good), "channels": [good["channels"][0]] + [
         {"index": i, "role": "DISABLED"} for i in (1, 2, 4, 5, 6, 7)]}, "text_direct",
@@ -2684,6 +2749,8 @@ def gen_node_config():
     # A crew key with key id 0 matches its own node only.
     gate("key_id_zero_crew_node", nc_configured_node(K0), "envelope_broadcast_ch0", key=K0)
     gate("key_id_zero_key_on_k1_node", good, "envelope_broadcast_ch0", key=K0, expect="notConfiguredForCrew")
+    gate("key_id_zero_crew_node", nc_configured_node(K0), "envelope_broadcast_ch1", key=K0, expect="notCrewChannel")
+    gate("key_id_zero_key_on_k1_node", good, "envelope_broadcast_ch1", key=K0, expect="notConfiguredForCrew")
 
     # Phase 2c live-session spec adversary: 17 more cases whose results follow from the text of 13.5.
     with open(os.path.join(os.path.dirname(__file__), "..", "validation_proposals", "send_gate_current_text.json")) as f:
@@ -2691,12 +2758,101 @@ def gen_node_config():
             assert nc_send_gate(bytes.fromhex(c["crew_key"]), c["node"], c["packet"]) == c["refusal"], c["name"]
             doc["send_gate"].append(c)
 
+    # Spec 13.6 step 1 (Draft 6): the precondition on a complete dump (all 8 slots). The crew match is not used.
+    def sos_ch(**over):
+        ch = {"index": 1, "role": "SECONDARY", "name": "LongFast", "psk": "01", "has_module_settings": True,
+              "position_precision": 0, "uplink_enabled": False, "downlink_enabled": False}
+        ch.update(over)
+        for k in [k for k, v in over.items() if v is None]:  # None drops the key (protobuf default)
+            del ch[k]
+        return ch
+
+    def sos_node(base, *extra):
+        """`base`'s slot 0 plus the given channels at their indices; every other slot DISABLED."""
+        chans = [copy.deepcopy(base["channels"][0])] + [copy.deepcopy(c) for c in extra]
+        have = {c["index"] for c in chans}
+        chans += [{"index": i, "role": "DISABLED"} for i in range(1, 8) if i not in have]
+        chans.sort(key=lambda c: c["index"])
+        return {"channels": chans}
+
+    def sos_pre(name, node, expect, key=K1):
+        got = nc_sos_precondition(node)
+        assert got == expect, (name, got, expect)
+        doc["sos_precondition"].append({"name": name, "crew_key": hx(key), "node": node, "precondition": expect})
+
+    OK, EXTRA = "ok", "extraChannelsPresent"
+    other_crew = copy.deepcopy(good)
+    other_crew["channels"][0]["name"] = f"fm{key_id(K2):08x}"
+    other_crew["channels"][0]["psk"] = hx(channel_psk(K2))
+    slot0_disabled = copy.deepcopy(good)
+    slot0_disabled["channels"][0]["role"] = "DISABLED"
+    slot0_secondary = copy.deepcopy(good)
+    slot0_secondary["channels"][0]["role"] = "SECONDARY"
+    sos_pre("crew_node_all_disabled", sos_node(good), OK)
+    sos_pre("factory_node_all_disabled", sos_node(factory), OK)
+    sos_pre("other_crew_node_all_disabled", sos_node(other_crew), OK)
+    sos_pre("factory_node_sos_channel_at_1", sos_node(factory, sos_ch()), OK)
+    # The exception holds on any node, a crew node included (the crew match does not change the result).
+    sos_pre("crew_node_sos_channel_at_1", sos_node(good, sos_ch()), OK)
+    sos_pre("other_crew_node_sos_channel_at_1", sos_node(other_crew, sos_ch()), OK)
+    sos_pre("slot0_disabled_crew_name_and_psk_sos_channel_at_1", sos_node(slot0_disabled, sos_ch()), OK)
+    sos_pre("slot0_secondary_crew_name_and_psk_sos_channel_at_1", sos_node(slot0_secondary, sos_ch()), OK)
+    sos_pre("key_id_zero_crew_node_sos_channel_at_1", sos_node(nc_configured_node(K0), sos_ch()), OK, key=K0)
+    sos_pre("key_id_zero_key_on_k1_node_sos_channel_at_1", sos_node(good, sos_ch()), OK, key=K0)  # check-secrets: allow (a vector case name that looks like base64, not a key)
+    sos_pre("empty_slot_0_sos_channel_at_1", sos_node({"channels": [{"index": 0, "role": "DISABLED"}]}, sos_ch()), OK)
+    # Each field of the SOS channel different, one at a time, on a factory node and on a crew node.
+    for label, base in (("factory", factory), ("crew_node", good)):
+        def variant(suffix, expect, **over):
+            sos_pre(f"{label}_sos_{suffix}", sos_node(base, sos_ch(**over)), expect)
+
+        variant("name_lowercase", EXTRA, name="longfast")
+        variant("name_trailing_space", EXTRA, name="LongFast ")
+        variant("name_trailing_nul", EXTRA, name="LongFast\u0000")
+        variant("name_extra_char", EXTRA, name="LongFast2")
+        variant("name_empty", EXTRA, name="")
+        variant("name_absent", EXTRA, name=None)
+        variant("psk_empty", EXTRA, psk="")
+        variant("psk_absent", EXTRA, psk=None)
+        variant("psk_expanded_default_key_16_bytes", EXTRA, psk="d4f1bb3a20290759f0bcffabcf4e6901")
+        variant("psk_2_bytes_0100", EXTRA, psk="0100")
+        variant("psk_2_bytes_0101", EXTRA, psk="0101")
+        variant("psk_02", EXTRA, psk="02")
+        variant("role_primary", EXTRA, role="PRIMARY")
+        variant("role_disabled_with_sos_values", OK, role="DISABLED")
+        variant("role_absent_with_sos_values", OK, role=None)
+        variant("precision_32", EXTRA, position_precision=32)
+        variant("precision_13", EXTRA, position_precision=13)
+        variant("module_settings_present_precision_absent", OK, position_precision=None)
+        variant("no_module_settings", OK, has_module_settings=False, position_precision=None)
+        variant("no_module_settings_stale_precision_32", OK, has_module_settings=False, position_precision=32)
+        variant("module_settings_flag_absent_stale_precision_32", OK, has_module_settings=None, position_precision=32)
+        variant("uplink_true", OK, uplink_enabled=True)
+        variant("downlink_true", OK, downlink_enabled=True)
+        variant("uplink_and_downlink_absent", OK, uplink_enabled=None, downlink_enabled=None)
+    # Where the SOS channel sits, and what else is enabled.
+    for i in (2, 3, 7):
+        sos_pre(f"factory_sos_channel_at_{i}_only", sos_node(factory, sos_ch(index=i)), EXTRA)
+    sos_pre("crew_node_sos_channel_at_2_only", sos_node(good, sos_ch(index=2)), EXTRA)
+    sos_pre("factory_sos_at_1_and_at_2", sos_node(factory, sos_ch(), sos_ch(index=2)), EXTRA)
+    sos_pre("factory_sos_at_1_plus_extra_at_3", sos_node(factory, sos_ch(), nc_public_channel(3, "private", 0)), EXTRA)
+    sos_pre("factory_sos_at_1_plus_role_only_secondary_at_7", sos_node(factory, sos_ch(), {"index": 7, "role": "SECONDARY"}), EXTRA)
+    sos_pre("crew_node_sos_at_1_plus_primary_at_4", sos_node(good, sos_ch(), dict(nc_public_channel(4, "x", 0), role="PRIMARY")), EXTRA)
+    sos_pre("factory_sos_at_1_plus_sos_values_disabled_at_2", sos_node(factory, sos_ch(), sos_ch(index=2, role="DISABLED")), OK)
+    sos_pre("factory_other_secondary_at_1", sos_node(factory, nc_public_channel(1, "private", 0)), EXTRA)
+    sos_pre("factory_other_secondary_with_psk_at_1", sos_node(factory, sos_ch(name="family", psk=hx(channel_psk(K2)))), EXTRA)
+    sos_pre("crew_node_other_secondary_at_1", sos_node(good, nc_public_channel(1, "private", 0)), EXTRA)
+    sos_pre("crew_node_role_only_secondary_at_1", sos_node(good, {"index": 1, "role": "SECONDARY"}), EXTRA)
+    sos_pre("crew_node_role_only_secondary_at_7", sos_node(good, {"index": 7, "role": "SECONDARY"}), EXTRA)
+    sos_pre("crew_node_sos_values_disabled_at_1", sos_node(good, sos_ch(role="DISABLED")), OK)
+    names = [c["name"] for c in doc["sos_precondition"]]
+    assert len(names) == len(set(names))
+
     doc["sos"] = {
         "add": {"op": "set_channel", "index": 1, "role": "SECONDARY", "name": "LongFast", "psk": "01",
                 "position_precision": 0, "uplink_enabled": False, "downlink_enabled": False},
         "remove": {"op": "set_channel", "index": 1, "role": "DISABLED"},
     }
-    names = [c["name"] for k in ("plan", "plan_errors", "diff", "connect", "transaction_abort", "send_gate") for c in doc[k]]
+    names = [c["name"] for k in ("plan", "plan_errors", "diff", "connect", "transaction_abort", "send_gate", "sos_precondition") for c in doc[k]]
     assert len(names) == len(set(names))
     return doc
 
@@ -2732,7 +2888,8 @@ def main():
         f"node_config plan {len(files['node_config.json']['plan'])} errors {len(files['node_config.json']['plan_errors'])} "
         f"diff {len(files['node_config.json']['diff'])} connect {len(files['node_config.json']['connect'])} "
         f"transaction_abort {len(files['node_config.json']['transaction_abort'])} "
-        f"send_gate {len(files['node_config.json']['send_gate'])}"
+        f"send_gate {len(files['node_config.json']['send_gate'])} "
+        f"sos_precondition {len(files['node_config.json']['sos_precondition'])}"
     )
 
 

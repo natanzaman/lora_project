@@ -104,6 +104,66 @@ final class DeliveryGateTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// Spec 11 "Not the crew channel": a refusal under the crew-channel rule is final. The text
+    /// fails at once, no attempt is counted and nothing is retried.
+    func testATextRefusedAsNotCrewChannelFailsAtOnceWithNoAttempt() async throws {
+        let h = await readyHarness()
+        await h.sender.setFailure(.notCrewChannel)
+        let m = try await h.engine.send(text: "wrong channel")
+        let failed = await h.waitRecord(m.msgId) { $0.state == .failed }
+        XCTAssertTrue(failed)
+        let found = await h.record(m.msgId)
+        let record = try XCTUnwrap(found)
+        XCTAssertEqual(record.failure, .notCrewChannel)
+        XCTAssertEqual(record.attempts, 0, "no attempt counted")
+        XCTAssertEqual(record.rejectCount, 0)
+        XCTAssertNil(record.nextAttemptAtMs)
+
+        await h.sender.setFailure(nil)
+        for _ in 0..<4 {
+            await h.settle()
+            await h.advance(30_000)
+        }
+        await h.settle()
+        let sent = await h.sender.sent
+        XCTAssertTrue(sent.isEmpty, "a final refusal is not retried")
+        let failures = await h.sender.failedSends
+        XCTAssertEqual(failures, 1)
+        // A later receipt still turns it into delivered, as for every failed text.
+        await h.engine.handleInbound(try h.receiptsPacket(
+            from: DeliveryHarness.peerB, [Receipt(fromNode: h.me, msgId: m.msgId)]))
+        let delivered = await h.waitRecord(m.msgId) { $0.state == .delivered }
+        XCTAssertTrue(delivered)
+        await h.engine.stop()
+    }
+
+    /// A receipts batch refused under the crew-channel rule is dropped with its entries, as under 6.3.
+    func testAReceiptsBatchRefusedAsNotCrewChannelIsDroppedWithItsEntries() async throws {
+        let h = await readyHarness()
+        await h.sender.setFailure(.notCrewChannel)
+        let textId: UInt64 = 0x2200_0000_0000_0002
+        await h.engine.handleInbound(try h.textPacket(from: DeliveryHarness.peerB, text: "hi", id: textId))
+        await h.parked()
+        await h.advance(3_000)
+        let tried = await eventually { await h.sender.failedSends >= 1 }
+        XCTAssertTrue(tried)
+        await h.settle()
+        let snap = await eventually { await h.store.snapshot()?.pendingReceipts.isEmpty == true }
+        XCTAssertTrue(snap, "the entries were not dropped")
+
+        await h.sender.setFailure(nil)
+        for _ in 0..<4 {
+            await h.settle()
+            await h.advance(5_000)
+        }
+        await h.settle()
+        let receipts = await h.sentReceipts()
+        XCTAssertTrue(receipts.isEmpty, "a dropped batch is not sent later")
+        let failures = await h.sender.failedSends
+        XCTAssertEqual(failures, 1, "it was not retried")
+        await h.engine.stop()
+    }
+
     /// A receipts batch held by the gate keeps its entries and is not sealed; it goes out afresh later.
     func testAGatedReceiptsBatchIsNotSealedAndKeepsItsEntries() async throws {
         let h = await readyHarness()

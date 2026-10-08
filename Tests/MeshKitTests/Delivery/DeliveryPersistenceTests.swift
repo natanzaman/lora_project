@@ -316,7 +316,7 @@ final class DeliveryPersistenceTests: XCTestCase {
     }
 
     func testEveryFailureReasonRoundTripsThroughTheFileStore() async throws {
-        let all: [DeliveryFailure] = [.noReceipt, .expired, .rejectedByNode, .nodeChanged, .storageFailed, .tooLarge]
+        let all: [DeliveryFailure] = [.noReceipt, .expired, .rejectedByNode, .nodeChanged, .storageFailed, .tooLarge, .notCrewChannel]
         XCTAssertEqual(DeliveryFailure.tooLarge.rawValue, "tooLarge")
         let url = try tempDir().appendingPathComponent("delivery.json")
         let records = all.enumerated().map { i, reason in

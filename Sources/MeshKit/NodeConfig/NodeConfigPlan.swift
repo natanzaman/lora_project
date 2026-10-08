@@ -51,7 +51,8 @@ public enum NodeConfigError: Error, Sendable, Equatable {
     case badOwnerName
     /// The session is not connected and handshaken.
     case notReady
-    /// An SOS needs every channel above 0 disabled first (spec 13.6 step 1).
+    /// An SOS needs every channel above 0 disabled first, bar the SOS channel itself at index 1
+    /// (spec 13.6 step 1).
     case extraChannelsPresent
     /// The SOS text is empty or longer than 200 UTF-8 bytes.
     case badSOSText
@@ -367,16 +368,23 @@ struct NodeConfigState: Sendable, Equatable {
         return Array(c.settings.name.utf8) == crew.name && c.settings.psk == crew.psk
     }
 
-    /// The send gate and the direct-packet rule (spec 13.5), in that order: nil when the
-    /// packet may be written to a node in this state. `crew` nil is a client that does
-    /// not act for a crew (no gate, only the direct-packet rule).
+    /// The send gate, the crew-channel rule and the direct-packet rule (spec 13.5), in that
+    /// order: nil when the packet may be written to a node in this state. `crew` nil is a
+    /// client that does not act for a crew (no gate, no crew-channel rule, only the
+    /// direct-packet rule). The size limits (6.3) are checked by the caller, before all three.
     ///
     /// Gated while the crew match fails: any PRIVATE_APP packet (whatever `to` and
-    /// channel) and any direct packet. Packets to our own node (admin) and broadcasts of
-    /// other ports (the SOS text) are never gated.
-    func sendRefusal(crew: CrewChannelIdentity?, portNum: Int, target: SendGateTarget) -> PacketSendError? {
-        if let crew, !matchesCrew(crew), portNum == MeshKit.privateAppPort || target == .other {
-            return .notConfiguredForCrew
+    /// channel) and any direct packet. While it holds, a PRIVATE_APP packet on a channel
+    /// other than 0 is refused (`notCrewChannel`): index 1 is where the public SOS channel
+    /// lives. Packets to our own node (admin) and broadcasts of other ports (the SOS text)
+    /// are never gated.
+    func sendRefusal(crew: CrewChannelIdentity?, portNum: Int, target: SendGateTarget, channel: UInt32) -> PacketSendError? {
+        if let crew {
+            if !matchesCrew(crew) {
+                if portNum == MeshKit.privateAppPort || target == .other { return .notConfiguredForCrew }
+            } else if portNum == MeshKit.privateAppPort, channel != 0 {
+                return .notCrewChannel
+            }
         }
         if target == .other, mayHaveExtraChannels { return .extraChannelEnabled }
         return nil
@@ -573,6 +581,28 @@ enum NodeConfigSOS {
         index: channelIndex, role: .secondary, name: "LongFast", psk: Data([0x01]), positionPrecision: 0,
         mergesCurrent: false)
     static let maxTextBytes = 200
+
+    /// Spec 13.6 step 1, over the channel slots (a slot not in `channels` is DISABLED): no
+    /// channel at index 1 to 7 is enabled, except the SOS channel itself at index 1, on any
+    /// node. Pure: the dump's completeness is the caller's check.
+    static func preconditionHolds(_ channels: [Int: Channel]) -> Bool {
+        for index in 1...7 {
+            guard let channel = channels[index], channel.role != .disabled else { continue }
+            if index == channelIndex, isSOSChannel(channel) { continue }
+            return false
+        }
+        return true
+    }
+
+    /// What an SOS interrupted after step 2 leaves (spec 13.6 step 1): role SECONDARY, name
+    /// exactly the bytes `LongFast`, PSK exactly `01`, position precision 0 (no module
+    /// settings counts as 0). The other fields do not count.
+    static func isSOSChannel(_ channel: Channel) -> Bool {
+        let settings = channel.settings
+        let precision = settings.hasModuleSettings ? settings.moduleSettings.positionPrecision : 0
+        return channel.role == .secondary && Array(settings.name.utf8) == Array(add.name.utf8)
+            && settings.psk == add.psk && precision == add.positionPrecision
+    }
 }
 
 // MARK: - Admin messages

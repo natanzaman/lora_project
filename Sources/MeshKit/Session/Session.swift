@@ -291,7 +291,8 @@ public actor Session: PacketSender {
 
     /// Acts for `crewKey`'s crew from now on (nil: for none). Only the channel name and
     /// PSK are kept. Spec 13.5: while channel 0 of the node is not that crew's PRIMARY
-    /// channel, `send` refuses PRIVATE_APP and direct packets with `notConfiguredForCrew`.
+    /// channel, `send` refuses PRIVATE_APP and direct packets with `notConfiguredForCrew`; while
+    /// it is, a PRIVATE_APP packet on a channel other than 0 with `notCrewChannel`.
     /// A session with no crew is not gated (a development tool sending plain text).
     /// Declared `async` like the requirement it witnesses. `PacketSender` has no default for it:
     /// with one, a direct call on a `Session` could resolve to the extension's no-op instead.
@@ -308,8 +309,9 @@ public actor Session: PacketSender {
         return configState.matchesCrew(crewIdentity)
     }
 
-    /// The gate and the direct-packet rule for `packet` on the current node state, without
-    /// writing (the engine's pre-seal check). `send` runs the same rules at the write.
+    /// The gate, the crew-channel rule and the direct-packet rule for `packet` on the current
+    /// node state, without writing (the engine's pre-seal check). `send` runs the same rules at
+    /// the write, after the size limits.
     public func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError? {
         sendRefusal(packet)
     }
@@ -978,10 +980,12 @@ public actor Session: PacketSender {
 
     // MARK: Channel writes and the direct-packet guard (spec 13.5)
 
-    /// The send gate, then the direct-packet rule (spec 13.5), on the node state as it is
-    /// now. The first covers every PRIVATE_APP and direct packet while channel 0 is not the
-    /// crew's; the second covers direct packets, which the firmware may re-route to the
-    /// channel their destination was last heard on, which can be the public SOS channel.
+    /// The send gate, the crew-channel rule, then the direct-packet rule (spec 13.5), on the
+    /// node state as it is now. The first covers every PRIVATE_APP and direct packet while
+    /// channel 0 is not the crew's; the second a PRIVATE_APP packet on a channel other than 0
+    /// once it is (the SOS channel is public); the third direct packets, which the firmware
+    /// may re-route to the channel their destination was last heard on, which can be the
+    /// public SOS channel.
     private func sendRefusal(_ packet: OutgoingPacket) -> PacketSendError? {
         let target: SendGateTarget
         if packet.to == MeshKit.broadcastNode {
@@ -993,7 +997,7 @@ public actor Session: PacketSender {
         }
         // No dump yet: no slot 0, so no match; the direct rule never fired without a state.
         guard let state = configState ?? (crewIdentity == nil ? nil : NodeConfigState()) else { return nil }
-        return state.sendRefusal(crew: crewIdentity, portNum: packet.portNum, target: target)
+        return state.sendRefusal(crew: crewIdentity, portNum: packet.portNum, target: target, channel: packet.channel)
     }
 
     /// The channel an admin `set_channel` to our own node writes, if that is what this is.

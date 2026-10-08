@@ -1,4 +1,4 @@
-"""Spec 13.5: the send gate and the direct-packet rule (Draft 5, N11/N12). Fake keys only."""
+"""Spec 13.5: the send gate, the crew-channel rule (Draft 6) and the direct-packet rule. Fake keys only."""
 
 import copy
 import hashlib
@@ -11,6 +11,7 @@ KEY = CrewKey(hashlib.sha256(b"send-gate-unit-test").digest())
 OTHER = CrewKey(hashlib.sha256(b"send-gate-other-crew").digest())
 NOT_CONFIGURED = "notConfiguredForCrew"
 EXTRA = "extraChannelEnabled"
+NOT_CREW_CHANNEL = "notCrewChannel"
 PRIVATE_APP, TEXT, POSITION, ADMIN = 256, 1, 3, 6
 
 
@@ -38,7 +39,7 @@ def gate(node: dict, packet: dict, key: CrewKey = KEY):
 class SendGateTests(unittest.TestCase):
     def test_crew_node_allows_everything_without_extra_channels(self) -> None:
         node = node_of(crew_slot0())
-        for packet in (pkt(PRIVATE_APP, "broadcast"), pkt(PRIVATE_APP, "broadcast", 1), pkt(PRIVATE_APP, "other"),
+        for packet in (pkt(PRIVATE_APP, "broadcast"), pkt(PRIVATE_APP, "other"),
                        pkt(PRIVATE_APP, "own"), pkt(POSITION, "other"), pkt(TEXT, "other"),
                        pkt(TEXT, "broadcast", 1), pkt(ADMIN, "own")):
             self.assertIsNone(gate(node, packet), packet)
@@ -88,6 +89,52 @@ class SendGateTests(unittest.TestCase):
         self.assertEqual(gate(node, pkt(PRIVATE_APP, "broadcast")), NOT_CONFIGURED)
 
 
+class CrewChannelRuleTests(unittest.TestCase):
+    """Draft 6: a PRIVATE_APP packet on a channel other than 0 needs the crew match to fail first."""
+
+    def test_private_app_only_on_channel_0_of_a_crew_node(self) -> None:
+        node = node_of(crew_slot0())
+        for to in ("broadcast", "own", "other"):
+            self.assertIsNone(gate(node, pkt(PRIVATE_APP, to, 0)), to)
+            for channel in (1, 2, 7):
+                self.assertEqual(gate(node, pkt(PRIVATE_APP, to, channel)), NOT_CREW_CHANNEL, (to, channel))
+
+    def test_crew_channel_rule_beats_the_direct_packet_rule(self) -> None:
+        node = node_of(crew_slot0(), **{"1": "SECONDARY"})
+        self.assertEqual(gate(node, pkt(PRIVATE_APP, "other", 1)), NOT_CREW_CHANNEL)
+        self.assertEqual(gate(node, pkt(PRIVATE_APP, "other", 7)), NOT_CREW_CHANNEL)
+        # on channel 0 the direct-packet rule is what refuses
+        self.assertEqual(gate(node, pkt(PRIVATE_APP, "other", 0)), EXTRA)
+        # a slot the dump did not carry counts as enabled, and the crew-channel rule still wins
+        gap = node_of(crew_slot0())
+        gap["channels"] = [c for c in gap["channels"] if c["index"] != 3]
+        self.assertEqual(gate(gap, pkt(PRIVATE_APP, "other", 1)), NOT_CREW_CHANNEL)
+        self.assertEqual(gate(gap, pkt(PRIVATE_APP, "other", 0)), EXTRA)
+
+    def test_send_gate_beats_the_crew_channel_rule(self) -> None:
+        nodes = (node_of(slot(0, "PRIMARY", psk="01")), node_of(crew_slot0(OTHER)),
+                 node_of(crew_slot0(role="SECONDARY")), node_of(slot(0)), {},
+                 node_of(slot(0, "PRIMARY", psk="01"), **{"1": "SECONDARY"}))
+        for node in nodes:
+            for to in ("broadcast", "own", "other"):
+                self.assertEqual(gate(node, pkt(PRIVATE_APP, to, 1)), NOT_CONFIGURED, (node, to))
+
+    def test_other_ports_are_not_covered_by_the_crew_channel_rule(self) -> None:
+        node = node_of(crew_slot0())
+        for packet in (pkt(POSITION, "broadcast", 1), pkt(ADMIN, "own", 1), pkt(TEXT, "other", 1),
+                       pkt(TEXT, "broadcast", 1), pkt(255, "broadcast", 1), pkt(257, "broadcast", 1)):
+            self.assertIsNone(gate(node, packet), packet)
+        with_extra = node_of(crew_slot0(), **{"1": "SECONDARY"})
+        self.assertIsNone(gate(with_extra, pkt(TEXT, "broadcast", 1)))
+        self.assertEqual(gate(with_extra, pkt(TEXT, "other", 1)), EXTRA)
+        self.assertEqual(gate(with_extra, pkt(POSITION, "other", 1)), EXTRA)
+
+    def test_another_crews_key_is_judged_on_its_own_match(self) -> None:
+        node = node_of(crew_slot0(OTHER))
+        self.assertEqual(gate(node, pkt(PRIVATE_APP, "broadcast", 1), key=OTHER), NOT_CREW_CHANNEL)
+        self.assertEqual(gate(node, pkt(PRIVATE_APP, "broadcast", 1), key=KEY), NOT_CONFIGURED)
+
+
 class DirectPacketRuleTests(unittest.TestCase):
     def test_enabled_extra_channel_refuses_direct_packets_on_a_crew_node(self) -> None:
         for index in range(1, 8):
@@ -101,6 +148,8 @@ class DirectPacketRuleTests(unittest.TestCase):
         for packet in (pkt(PRIVATE_APP, "broadcast"), pkt(PRIVATE_APP, "own"), pkt(TEXT, "broadcast", 1),
                        pkt(ADMIN, "own")):
             self.assertIsNone(gate(node, packet), packet)
+        # PRIVATE_APP on channel 1 is the crew-channel rule's, not a pass
+        self.assertEqual(gate(node, pkt(PRIVATE_APP, "broadcast", 1)), NOT_CREW_CHANNEL)
 
     def test_send_gate_is_checked_before_the_direct_packet_rule(self) -> None:
         node = node_of(slot(0, "PRIMARY", psk="01"), **{"1": "SECONDARY"})

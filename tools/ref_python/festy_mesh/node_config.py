@@ -309,11 +309,12 @@ def _is_int(v: Any) -> bool:
 
 
 def send_gate(crew_key: CrewKey, node_state: dict, packet: dict) -> str | None:
-    """Section 13.5: None (allowed), "notConfiguredForCrew" or "extraChannelEnabled".
+    """Section 13.5: None (allowed), "notConfiguredForCrew", "notCrewChannel" or "extraChannelEnabled".
 
     packet = {"portnum": int, "to": "broadcast"|"own"|"other", "channel": int}.
-    The send gate is checked first, then the direct-packet rule, so a packet refused by both
-    is notConfiguredForCrew.
+    When several rules refuse a packet the reason is, in this order: the send gate (the crew
+    match does not hold), the crew-channel rule (PRIVATE_APP on a channel other than 0, only
+    where the crew match holds), the direct-packet rule.
     """
     if not isinstance(node_state, dict):
         raise TypeError("node state must be a dict")
@@ -331,15 +332,63 @@ def send_gate(crew_key: CrewKey, node_state: dict, packet: dict) -> str | None:
 
     channels = _channels(node_state)
     direct = to == "other"
+    private_app = portnum == _PORTNUM_PRIVATE_APP
+    crew_match = _crew_match(crew_key, channels)
     # Send gate: PRIVATE_APP whatever its to and channel, and any direct packet of any port.
-    if not _crew_match(crew_key, channels) and (portnum == _PORTNUM_PRIVATE_APP or direct):
+    if not crew_match and (private_app or direct):
         return "notConfiguredForCrew"
+    # Crew-channel rule: where the crew match holds, a PRIVATE_APP packet belongs on channel 0.
+    if crew_match and private_app and channel != 0:
+        return "notCrewChannel"
     # Direct-packet rule: a slot the dump did not carry counts as enabled (unlike the diff,
     # where it counts as DISABLED).
     if direct and any(i not in channels or not _same(_CHANNEL_ROLE_ZERO, _channel_role(channels[i]))
                       for i in range(1, CHANNEL_SLOTS)):
         return "extraChannelEnabled"
     return None
+
+
+# ---- SOS precondition (13.6 step 1) ----------------------------------------------------
+
+SOS_NAME = "LongFast"  # bytes 4c6f6e6746617374
+SOS_PSK = b"\x01"
+
+
+def _is_sos_channel(ch: dict) -> bool:
+    """The channel step 2 writes: SECONDARY, name LongFast, psk 01, position precision 0.
+
+    A channel without module_settings counts as precision 0; uplink/downlink do not count.
+    """
+    if not _same("SECONDARY", _channel_role(ch)):
+        return False
+    if not _same(SOS_NAME, ch.get("name", "")):
+        return False
+    psk = ch.get("psk", "")
+    if not isinstance(psk, str):
+        raise ValueError("channel psk must be hex")
+    if bytes.fromhex(psk) != SOS_PSK:
+        return False
+    if ch.get("has_module_settings", False) is not True:
+        return True
+    return _same(0, ch.get("position_precision", 0))
+
+
+def sos_precondition(node_state: dict) -> str:
+    """Section 13.6 step 1: "ok" or "extraChannelsPresent".
+
+    ok when no channel at index 1 to 7 is enabled, or when the only one is the SOS channel at
+    index 1. The crew match plays no part. The dump must list all 8 slots (an incomplete dump
+    is not a precondition case: the caller re-reads it, section 13.4), else ValueError.
+    """
+    if not isinstance(node_state, dict):
+        raise TypeError("node state must be a dict")
+    channels = _channels(node_state)
+    if set(channels) != set(range(CHANNEL_SLOTS)):
+        raise ValueError("the dump must list all 8 channel slots")
+    enabled = [i for i in range(1, CHANNEL_SLOTS) if not _same(_CHANNEL_ROLE_ZERO, _channel_role(channels[i]))]
+    if enabled == [] or (enabled == [1] and _is_sos_channel(channels[1])):
+        return "ok"
+    return "extraChannelsPresent"
 
 
 def transaction_abort_sent(crew_key: CrewKey, options: dict, node_state: dict, fail_at: int) -> list[dict]:

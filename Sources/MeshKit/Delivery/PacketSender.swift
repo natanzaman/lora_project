@@ -74,6 +74,10 @@ public enum PacketSendError: Error, Sendable, Equatable {
     /// channel: PRIVATE_APP and direct packets are not written (the send gate, spec
     /// 13.5). Never left the phone: not final for the caller, and no delivery attempt.
     case notConfiguredForCrew
+    /// A PRIVATE_APP packet on a channel other than 0 on a node whose crew match holds:
+    /// the SOS channel (public LongFast) must never carry an envelope (spec 13.5). Final for
+    /// the caller (a caller error), no delivery attempt; MeshKit's own engine writes channel 0.
+    case notCrewChannel
 }
 
 /// What the delivery layer needs from the session: hand a packet to the node and
@@ -81,7 +85,10 @@ public enum PacketSendError: Error, Sendable, Equatable {
 public protocol PacketSender: Sendable {
     /// Assigns a fresh non-zero mesh packet id, writes the packet to the node and
     /// returns that id. It may suspend while the node reports its queue full.
-    /// Results then arrive as `PacketSenderEvent.result`.
+    /// Results then arrive as `PacketSenderEvent.result`. It MUST honour cancellation: a
+    /// cancelled `send` writes nothing and throws `CancellationError`, at its waits for a free
+    /// slot and for the write lock and in its last look before the transport. `DeliveryEngine`
+    /// cancels a send at the text's expiry, so nothing is written after it (spec 11).
     func send(_ packet: OutgoingPacket) async throws -> UInt32
 
     /// Subscribe to state and results. Each call returns an independent stream
@@ -97,7 +104,7 @@ public protocol PacketSender: Sendable {
     func requireCrew(_ crewKey: CrewKey?) async
 
     /// What `send` would refuse `packet` with on the gate rules of spec 13.5 right now
-    /// (`notConfiguredForCrew`, `extraChannelEnabled`), nil if they allow it; writes
+    /// (`notConfiguredForCrew`, `notCrewChannel`, `extraChannelEnabled`), nil if they allow it; writes
     /// nothing. `DeliveryEngine` asks before sealing, so a text held back by the gate costs
     /// no attempt, no stored change and no update. Not a promise: the answer can change
     /// before the write, which `send` checks again. No default, for the same reason.

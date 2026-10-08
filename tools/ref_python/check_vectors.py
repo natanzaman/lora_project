@@ -421,7 +421,8 @@ def apply_node_writes(node: dict, writes: list[dict]) -> dict:
 def check_node_config(data: dict, rep: Reporter) -> None:
     require_top_level_keys(
         data,
-        {"format", "layout", "plan", "plan_errors", "diff", "connect", "transaction_abort", "send_gate", "sos"},
+        {"format", "layout", "plan", "plan_errors", "diff", "connect", "transaction_abort", "send_gate", "sos",
+         "sos_precondition"},
         rep.fname,
     )
     def layout() -> None:
@@ -498,11 +499,25 @@ def check_node_config(data: dict, rep: Reporter) -> None:
             require_exact_keys(case, {"name", "crew_key", "node", "packet", "refusal"}, name)
             key, node, packet = crew_key_of(case), get(case, "node"), get(case, "packet")
             refusal = get(case, "refusal")
-            if refusal not in (None, "notConfiguredForCrew", "extraChannelEnabled"):
-                raise FormatError(f"refusal must be null, notConfiguredForCrew or extraChannelEnabled, got {refusal!r}")
+            if refusal not in (None, "notConfiguredForCrew", "notCrewChannel", "extraChannelEnabled"):
+                raise FormatError("refusal must be null, notConfiguredForCrew, notCrewChannel or "
+                                  f"extraChannelEnabled, got {refusal!r}")
             expect_eq(rep, name, "refusal", refusal, nc.send_gate(key, node, packet))
 
         rep.run(name, gate, "send_gate")
+
+    for case in get(data, "sos_precondition"):
+        name = rep.name_of(case)
+
+        def sos_pre(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "crew_key", "node", "precondition"}, name)
+            crew_key_of(case)  # present and well formed, but the crew match does not change the result
+            expected = get(case, "precondition")
+            if expected not in ("ok", "extraChannelsPresent"):
+                raise FormatError(f"precondition must be ok or extraChannelsPresent, got {expected!r}")
+            expect_eq(rep, name, "precondition", expected, nc.sos_precondition(get(case, "node")))
+
+        rep.run(name, sos_pre, "sos_precondition")
 
     for case in get(data, "transaction_abort"):
         name = rep.name_of(case)
@@ -533,7 +548,7 @@ MINIMUMS: dict[str, dict[str, int]] = {
     "qr.json": {"encode": 17, "decode_ok": 38, "decode_errors": 97},
     "replay.json": {"scenarios": 19},
     "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 27, "transaction_abort": 11,
-                         "send_gate": 58, "sos": 1},
+                         "send_gate": 102, "sos": 1, "sos_precondition": 74},
 }
 
 CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {
