@@ -2,7 +2,7 @@
 
 Owner: the hardware chat. Findings are tagged **VERIFIED** (observed on this bench, with the evidence given) or **UNVERIFIED** (assumed, read from docs, or not yet tested). Started 2026-10-06.
 
-Nodes under test: two Seeed SenseCAP Card Tracker T1000-E, 915 MHz, called **A** and **B**. The LILYGO T-Echo Plus has not arrived.
+Nodes under test: two Seeed SenseCAP Card Tracker T1000-E, 915 MHz, called **A** and **B**, and one LILYGO T-Echo Plus, 915 MHz, called **R** (the relay and debug node; it arrived 2026-10-07, see "T-Echo Plus").
 
 ## Results table
 
@@ -319,6 +319,19 @@ Only one cable, and a node on USB is charging, so drain is measured with A unplu
   - **Device telemetry on air: VERIFIED.** A's battery reports went out on the crew channel every 1800 s and B decoded them; B's own reports also went out on channel 0.
 - Earlier attempt (superseded): postponed by the user at 05:15 on 2026-10-07. A was plugged back in at about 05:17 to apply the device telemetry settings, so that run measured nothing; replaced by the redo above.
 
+## T-Echo Plus (R), 2026-10-07 20:21 to 20:55
+
+LILYGO T-Echo Plus, the plan's relay and debug node. Flashed and configured the same as A and B, then checked on air.
+
+- **Identity. VERIFIED:** USB serial `48A770E367B538F1`, node `!5c276bfd` (num 1546103805), owner `FSTR`/`FSTR`, `hwModel` `T_ECHO_PLUS`, firmware `2.7.26.54e0d8d`. Redacted `--info`: `docs/node-info-FSTR.txt` (raw: `lora_hw_private/R-info-final.raw.txt`).
+- **It arrived in bootloader mode**, so the factory firmware was never read. The Mac saw it as a Nordic device, product "T-Echo v1" / "T_Echo v1", and macOS reported the disk as unreadable until it mounted as `/Volumes/TECHOBOOT`.
+- **Bootloader: UF2 0.6.1-2-g1224915, dated Oct 13 2021, Board-ID `nRF52840-TEcho-v1`, SoftDevice S140 6.1.1. VERIFIED** (`INFO_UF2.TXT`). Older than the T1000-Es' 0.9.1; the next flash should not assume the same DFU behaviour.
+- **Flash. VERIFIED:** `firmware-t-echo-plus-2.7.26.54e0d8d.uf2`, taken from the official `firmware-nrf52840-2.7.26.54e0d8d.zip` (sha256 `69ae5c1f...078de5b2`, matching GitHub's release digest), copied onto the bootloader drive. `cp` printed `fcopyfile failed: Input/output error` and the volume vanished, the same as the T1000-Es, and the node came back running 2.7.26 as product "TTGO_eink". File kept in `lora_hw_private/fw/`.
+- **Region and config. VERIFIED:** region set to US (key pair appeared), then `configure-node.sh --layout crew-only --owner FSTR --short FSTR`. It came up at factory defaults (region unset, one public channel, precision 13, broadcast 3600 s, smart distance 100 m, `channel_num` 0, BLE `RANDOM_PIN`, device telemetry off) and the script's check after writing passed with no differences. Environment telemetry was already off.
+- **On air. VERIFIED:** listening on R for 75 s (`lora_hw_private/techo-listen.jsonl`, coordinates, kept private), R decoded B's position (`!0a655e95`, channel 0) and A's (node num 4054961918, channel 0), sent its own position and device telemetry on channel 0, and received 3 undecryptable stranger packets (channel hashes 8 and 10), so it is on the shared frequency and relays.
+- **Not done:** battery drain (the plan wants it compared with the T1000-E), anything over BLE, the screen contents, and the multi-hop test (Phase 4: A and B out of range with R between them).
+- **Same USB caveat as the T1000-E (assumed, not re-tested here):** a USB serial session makes the node refuse BLE pairing until it reboots with the cable unplugged.
+
 ## Sources checked (2026-10-06)
 
 - Meshtastic device page: https://meshtastic.org/docs/hardware/devices/seeed-studio/sensecap/card-tracker/ (read).
@@ -389,3 +402,4 @@ The repo's protobufs are pinned to `v2.8.1` (`proto/meshtastic`, tag exists). No
 - Firmware-sent NodeInfo replies to strangers in crew-only (the node cannot decode their requests, so it should never answer; not observed either way).
 - "Disable NRF52 bluetooth" while a serial client is connected (one log line).
 - Outdoor range, and anything with more than one hop between our nodes.
+- T-Echo Plus (R): battery drain, anything over BLE, the screen contents, and the multi-hop relay test (Phase 4). Its bootloader (UF2 0.6.1, 2021) differs from the T1000-Es'.
