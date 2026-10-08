@@ -48,9 +48,9 @@ public final class CoreBluetoothCentral: NSObject, BLECentral, @unchecked Sendab
 
     // Everything below is confined to `work`.
 
-    /// Every peripheral seen or looked up. CoreBluetooth needs the object to
-    /// connect, and silently cancels a pending connect when it is deallocated.
-    private var cache: [UUID: CBPeripheral] = [:]
+    /// Peripherals seen or looked up. CoreBluetooth needs the object to connect, and silently
+    /// cancels a pending connect when it is deallocated. Bounded: see `PeripheralCache` (B1).
+    private var cache = PeripheralCache<CBPeripheral>()
     private var stateObservers: [UUID: AsyncStream<BLECentralState>.Continuation] = [:]
     private var activeScan: (token: UUID, continuation: AsyncThrowingStream<BLEDiscovery, Error>.Continuation)?
     private var connecting: [UUID: ConnectAttempt] = [:]
@@ -128,7 +128,7 @@ public final class CoreBluetoothCentral: NSObject, BLECentral, @unchecked Sendab
         work.sync {
             guard manager.state == .poweredOn else { return [] }
             let found = manager.retrieveConnectedPeripherals(withServices: services.compactMap(cbUUID))
-            for p in found { cache[p.identifier] = p }
+            for p in found { cache.pin(p.identifier, p) }
             return found.map(Self.lookedUp)
         }
     }
@@ -138,10 +138,11 @@ public final class CoreBluetoothCentral: NSObject, BLECentral, @unchecked Sendab
             let found: [CBPeripheral]
             if manager.state == .poweredOn {
                 found = manager.retrievePeripherals(withIdentifiers: ids.map(\.uuid))
-                for p in found { cache[p.identifier] = p }
+                for p in found { cache.pin(p.identifier, p) }
             } else {
                 // CoreBluetooth refuses lookups unless powered on; answer from what we hold.
-                found = ids.compactMap { cache[$0.uuid] }
+                found = ids.compactMap { cache.peripheral(for: $0.uuid) }
+                for p in found { cache.pin(p.identifier, p) }
             }
             return found.map(Self.lookedUp)
         }
@@ -228,9 +229,12 @@ public final class CoreBluetoothCentral: NSObject, BLECentral, @unchecked Sendab
     }
 
     private func cachedOrRetrieved(_ id: UUID) -> CBPeripheral? {
-        if let p = cache[id] { return p }
+        if let p = cache.peripheral(for: id) {
+            cache.pin(id, p)
+            return p
+        }
         guard let p = manager.retrievePeripherals(withIdentifiers: [id]).first else { return nil }
-        cache[id] = p
+        cache.pin(id, p)
         return p
     }
 
@@ -239,6 +243,7 @@ public final class CoreBluetoothCentral: NSObject, BLECentral, @unchecked Sendab
         handles[peripheral.identifier]?.end(reason: "superseded by a new connection")
         let handle = CoreBluetoothPeripheral(peripheral: peripheral, central: self, work: work)
         handles[peripheral.identifier] = handle
+        cache.pin(peripheral.identifier, peripheral)
         return handle
     }
 
@@ -250,7 +255,11 @@ public final class CoreBluetoothCentral: NSObject, BLECentral, @unchecked Sendab
     }
 
     fileprivate func handleDidEnd(_ handle: CoreBluetoothPeripheral) {
-        if handles[handle.id.uuid] === handle { handles[handle.id.uuid] = nil }
+        if handles[handle.id.uuid] === handle {
+            handles[handle.id.uuid] = nil
+            // Evictable again: a later connect retrieves it if it was dropped meanwhile.
+            cache.unpin(handle.id.uuid)
+        }
     }
 
     // MARK: Radio state (on `work`)
@@ -364,7 +373,7 @@ extension CoreBluetoothCentral: CBCentralManagerDelegate {
     #if os(iOS)
     public func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
         let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? []
-        for p in restored { cache[p.identifier] = p }
+        for p in restored { cache.pin(p.identifier, p) }
         lock.lock()
         lockedRestoredIDs = restored.map { BLEPeripheralID($0.identifier) }
         lock.unlock()
@@ -375,7 +384,7 @@ extension CoreBluetoothCentral: CBCentralManagerDelegate {
         _ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
         advertisementData: [String: Any], rssi RSSI: NSNumber
     ) {
-        cache[peripheral.identifier] = peripheral
+        cache.seen(peripheral.identifier, peripheral)
         guard let scan = activeScan else { return }
         let services = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
         // 127 is CoreBluetooth's "RSSI not available".

@@ -13,6 +13,9 @@ Where tests and their helpers live (`Tests/MeshKitTests/`), so an agent can pick
 | Serial transport, framing, capture redaction | `Transport/` | `MockTransport`, `RecordingTransport` (in `Sources/MeshKit/Transport/`) |
 | `meshctl` | `CLI/` | `CLIPty` and `CLINodeDriver` in `CLI/CLINodeDriver.swift` (a pty plays the node; never a real port) |
 | Several layers together, soak | `Integration/` | `IntegrationMesh`; the 200-seed sweep is `IntegrationSoakSweepTests` |
+| Demo-app helpers (airtime, app state and secrets, timeline, explanations, status) | `AppSupport/`, `Delivery/DeliveryAirtimeLimitTests` | none needed; pure or in-memory stores |
+| Simulated node (the app's no-hardware mode) | `Simulation/` | `SimRig` in `Simulation/SimulatedNodeTestSupport.swift` |
+| Executor marks and status, position request, peripheral cache | `NodeConfig/NodeConfigMarkStoreTests`, `NodeConfigStatusTests`, `Session/SessionPositionRequestTests`, `BLE/PeripheralCacheTests` | `InMemoryNodeMarkStore`, `FakeBLE` types |
 | Real captures | `Tests/Fixtures/real/`, replayed by `NodeConfig/NodeConfigRealCaptureTests` | redacted; see `Tests/Fixtures/real/README.md` |
 
 Time in tests: use `ManualClock` (`Support/ManualClock.swift`) and no sleeps.

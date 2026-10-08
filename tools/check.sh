@@ -10,6 +10,7 @@
 #
 # Steps: Swift build with zero warnings (library, CLI and tests, -warnings-as-errors),
 # swift test N times (the soak sweep only in the first), iOS Simulator library build with zero warnings in Sources/,
+# demo app: reproducible xcodegen output and an iOS Simulator build with zero warnings in Sources/ and App/,
 # Python vector checker and unit tests, secret scan of tracked files, and
 # festy_app untouched. Logs go to .build-check/logs/.
 set -u -o pipefail
@@ -142,7 +143,7 @@ for i in $(seq 1 "$RUNS"); do
 done
 if [ "$test_ok" = "1" ]; then pass "swift test x$RUNS"; else fail "swift test (see $LOGS/test-*.log)"; fi
 
-# 3. iOS Simulator library build (the app target arrives in Phase 3).
+# 3. iOS Simulator library build.
 if [ "${CHECK_SKIP_IOS:-0}" = "1" ]; then
     results+=("SKIP  iOS Simulator build (CHECK_SKIP_IOS=1)")
 else
@@ -156,6 +157,40 @@ else
     else
         grep -E "error:" "$LOGS/ios.log" | sort -u | head -20
         fail "iOS Simulator build (see $LOGS/ios.log)"
+    fi
+fi
+
+# 3b. Demo app (Phase 3): the XcodeGen output must be reproducible (two runs, same project and
+# Info.plist), and the app target must build for the iOS Simulator with zero warnings in Sources/ and App/.
+if [ "${CHECK_SKIP_IOS:-0}" = "1" ]; then
+    results+=("SKIP  demo app build (CHECK_SKIP_IOS=1)")
+elif [ ! -f "$ROOT/project.yml" ]; then
+    results+=("SKIP  demo app build (no project.yml)")
+else
+    step "xcodegen reproducible, then xcodebuild MeshKitDemo for iOS Simulator"
+    app_sum() { shasum "$ROOT/MeshKitDemo.xcodeproj/project.pbxproj" "$ROOT/App/Info.plist" 2>/dev/null | awk '{print $1}' | tr '\n' ' '; }
+    if ! command -v xcodegen >/dev/null 2>&1; then
+        fail "demo app: xcodegen not installed"
+    elif ! xcodegen generate >"$LOGS/xcodegen-1.log" 2>&1; then
+        fail "xcodegen generate (see $LOGS/xcodegen-1.log)"
+    else
+        first="$(app_sum)"
+        if ! xcodegen generate >"$LOGS/xcodegen-2.log" 2>&1 || [ "$first" != "$(app_sum)" ]; then
+            fail "xcodegen output is not reproducible (see $LOGS/xcodegen-*.log)"
+        else
+            pass "xcodegen output reproducible"
+            if xcodebuild -project MeshKitDemo.xcodeproj -scheme MeshKitDemo \
+                    -destination 'generic/platform=iOS Simulator' -derivedDataPath "$DERIVED" \
+                    CODE_SIGNING_ALLOWED=NO build >"$LOGS/app.log" 2>&1 \
+                    && grep -q "BUILD SUCCEEDED" "$LOGS/app.log"; then
+                app_warnings=$(grep -E "^$ROOT/(Sources|App)/.*warning:" "$LOGS/app.log" | sort -u | wc -l | tr -d ' ')
+                if [ "$app_warnings" = "0" ]; then pass "demo app iOS Simulator build, 0 warnings in Sources/ and App/"
+                else grep -E "^$ROOT/(Sources|App)/.*warning:" "$LOGS/app.log" | sort -u; fail "demo app build: $app_warnings warning(s)"; fi
+            else
+                grep -E "error:" "$LOGS/app.log" | sort -u | head -20
+                fail "demo app iOS Simulator build (see $LOGS/app.log)"
+            fi
+        fi
     fi
 fi
 

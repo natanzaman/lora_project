@@ -1,0 +1,63 @@
+name: MeshKitDemo
+# Generated project: run `xcodegen generate` (never hand-edit MeshKitDemo.xcodeproj; it is gitignored).
+options:
+  bundleIdPrefix: com.natanzaman
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    # Simulator builds are unsigned. For a real phone set DEVELOPMENT_TEAM locally (not committed).
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+packages:
+  MeshKit:
+    path: .
+targets:
+  MeshKitDemo:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: MeshKit
+        product: MeshKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.natanzaman.meshkitdemo
+        PRODUCT_NAME: MeshKitDemo
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: MeshKit Demo
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - bluetooth-central
+        NSBluetoothAlwaysUsageDescription: "MeshKit Demo talks to your LoRa node over Bluetooth to send and receive crew messages and positions."
+        NSLocationWhenInUseUsageDescription: "Used only while no node is paired, to show your own position on the crew map."
+        NSCameraUsageDescription: "Used to scan a crew invite QR code."
+schemes:
+  MeshKitDemo:
+    build:
+      targets:
+        MeshKitDemo: all
+    run:
+      config: Debug
+    archive:
+      config: Release

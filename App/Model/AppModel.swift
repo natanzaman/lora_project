@@ -1,0 +1,297 @@
+import Foundation
+import MeshKit
+import Observation
+
+// MARK: - Surface for the views
+//
+// `AppModel` is the only thing views see. It holds plain values (enums and structs from
+// `AppModelTypes.swift`, plus MeshKit's `Explanation`, `StatusSummary`, `ConversationItem`), never a
+// MeshKit actor, and never a secret. Views read the properties and call the `async` intents.
+// Properties are written by `MeshRuntime` only; a view must not assign to them.
+//
+// State
+//   mode, isSimulated, modeBanner      Run mode. `modeBanner` is "SIMULATED NODE" in a simulated run
+//                                      (nil for a real one): draw it as a ribbon. A simulated run's
+//                                      SOS goes to the simulated node only (say so on the SOS sheet).
+//   scanState, scanList                Pairing: `.idle/.waitingForBluetooth/.scanning/.unavailable(Explanation)`;
+//                                      listings strongest first, stale ones (15 s) dropped.
+//   link, linkProblem                  `.notPaired/.connecting/.handshaking/.ready/.reconnecting(attempt)/
+//                                      .failed(Explanation)`. `linkProblem` explains why a reconnect keeps
+//                                      failing (Bluetooth off, pairing, PIN).
+//   pairedNodeName, pairedNodeNum      The remembered node (survives relaunch).
+//   crew                               nil, or name + key id (8 hex digits) + `keyLost` ("crew key lost,
+//                                      join again": the Keychain no longer has the invite).
+//   crewMatch                          Whether the paired node's channel 0 is this crew's (nil: unknown).
+//   pinSaved                           A Bluetooth PIN is saved for the paired node (the value never is
+//                                      published: `revealPIN()` returns it on request).
+//   setup, setupNote                   Join flow: `.notStarted/.checking/.differences([ids])/.applying/
+//                                      .restarting/.done/.failed(Explanation)`. `setupNote` holds the
+//                                      "node restarting, about a minute" text with the PIN hint, or a
+//                                      remark after a restart-verified save. `setupRequested` /
+//                                      `joinRequested` flip to true when a banner action wants the
+//                                      Crew tab's setup or join step shown: read, act, then set false.
+//   nodeNeedsSetup                     The paired node is not configured for this crew.
+//   unsavedTransactionWarning          Non-nil while a node may hold an unsaved change: show a
+//                                      persistent card ("power-cycle it").
+//   members, myLocation, locationSource, locationPreference
+//                                      Map: crew members with a position (newest first, `ping` says
+//                                      whether "Where are you?" may be pressed now), my dot, which
+//                                      source feeds it ("node", "phone", "none"), the user's choice.
+//   conversation, textsHeldReason      Texts, oldest first; `textsHeldReason` is non-nil while a queued
+//                                      text waits for the node (not connected, restarting, not set up).
+//   status                             `StatusSummary` strings for the Status tab (nil before first use).
+//   airtime                            `isRaised`, ping interval, and the "channel busy ..." line.
+//   sos                                `.idle/.sending/.sent(channelRemoved)/.failed(Explanation)`.
+//   storageSummary                     What is stored where (no values).
+//   messages                           Banners for the root view (info/warning/error + Explanation +
+//                                      actions). Call `perform(_:)` for an action, `dismissBanner(_:)`
+//                                      for a non-persistent banner.
+//
+// Intents (all `@MainActor`)
+//   start()                                    Once, at launch (`.task` on the root view).
+//   startScan() / stopScan()                   While the pairing list is on screen.
+//   pair(_ listing) / unpair()                 Switching nodes is unpair then pair.
+//   savePIN(_ digits) / generatePIN()          -> Explanation? (nil: saved). Needs a paired node.
+//   revealPIN() -> String?                     Only on an explicit tap; hide it again quickly.
+//   createCrew(name:confirmLeaving:) / joinCrew(link:confirmLeaving:)
+//                                              -> `.done`, `.needsConfirmation(unfinishedTexts)` (ask, then
+//                                                 call again with `confirmLeaving: true`) or `.failed`.
+//   leaveCrew()                                Removes invite, PINs and the crew's texts from the phone.
+//   revealInvite() -> String?                  The invite link, for the moment the user asks. Never keep it.
+//   checkNode() / applyNode(confirming:)       Check first; apply only with the ids the model is showing.
+//   resetSetup()
+//   send(text:) -> SendResult                  `.failed` carries the byte count for a bad length.
+//   ping(_ member) -> PingResult               "Asked", "wait N s", or the explained refusal.
+//   setLocationPreference(_)
+//   sendSOS()                                  ONLY after the UI's confirmation. Nothing else calls it.
+//   perform(_ action) / dismissBanner(_ id)
+//   refresh()                                  Call every few seconds while a screen shows ages.
+//   conversation(at:)                          Items as of a time, for a ticking view.
+//   appDidBecomeActive() / appDidEnterBackground()   The session keeps running either way.
+
+/// Wrapper types for the views that need constants.
+extension AppModel {
+    static let maxTextBytes = CrewCipher.maxTextBytes
+    static let sosText = SOS.text
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    let mode: RunMode
+
+    var scanState: ScanState = .idle
+    var scanList: [NodeListing] = []
+    var link: LinkState = .notPaired
+    var linkProblem: Explanation?
+    var pairedNodeName: String?
+    var pairedNodeNum: UInt32?
+    var crew: CrewSummary?
+    var crewMatch: Bool?
+    var pinSaved = false
+    var setup: SetupState = .notStarted
+    var setupNote: String?
+    var setupRequested = false
+    var joinRequested = false
+    var nodeNeedsSetup = false
+    var unsavedTransactionWarning: String?
+    var members: [MemberInfo] = []
+    var myLocation: MyLocationInfo?
+    var locationSource = "none"
+    var locationPreference: LocationPreference = .node
+    var conversation: [ConversationItem] = []
+    var textsHeldReason: String?
+    var status: StatusSummary?
+    var airtime = AirtimeInfo(isRaised: false, pingMinIntervalSecs: 30, line: nil)
+    var sos: SOSState = .idle
+    var storageSummary: [StorageItem] = []
+    var messages: [Banner] = []
+
+    @ObservationIgnored private(set) var runtime: MeshRuntime?
+    @ObservationIgnored private var ble: BLENodeDiscovery?
+    @ObservationIgnored private var started = false
+    /// The pairing list asked for a scan. Kept so a request made before the runtime exists (the
+    /// list can appear while `start()` is still creating it) is honoured as soon as it does.
+    @ObservationIgnored private var scanWanted = false
+
+    init(mode: RunMode) {
+        self.mode = mode
+    }
+
+    /// The app's one model. The Bluetooth central is created here, at launch, because iOS hands the
+    /// connected node back to the central it created with the restore identifier.
+    static let shared: AppModel = {
+        let launch = LaunchOptions.current
+        let model = AppModel(mode: launch.runMode)
+        if !launch.simulated { model.ble = BLENodeDiscovery() }
+        return model
+    }()
+
+    var isSimulated: Bool { mode.isSimulated }
+    var modeBanner: String? { isSimulated ? "SIMULATED NODE" : nil }
+
+    // MARK: Lifecycle
+
+    func start() async {
+        guard !started else { return }
+        started = true
+        let launch = LaunchOptions.current
+        let services = await AppServices.make(launch: launch, ble: ble)
+        let runtime = MeshRuntime(model: self, services: services)
+        self.runtime = runtime
+        if scanWanted { runtime.startScan() }
+        await runtime.start()
+        // A scan asked for during `runtime.start()` already ran; this covers one that `start()` held
+        // back (it is a no-op while a scan runs or a node is connected).
+        if scanWanted { runtime.startScan() }
+        #if DEBUG
+        if launch.quickJoin, isSimulated { await runQuickJoin() }
+        #endif
+    }
+
+    /// The session keeps running when the scene goes inactive or to the background (the
+    /// `bluetooth-central` background mode). UNVERIFIED on a device.
+    func appDidBecomeActive() async { await runtime?.refresh() }
+
+    func appDidEnterBackground() {}
+
+    // MARK: Pairing
+
+    func startScan() {
+        scanWanted = true
+        runtime?.startScan()
+    }
+
+    func stopScan() {
+        scanWanted = false
+        runtime?.stopScan()
+    }
+
+    func pair(_ listing: NodeListing) async { await runtime?.pair(listing.id, name: listing.name) }
+    func unpair() async { await runtime?.unpair() }
+
+    // MARK: PIN
+
+    func savePIN(_ digits: String) async -> Explanation? { await runtime?.savePIN(digits: digits) }
+    func generatePIN() async -> Explanation? { await runtime?.generatePIN() }
+    func revealPIN() async -> String? { await runtime?.revealPIN() }
+
+    // MARK: Crew
+
+    func createCrew(name: String, confirmLeaving: Bool = false) async -> CrewActionResult {
+        await runtime?.createCrew(name: name, confirmLeaving: confirmLeaving) ?? .done
+    }
+
+    func joinCrew(link: String, confirmLeaving: Bool = false) async -> CrewActionResult {
+        await runtime?.joinCrew(link: link, confirmLeaving: confirmLeaving) ?? .done
+    }
+
+    func leaveCrew() async { await runtime?.leaveCrew() }
+    func revealInvite() async -> String? { await runtime?.revealInvite() }
+
+    // MARK: Node setup
+
+    func checkNode() async { await runtime?.checkNode() }
+    func applyNode(confirming ids: [String]) async { await runtime?.applyNode(confirmed: ids) }
+    func resetSetup() { runtime?.resetSetup() }
+
+    // MARK: Texts, pings, location, SOS
+
+    func send(text: String) async -> SendResult { await runtime?.send(text: text) ?? .queued }
+
+    func ping(_ member: MemberInfo) async -> PingResult {
+        await runtime?.ping(member.nodeNum) ?? .wait(seconds: 0)
+    }
+
+    func setLocationPreference(_ preference: LocationPreference) async {
+        await runtime?.setLocationPreference(preference)
+    }
+
+    /// Sends the fixed SOS text on the PUBLIC channel through the node. Call it only from the
+    /// confirmation sheet's final button: no other code path, preview or script calls it.
+    func sendSOS() async { await runtime?.sendSOS() }
+
+    func refresh() async { await runtime?.refresh() }
+
+    func conversation(at nowMs: Int64) -> [ConversationItem] {
+        runtime?.timeline(nowMs: nowMs) ?? conversation
+    }
+
+    // MARK: Banners
+
+    func perform(_ action: Banner.Action) async { await runtime?.perform(action) }
+
+    func dismissBanner(_ id: String) {
+        messages.removeAll { $0.id == id && !$0.isPersistent }
+    }
+
+    // MARK: Written by the runtime
+
+    func setBanner(_ banner: Banner) {
+        if let i = messages.firstIndex(where: { $0.id == banner.id }) {
+            messages[i] = banner
+        } else {
+            messages.append(banner)
+        }
+    }
+
+    func removeBanner(id: String) {
+        messages.removeAll { $0.id == id }
+    }
+
+    func removeBanners(prefix: String) {
+        messages.removeAll { $0.id.hasPrefix(prefix) }
+    }
+
+    /// An error as a banner, through the explainer (no value of the error is shown).
+    func report(_ error: Error, id: String, kind: Banner.Kind, persistent: Bool) {
+        setBanner(Banner(id: id, kind: kind, explanation: FailureExplainer.explain(error), isPersistent: persistent))
+    }
+}
+
+// MARK: - Previews
+
+extension AppModel {
+    /// A model with sample data and no runtime, for SwiftUI previews. Nothing real is created and
+    /// every intent does nothing.
+    static func preview(
+        link: LinkState = .ready, simulated: Bool = false, withCrew: Bool = true
+    ) -> AppModel {
+        let model = AppModel(mode: simulated ? .simulated(.factory) : .real)
+        model.link = link
+        model.pairedNodeName = "FSTA (simulated)"
+        model.pairedNodeNum = 0x51A0_0001
+        if withCrew { model.crew = CrewSummary(name: "Demo crew", keyIdHex: "0badcafe", keyLost: false) }
+        model.crewMatch = withCrew
+        model.pinSaved = true
+        model.scanState = .scanning
+        model.scanList = [
+            NodeListing(id: "a", name: "FSTA (simulated)", rssi: -52, signalBars: 4, isSimulated: true),
+            NodeListing(id: "b", name: "FSTB (simulated)", rssi: -71, signalBars: 2, isSimulated: true),
+        ]
+        model.members = [
+            MemberInfo(
+                nodeNum: 1, name: "Ari", shortName: "ARI", lat: 37.7761, lng: -122.4186, ageText: "12 s ago",
+                isStale: false, hopsAway: 1, ping: .available),
+            MemberInfo(
+                nodeNum: 2, name: "Bo", shortName: "BO", lat: 37.7729, lng: -122.4179, ageText: "2 h ago",
+                isStale: true, hopsAway: 2, ping: .waitSeconds(40)),
+        ]
+        model.myLocation = MyLocationInfo(lat: 37.7749, lng: -122.4194, source: "node", accuracyM: nil, ageText: "5 s ago")
+        model.locationSource = "node"
+        model.conversation = [
+            ConversationItem(
+                direction: .inbound, node: 1, senderName: "Ari", msgId: 1, text: "Meet at the red flag?",
+                sentAtMs: 1_000, hopsAway: 1),
+            ConversationItem(
+                direction: .outbound, node: 0x51A0_0001, senderName: nil, msgId: 2, text: "On my way",
+                sentAtMs: 2_000, delivery: DeliveryPresentation(label: "Delivered to 2", isFinal: true)),
+        ]
+        model.status = StatusSummary(
+            link: "Connected", locationSource: "node", nodeName: "FSTA (simulated)", battery: "83%",
+            gpsFix: "fix 5 s ago", channelUtilization: "10.0%", airUtilTx: "1.2%", hopsAway: 0,
+            lastHeard: "3 s ago", crewMatch: true, crewText: "Set up for your crew")
+        model.storageSummary = MeshRuntime.storageSummary(simulated: simulated)
+        return model
+    }
+}

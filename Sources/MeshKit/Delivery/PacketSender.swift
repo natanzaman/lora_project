@@ -1,4 +1,5 @@
 import Foundation
+import MeshProto
 
 /// A packet the app wants the node to transmit.
 public struct OutgoingPacket: Sendable, Equatable {
@@ -12,6 +13,8 @@ public struct OutgoingPacket: Sendable, Equatable {
     /// neighbour was heard rebroadcasting it (UNVERIFIED on real firmware).
     public var wantAck: Bool
     public var hopLimit: UInt32
+    /// Sets `Data.want_response`: the receiving node answers on its own (a position request).
+    public var wantResponse: Bool
 
     public init(
         portNum: Int = MeshKit.privateAppPort,
@@ -19,7 +22,8 @@ public struct OutgoingPacket: Sendable, Equatable {
         to: UInt32 = MeshKit.broadcastNode,
         channel: UInt32 = 0,
         wantAck: Bool = false,
-        hopLimit: UInt32 = MeshKit.defaultHopLimit
+        hopLimit: UInt32 = MeshKit.defaultHopLimit,
+        wantResponse: Bool = false
     ) {
         self.portNum = portNum
         self.payload = payload
@@ -27,6 +31,17 @@ public struct OutgoingPacket: Sendable, Equatable {
         self.channel = channel
         self.wantAck = wantAck
         self.hopLimit = hopLimit
+        self.wantResponse = wantResponse
+    }
+
+    /// The node's own "where are you" request: an empty POSITION_APP packet with
+    /// `want_response`, which the target answers itself (docs/hardware.md step 5).
+    public static func positionRequest(
+        to node: UInt32, channel: UInt32 = 0, hopLimit: UInt32 = MeshKit.defaultHopLimit
+    ) -> OutgoingPacket {
+        OutgoingPacket(
+            portNum: Int(PortNum.positionApp.rawValue), payload: Data(), to: node, channel: channel, wantAck: false,
+            hopLimit: hopLimit, wantResponse: true)
     }
 }
 

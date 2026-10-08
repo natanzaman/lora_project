@@ -87,6 +87,28 @@ public struct NodeConfigSOSReport: Sendable, Equatable, Codable {
     }
 }
 
+/// What the app shows about the executor (N38); `statusChanges()` streams it.
+public struct NodeConfigStatus: Sendable, Equatable {
+    /// A run holds the turn (check-only included).
+    public var busy: Bool
+    /// Between `begin_edit_settings` and the end of the run: the node holds unsaved values.
+    public var transactionOpen: Bool
+    /// The session holds the connected node as restarting (spec 13.4): sends to it are refused.
+    public var nodeRestarting: Bool
+    /// Nodes that may hold an open transaction: the persisted set.
+    public var markedNodes: Set<UInt32>
+
+    public init(
+        busy: Bool = false, transactionOpen: Bool = false, nodeRestarting: Bool = false,
+        markedNodes: Set<UInt32> = []
+    ) {
+        self.busy = busy
+        self.transactionOpen = transactionOpen
+        self.nodeRestarting = nodeRestarting
+        self.markedNodes = markedNodes
+    }
+}
+
 public enum NodeConfigGuardEvent: Sendable, Equatable {
     /// Extra channels were found on this crew's node after a connect and removal was attempted.
     case removed(NodeConfigReport)
@@ -182,11 +204,14 @@ public actor NodeConfigExecutor {
     private let clock: MeshClock
     private let timeouts: Timeouts
     private let discardTiming: DiscardTiming
+    private let markStore: NodeMarkStore?
 
     /// Set by `sendAndWait` once the session took the packet: tells a cancel that cut a write
     /// short (handed over, answer unknown) from one that stopped it before the node saw it.
     private var writeHandedOver = false
-    private var busy = false
+    private var busy = false {
+        didSet { if busy != oldValue { publishStatus() } }
+    }
     private struct Waiter {
         var id: Int
         /// A connect-guard check: ahead of every other waiter, first come first served among themselves.
@@ -195,14 +220,40 @@ public actor NodeConfigExecutor {
     }
     private var waiters: [Waiter] = []
     private var nextWaiterId = 0
-    /// Nodes (`my_node_num`) that may still hold an open transaction, for the life of the process
-    /// (spec 13.4 "An unconfirmed node").
-    private var unconfirmed: Set<UInt32> = []
+    /// Nodes (`my_node_num`) that may still hold an open transaction (spec 13.4 "An unconfirmed
+    /// node"): the persisted ones (`markStore`, merged in on first use) and this process's.
+    private var unconfirmed: Set<UInt32> = [] {
+        didSet { if unconfirmed != oldValue { publishStatus() } }
+    }
     /// Clears the mark of a node whose delivered commit a cancel cut short, when it restarts.
     private var restartWatch: Task<Void, Never>?
+
+    private var marksLoaded = false
+    private var marksLoad: Task<Set<UInt32>, Error>?
+    /// What the store holds, as far as we know (loaded, or last saved).
+    private var lastStored: Set<UInt32> = []
+    private var saveTail: Task<Void, Never>?
+
+    private var restartingMirror = false {
+        didSet { if restartingMirror != oldValue { publishStatus() } }
+    }
+    private var lastStatus = NodeConfigStatus()
+    private var statusSubscribers: [Int: AsyncStream<NodeConfigStatus>.Continuation] = [:]
+    private var nextStatusId = 0
+    private var statusBatch = 0
+    private var statusPump: Task<Void, Never>?
+    private var holdTimer: (untilMs: Int64, task: Task<Void, Never>)?
     /// From the hand-over of `begin_edit_settings` until the run ends (restarting period included):
     /// check-only reports `transactionPending` instead of waiting (spec 13.4).
-    private var isTransactionOpen = false
+    private var openTransactionNode: UInt32? {
+        didSet { if openTransactionNode != oldValue { publishStatus() } }
+    }
+    private var isTransactionOpen: Bool { openTransactionNode != nil }
+    /// The node a plan with a transaction is about to write to: on disk from before its first write
+    /// (see `persistOpenMark`), so nothing saved meanwhile can leave it out.
+    private var markedForOpen: UInt32? {
+        didSet { if markedForOpen != oldValue { publishStatus() } }
+    }
     /// Discards that have ended, and the count when the executor last read a dump that already
     /// follows them: an SOS re-reads first when they differ (spec 13.6 step 1).
     private var discardsEnded = 0
@@ -244,19 +295,31 @@ public actor NodeConfigExecutor {
     /// (reports nothing, writes nothing) once it differs.
     private var guardGeneration = 0
 
-    public init(session: Session, clock: MeshClock = SystemClock(), timeouts: Timeouts = .init()) {
-        self.init(session: session, clock: clock, timeouts: timeouts, discardTiming: .spec)
+    /// `markStore`: keeps the nodes that may hold an open transaction across process restarts;
+    /// nil keeps them for the life of the process only.
+    public init(
+        session: Session, clock: MeshClock = SystemClock(), timeouts: Timeouts = .init(),
+        markStore: NodeMarkStore? = nil
+    ) {
+        self.init(session: session, clock: clock, timeouts: timeouts, discardTiming: .spec, markStore: markStore)
     }
 
     /// Test-only: shorter discard times than the spec's.
-    init(session: Session, clock: MeshClock, timeouts: Timeouts, discardTiming: DiscardTiming) {
+    init(
+        session: Session, clock: MeshClock, timeouts: Timeouts, discardTiming: DiscardTiming,
+        markStore: NodeMarkStore? = nil
+    ) {
         self.session = session
         self.clock = clock
         self.timeouts = timeouts
         self.discardTiming = discardTiming
+        self.markStore = markStore
     }
 
     deinit {
+        statusPump?.cancel()
+        holdTimer?.task.cancel()
+        for continuation in statusSubscribers.values { continuation.finish() }
         restartWatch?.cancel()
         guardTask?.cancel()
         guardChecks?.cancel()
@@ -265,12 +328,44 @@ public actor NodeConfigExecutor {
 
     // MARK: Public
 
+    /// The nodes that may hold an open transaction (what is, or would be, persisted): the marks
+    /// of this process, those restored from the store once it has been read (first use of the
+    /// executor, or `status()`), and a node whose transaction is open now.
+    public func markedNodes() -> Set<UInt32> { persistedSet }
+
+    /// The executor's state now. Reads the mark store if that has not happened yet.
+    public func status() async -> NodeConfigStatus {
+        try? await ensureMarksLoaded()
+        await refreshStatus()
+        return localStatus()
+    }
+
+    /// Independent per call: the first element is the current status, later ones only when it
+    /// changes, and the stream finishes when the executor goes away. A timed restarting hold
+    /// that ends by time, or with the link, shows as `nodeRestarting == false` without the app
+    /// polling (the session posts hold changes; a timer on the clock covers the end by time).
+    public func statusChanges() async -> AsyncStream<NodeConfigStatus> {
+        try? await ensureMarksLoaded()
+        await ensureStatusPump()
+        await refreshStatus()
+        let (stream, continuation) = AsyncStream<NodeConfigStatus>.makeStream(bufferingPolicy: .unbounded)
+        let id = nextStatusId
+        nextStatusId += 1
+        statusSubscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeStatusSubscriber(id) }
+        }
+        continuation.yield(localStatus())
+        return stream
+    }
+
     /// Check-only: compares and reports, writes nothing (not even the spec 13.5
     /// removal). Needs the same inputs as `apply`. It never waits for a transaction (spec 13.4):
     /// while one is open it reports `transactionPending`, and for a node marked unconfirmed
     /// `transactionUnconfirmed`, both without comparing anything (the dump would show unsaved values).
     public func check(crewKey: CrewKey, options: NodeConfigOptions) async throws -> NodeConfigReport {
         let plan = try NodeConfigPlan(crewKey: crewKey, options: options)
+        try await loadMarksOrFail()
         // No suspension between reading the flags and returning: a run may be anywhere else.
         let state = await session.state()
         if isTransactionOpen {
@@ -304,6 +399,7 @@ public actor NodeConfigExecutor {
     public func apply(crewKey: CrewKey, options: NodeConfigOptions) async throws -> NodeConfigReport {
         let plan = try NodeConfigPlan(crewKey: crewKey, options: options)
         return try await exclusive {
+            try await self.loadMarksOrFail()
             do {
                 let report = try await self.run(plan)
                 await self.endUntimedRestartHold()
@@ -347,6 +443,7 @@ public actor NodeConfigExecutor {
     /// restarts in place during a re-read without bumping its reboot count is missed
     /// until the next connect (the direct-packet rule still holds meanwhile).
     public func startConnectGuard(crewKey: CrewKey) async -> AsyncStream<NodeConfigGuardEvent> {
+        try? await ensureMarksLoaded()  // never blocks the guard: its removal does not depend on the marks
         guardTask?.cancel()
         guardChecks?.cancel()
         guardChecks = nil
@@ -468,10 +565,28 @@ public actor NodeConfigExecutor {
 
     // MARK: Runs
 
+    /// `runPlan`, then the persisted set is brought up to date whatever the end: a run that ends
+    /// with the node known clean (a confirmed discard, a delivered commit followed by the restart,
+    /// a transaction that never opened) no longer lists it. A failed save is not fatal: the older,
+    /// larger set stays, which is the safe direction.
     private func run(_ plan: NodeConfigPlan) async throws -> NodeConfigReport {
+        do {
+            let report = try await runPlan(plan)
+            await saveMarksIfChanged()
+            return report
+        } catch {
+            await saveMarksIfChanged()
+            throw error
+        }
+    }
+
+    private func runPlan(_ plan: NodeConfigPlan) async throws -> NodeConfigReport {
         let watcher = await NodeConfigWatcher(session: session, clock: clock)
         defer { watcher.stop() }
-        defer { isTransactionOpen = false }
+        defer {
+            openTransactionNode = nil
+            markedForOpen = nil
+        }
         let guardCountAtStart = guardHandshakes
         let first = try await completeState(watcher: watcher)
         let me = first.0
@@ -491,6 +606,12 @@ public actor NodeConfigExecutor {
         let diff = plan.diff(against: state)
         guard !diff.writes.isEmpty else { return NodeConfigReport(developmentKeepNodePin: !plan.pinGiven) }
 
+        // On disk before the plan writes anything, so before `begin_edit_settings` is handed over: a
+        // process killed from there on comes back with the node marked. A store that cannot take it
+        // fails the run with nothing written. (If the transaction never opens, the end of the run
+        // saves the set without the node again.)
+        if diff.writes.contains(.beginEditSettings) { try await persistOpenMark(of: me) }
+
         var current = state
         var written: [String] = []
         var inTransaction = false
@@ -498,7 +619,7 @@ public actor NodeConfigExecutor {
         for step in diff.writes {
             if step == .beginEditSettings {
                 inTransaction = true
-                isTransactionOpen = true
+                openTransactionNode = me
             }
             writeHandedOver = false
             do {
@@ -542,7 +663,7 @@ public actor NodeConfigExecutor {
             switch await awaitCommitRestart(since: before, node: me, watcher: watcher) {
             case .restarted:
                 // The node saved everything and was seen to restart: the transaction is closed.
-                clearUnconfirmed(me)
+                await clearUnconfirmed(me)
                 await session.releaseSendHold()
                 await restartSeenHook?()
                 await waitForGuardToHandle(throughWatcherCount: watcher.snapshot().handshakes, since: guardCountAtStart)
@@ -574,7 +695,7 @@ public actor NodeConfigExecutor {
         // commit (a reboot sent twice is harmless).
         if Task.isCancelled {
             // A cancel while the commit is unknown writes no reboot (spec 13.4 "Cancelling").
-            markUnconfirmed(me)
+            await markUnconfirmed(me)
             await settleRestartHold(node: me, baseMs: baseMs)
             let note = "reboot not sent: \(Self.cancelledReason)"
             let reason = why == Self.cancelledReason ? note : "\(why); \(note)"
@@ -699,6 +820,7 @@ public actor NodeConfigExecutor {
     }
 
     private func runRemoval(crewKey: CrewKey) async throws -> NodeConfigReport {
+        try? await ensureMarksLoaded()  // the removal is not blocked by storage
         let watcher = await NodeConfigWatcher(session: session, clock: clock)
         defer { watcher.stop() }
         let (me, state) = try await completeState(watcher: watcher)
@@ -745,13 +867,13 @@ public actor NodeConfigExecutor {
             stepLabel: stepLabel, failure, node: node, watcher: watcher, ledger: ledger, writesOnCancel: writesOnCancel)
         discardsEnded += 1
         if case .transactionDiscarded(_, _, .confirmed) = error {
-            clearUnconfirmed(node)
+            await clearUnconfirmed(node)
             dumpReadAtDiscards = discardsEnded
             await session.releaseSendHold()
             // The check for the handshake that confirmed it is queued before the turn goes on.
             await waitForGuardToHandle(throughWatcherCount: watcher.snapshot().handshakes, since: guardCountAtStart)
         } else {
-            markUnconfirmed(node)
+            await markUnconfirmed(node)
             await settleRestartHold(node: node, baseMs: [ledger.lastHandOverMs, ledger.lastAnswerMs].compactMap { $0 }.max() ?? fallbackBaseMs)
             // Spec 13.4: the node may still hold the open transaction, so the check runs on no
             // handshake that completed before now, only on a later one.
@@ -953,6 +1075,7 @@ public actor NodeConfigExecutor {
     }
 
     private func runSOS(_ payload: Data) async throws -> NodeConfigSOSReport {
+        try? await ensureMarksLoaded()  // an SOS is never blocked by storage
         let watcher = await NodeConfigWatcher(session: session, clock: clock)
         defer { watcher.stop() }
         // Step 1 (spec 13.6) starts on the node as it is after any restarting period (`exclusive`
@@ -1184,8 +1307,10 @@ public actor NodeConfigExecutor {
     }
 
     private func release() {
-        busy = false
-        pump()
+        batchingStatus {
+            busy = false
+            pump()
+        }
     }
 
     /// Hands the free turn on: to a guard check first, else to the first waiter, unless a guard check
@@ -1206,8 +1331,10 @@ public actor NodeConfigExecutor {
 
     /// A guard check that will not need the turn after all (cancelled before it started).
     private func guardTicketDone() {
-        guardTickets -= 1
-        pump()
+        batchingStatus {
+            guardTickets -= 1
+            pump()
+        }
     }
 
     private func waitInLine(priority: Bool, front: Bool) async throws {
@@ -1284,16 +1411,18 @@ public actor NodeConfigExecutor {
         await session.holdSends(node: node, untilMs: baseMs + Self.restartHoldAfterAnswerMs)
     }
 
-    private func markUnconfirmed(_ node: UInt32) {
+    private func markUnconfirmed(_ node: UInt32) async {
         unconfirmed.insert(node)
         restartWatch?.cancel()
         restartWatch = nil
+        await saveMarksIfChanged()
     }
 
-    private func clearUnconfirmed(_ node: UInt32) {
+    private func clearUnconfirmed(_ node: UInt32) async {
         unconfirmed.remove(node)
         restartWatch?.cancel()
         restartWatch = nil
+        await saveMarksIfChanged()
     }
 
     /// A delivered commit that a cancel cut short: the node stays marked until it is seen to restart,
@@ -1331,9 +1460,156 @@ public actor NodeConfigExecutor {
         }
     }
 
-    private func restartSeen(_ node: UInt32) {
+    private func restartSeen(_ node: UInt32) async {
         guard restartWatch != nil else { return }
-        clearUnconfirmed(node)
+        await clearUnconfirmed(node)
+    }
+
+    // MARK: Persisted marks (spec 13.4; the store is client behaviour, not wire)
+
+    /// What the store should hold: the marks plus a node whose transaction is open now (a process
+    /// killed mid-transaction must come back marked: its discard was still pending).
+    private var persistedSet: Set<UInt32> {
+        unconfirmed.union([openTransactionNode, markedForOpen].compactMap { $0 })
+    }
+
+    static let markStoreStep = "mark store"
+
+    private static func markStoreFailure(_ error: Error) -> NodeConfigError {
+        let reason = (error as? NodeMarkStoreError) == .corrupt
+            ? "the mark file was unreadable and was moved aside" : error.localizedDescription
+        return .writeFailed(step: markStoreStep, reason: reason)
+    }
+
+    /// Reads the store once and merges it in. A failed read is tried again at the next use (the
+    /// marks stay unknown until one succeeds); callers that must not be blocked ignore the error.
+    private func ensureMarksLoaded() async throws {
+        guard let markStore, !marksLoaded else { return }
+        let task: Task<Set<UInt32>, Error>
+        if let running = marksLoad {
+            task = running
+        } else {
+            task = Task { try await markStore.load() }
+            marksLoad = task
+        }
+        do {
+            let loaded = try await task.value
+            if !marksLoaded {
+                marksLoaded = true
+                lastStored = loaded
+                unconfirmed.formUnion(loaded)
+            }
+            marksLoad = nil
+        } catch {
+            marksLoad = nil
+            throw error
+        }
+    }
+
+    /// `check` and `apply` need the marks: without them a node may be taken for clean.
+    private func loadMarksOrFail() async throws {
+        do { try await ensureMarksLoaded() } catch { throw Self.markStoreFailure(error) }
+    }
+
+    /// Saves in call order. `lastStored` is what the store holds as far as we know.
+    private func saveMarks(_ set: Set<UInt32>) async throws {
+        guard let markStore else { return }
+        let previous = saveTail
+        let task = Task { () throws -> Void in
+            await previous?.value
+            try await markStore.save(set)
+            self.lastStored = set
+        }
+        saveTail = Task { _ = await task.result }
+        try await task.value
+    }
+
+    /// Saves the persisted set if the store does not hold it yet. A failure is ignored: the
+    /// older set stays on disk, and a larger one is the safe direction.
+    private func saveMarksIfChanged() async {
+        guard markStore != nil, marksLoaded else { return }
+        let set = persistedSet
+        guard set != lastStored else { return }
+        try? await saveMarks(set)
+    }
+
+    /// Before `begin_edit_settings` is handed over (spec 13.4).
+    private func persistOpenMark(of node: UInt32) async throws {
+        guard markStore != nil else { return }
+        markedForOpen = node
+        let set = persistedSet
+        guard set != lastStored else { return }
+        do {
+            try await saveMarks(set)
+        } catch {
+            markedForOpen = nil
+            throw Self.markStoreFailure(error)
+        }
+    }
+
+    // MARK: Status (N38)
+
+    private func localStatus() -> NodeConfigStatus {
+        NodeConfigStatus(
+            busy: busy, transactionOpen: isTransactionOpen, nodeRestarting: restartingMirror, markedNodes: persistedSet)
+    }
+
+    /// Tells the subscribers when the status differs from the last one told. Not while a batch
+    /// runs, so a turn handed straight on does not show as idle in between.
+    private func publishStatus() {
+        guard statusBatch == 0 else { return }
+        let status = localStatus()
+        guard status != lastStatus else { return }
+        lastStatus = status
+        for continuation in statusSubscribers.values { continuation.yield(status) }
+    }
+
+    private func batchingStatus(_ body: () -> Void) {
+        statusBatch += 1
+        body()
+        statusBatch -= 1
+        publishStatus()
+    }
+
+    private func removeStatusSubscriber(_ id: Int) {
+        statusSubscribers[id] = nil
+    }
+
+    /// One listener on the session's hold notifications for all streams, started with the first.
+    private func ensureStatusPump() async {
+        guard statusPump == nil else { return }
+        let changes = await session.holdChanges()
+        guard statusPump == nil else { return }
+        statusPump = Task { [weak self] in
+            for await _ in changes { await self?.refreshStatus() }
+        }
+    }
+
+    /// Reads the hold from the session, and keeps one timer on the clock for a timed hold's end.
+    private func refreshStatus() async {
+        let info = await session.nodeRestartInfo()
+        restartingMirror = info.restarting
+        scheduleHoldTimer(until: info.restarting ? info.untilMs : nil)
+    }
+
+    private func scheduleHoldTimer(until: Int64?) {
+        if holdTimer?.untilMs == until { return }
+        holdTimer?.task.cancel()
+        holdTimer = nil
+        guard let until else { return }
+        let task = Task { [weak self, clock] in
+            let wait = until - clock.nowMs()
+            if wait > 0 {
+                do { try await clock.sleep(forMs: wait) } catch { return }
+            }
+            await self?.holdTimerFired(until)
+        }
+        holdTimer = (until, task)
+    }
+
+    private func holdTimerFired(_ until: Int64) async {
+        if holdTimer?.untilMs == until { holdTimer = nil }
+        await refreshStatus()
     }
 
     private static func describe(_ error: Error) -> String {

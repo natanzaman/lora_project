@@ -1,0 +1,383 @@
+import Foundation
+import MeshKit
+
+// What the user can do. Each returns a value the view can show; none prints a secret.
+
+extension MeshRuntime {
+    // MARK: Crew
+
+    func createCrew(name: String, confirmLeaving: Bool) async -> CrewActionResult {
+        let invite = CrewInvite(
+            crewKey: CrewKey.generate(), crewName: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        do {
+            _ = try invite.encoded()
+        } catch {
+            return .failed(FailureExplainer.explain(error))
+        }
+        return await adopt(invite, confirmLeaving: confirmLeaving)
+    }
+
+    func joinCrew(link: String, confirmLeaving: Bool) async -> CrewActionResult {
+        let invite: CrewInvite
+        do {
+            invite = try CrewInvite(parsing: link.trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch {
+            // The explanation names the kind of problem, never the text that was pasted.
+            return .failed(FailureExplainer.explain(error))
+        }
+        return await adopt(invite, confirmLeaving: confirmLeaving)
+    }
+
+    /// One crew per session (decisions N22): changing crew drops the old crew's texts, so it is
+    /// refused while some are unfinished unless the user confirmed leaving.
+    private func adopt(_ invite: CrewInvite, confirmLeaving: Bool) async -> CrewActionResult {
+        let newKeyId = invite.crewKey.keyId
+        if appState.crewKeyId == newKeyId, self.invite != nil { return .done }
+        let oldKeyId = appState.crewKeyId
+        if oldKeyId != nil, oldKeyId != newKeyId {
+            let unfinished = outbound.values.filter { !$0.state.isTerminal }.count
+            if unfinished > 0, !confirmLeaving { return .needsConfirmation(unfinishedTexts: unfinished) }
+        }
+        do {
+            try await secrets.saveInvite(invite)
+        } catch {
+            return .failed(FailureExplainer.explain(error))
+        }
+        // The link stays up (decisions N22): the old crew's engine and guard come off the live
+        // session, and the new crew's go on it below. The engine saves its queue when it stops, so it
+        // stops before the old crew's file is removed.
+        if let ctx = context { await detachCrew(from: ctx) }
+        if let oldKeyId, oldKeyId != newKeyId {
+            storage.remove(storage.deliveryURL(keyId: oldKeyId))
+            outbound = [:]
+            appState = Self.state(appState, crewName: nil, keyId: nil, clearIncoming: true)
+        }
+        appState.crewName = invite.crewName
+        appState.crewKeyId = newKeyId
+        persistState()
+        self.invite = invite
+        model.removeBanner(id: "crew.keyLost")
+        reconnectOfferedFor = nil
+        publishCrew()
+        rebuildConversation()
+        await attachCurrentCrew()
+        return .done
+    }
+
+    /// Stops the engine, removes the invite and every PIN from the Keychain and the crew's texts
+    /// from the phone. Keeps nothing.
+    func leaveCrew() async {
+        let oldKeyId = appState.crewKeyId
+        // Before the files go: stopping the engine saves its queue. The link stays up.
+        if let ctx = context { await detachCrew(from: ctx) }
+        do {
+            try await secrets.removeAll()
+        } catch {
+            model.report(error, id: "crew.leave", kind: .error, persistent: false)
+        }
+        if let oldKeyId { storage.remove(storage.deliveryURL(keyId: oldKeyId)) }
+        outbound = [:]
+        invite = nil
+        appState = Self.state(appState, crewName: nil, keyId: nil, clearIncoming: true)
+        persistState()
+        model.removeBanner(id: "crew.keyLost")
+        model.pinSaved = false
+        model.setup = .notStarted
+        model.nodeNeedsSetup = false
+        model.removeBanner(id: "node.notConfigured")
+        reconnectOfferedFor = nil
+        publishCrew()
+        rebuildConversation()
+        await attachCurrentCrew()
+    }
+
+    /// `AppState.incoming` has a private setter, so clearing it means building the state again.
+    private static func state(_ s: AppState, crewName: String?, keyId: UInt32?, clearIncoming: Bool) -> AppState {
+        AppState(
+            crewName: crewName, crewKeyId: keyId, pairedPeripheralId: s.pairedPeripheralId,
+            pairedNodeName: s.pairedNodeName, pairedNodeNum: s.pairedNodeNum, displayName: s.displayName,
+            locationPreference: s.locationPreference, incoming: clearIncoming ? [] : s.incoming)
+    }
+
+    /// The invite string, only for the moment the user asks to see it. Never stored.
+    func revealInvite() async -> String? {
+        do {
+            return try await secrets.loadInvite()?.encoded()
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: PIN
+
+    /// The paired node's number, the key of its PIN in the Keychain.
+    private var pinNode: UInt32? { appState.pairedNodeNum }
+
+    func refreshPinState() async {
+        guard let node = pinNode else {
+            model.pinSaved = false
+            return
+        }
+        model.pinSaved = ((try? await secrets.loadPIN(forNode: node)) ?? nil) != nil
+    }
+
+    /// Six digits typed by the user.
+    func savePIN(digits: String) async -> Explanation? {
+        guard let node = pinNode else { return Self.pairFirst }
+        guard digits.count == 6, digits.allSatisfy(\.isASCII), let pin = Int(digits) else {
+            return FailureExplainer.explain(NodeConfigError.badPin)
+        }
+        return await store(pin: pin, node: node)
+    }
+
+    /// Six random digits from the system generator, never the factory 123456.
+    func generatePIN() async -> Explanation? {
+        guard let node = pinNode else { return Self.pairFirst }
+        var rng = SystemRandomNumberGenerator()
+        var pin = Int.random(in: 100_000...999_999, using: &rng)
+        while pin == 123_456 { pin = Int.random(in: 100_000...999_999, using: &rng) }
+        return await store(pin: pin, node: node)
+    }
+
+    private func store(pin: Int, node: UInt32) async -> Explanation? {
+        do {
+            try await secrets.savePIN(pin, forNode: node)
+            model.pinSaved = true
+            return nil
+        } catch {
+            return FailureExplainer.explain(error)
+        }
+    }
+
+    /// Only on an explicit user action.
+    func revealPIN() async -> String? {
+        guard let node = pinNode else { return nil }
+        guard let pin = (try? await secrets.loadPIN(forNode: node)) ?? nil else { return nil }
+        return String(pin)
+    }
+
+    private static let pairFirst = Explanation(
+        title: "Pair a node first", detail: "The Bluetooth PIN belongs to a node, and no node is paired.",
+        advice: ["Pair your node, then set its PIN"])
+
+    // MARK: Setting up the node
+
+    /// Check-only: compares and writes nothing. Publishes setting ids, never values.
+    func checkNode() async {
+        guard let ctx = context, let invite else {
+            model.setup = .failed(Explanation(
+                title: "Nothing to check",
+                detail: "Checking needs a paired node and a crew.",
+                advice: ["Pair your node and create or join a crew first"]))
+            return
+        }
+        guard let pin = await currentPIN() else {
+            model.setup = .failed(FailureExplainer.explain(NodeConfigError.missingPin))
+            return
+        }
+        model.setup = .checking
+        model.setupNote = nil
+        do {
+            let report = try await ctx.executor.check(crewKey: invite.crewKey, options: NodeConfigOptions(blePin: pin))
+            guard context === ctx else { return }
+            if report.transactionPending || report.transactionUnconfirmed,
+               let explanation = FailureExplainer.explain(report: report)
+            {
+                model.setup = .failed(explanation)
+            } else if report.differs.isEmpty {
+                model.setup = .done
+            } else {
+                model.setup = .differences(report.differs)
+            }
+        } catch {
+            model.setup = .failed(FailureExplainer.explain(error))
+        }
+        await syncMarks(ctx)
+    }
+
+    /// Writes the crew setup. Only after the user confirmed the differences that `checkNode` showed:
+    /// `confirmed` must be exactly the ids the model is showing.
+    func applyNode(confirmed: [String]) async {
+        guard let ctx = context, let invite, case .differences(let shown) = model.setup, shown == confirmed else {
+            return
+        }
+        guard let pin = await currentPIN() else {
+            model.setup = .failed(FailureExplainer.explain(NodeConfigError.missingPin))
+            return
+        }
+        ctx.applyRunning = true
+        publishMarks()
+        model.setup = .applying
+        model.setupNote = nil
+        do {
+            // `developmentKeepNodePin` stays false: the node always gets the PIN the user set.
+            let report = try await ctx.executor.apply(crewKey: invite.crewKey, options: NodeConfigOptions(blePin: pin))
+            ctx.applyRunning = false
+            guard context === ctx else { return }
+            if report.isConfigured {
+                model.setup = .done
+                model.setupNote = FailureExplainer.explain(report: report)?.detail
+            } else {
+                model.setup = .failed(FailureExplainer.explain(report: report) ?? Explanation(
+                    title: "The node is not fully set up", detail: "Some settings still differ after saving.",
+                    advice: ["Check the node again"]))
+            }
+        } catch {
+            ctx.applyRunning = false
+            model.setup = .failed(FailureExplainer.explain(error))
+            model.setupNote = nil
+        }
+        await syncMarks(ctx)
+        await refreshStatus()
+    }
+
+    func resetSetup() {
+        if case .applying = model.setup { return }
+        if case .restarting = model.setup { return }
+        model.setup = .notStarted
+        model.setupNote = nil
+    }
+
+    private func currentPIN() async -> Int? {
+        guard let node = pinNode else { return nil }
+        return (try? await secrets.loadPIN(forNode: node)) ?? nil
+    }
+
+    private func syncMarks(_ ctx: RuntimeContext) async {
+        markedNodes = await ctx.executor.markedNodes()
+        publishMarks()
+    }
+
+    // MARK: Texts
+
+    func send(text: String) async -> SendResult {
+        guard let engine = context?.engine else {
+            let missing = context == nil ? PacketSendError.notReady : PacketSendError.notConfiguredForCrew
+            return .failed(FailureExplainer.explain(missing))
+        }
+        do {
+            _ = try await engine.send(text: text)
+            return .queued
+        } catch {
+            var explanation = FailureExplainer.explain(error)
+            if case DeliveryError.invalidText = error {
+                explanation.detail += " (\(text.utf8.count) bytes; the limit is \(CrewCipher.maxTextBytes).)"
+            }
+            return .failed(explanation)
+        }
+    }
+
+    // MARK: Pings
+
+    func ping(_ nodeNum: UInt32) async -> PingResult {
+        guard let ctx = context, case .ready = ctx.sessionState else {
+            return .refused(FailureExplainer.explain(PacketSendError.notReady))
+        }
+        let packet = OutgoingPacket.positionRequest(to: nodeNum)
+        // Ask the session first (not a turn of the gate): a refusal must not use up the interval.
+        if let refusal = await ctx.session.sendRefusal(for: packet) {
+            return .refused(FailureExplainer.explain(refusal))
+        }
+        let now = clock.nowMs()
+        switch ctx.pingGate.allow(
+            nodeNum: nodeNum, nowMs: now, minIntervalMs: ctx.governor.decision.pingMinIntervalMs)
+        {
+        case .wait(let until):
+            return .wait(seconds: Int(((until - now) + 999) / 1000))
+        case .allowed:
+            break
+        }
+        do {
+            let id = try await ctx.session.send(packet)
+            watch(packetId: id, node: nodeNum, ctx)
+            refreshMembers()
+            return .asked
+        } catch {
+            return .refused(FailureExplainer.explain(error))
+        }
+    }
+
+    func watch(packetId: UInt32, node: UInt32, _ ctx: RuntimeContext) {
+        if ctx.watched.count > 64 { ctx.watched.removeAll() }
+        ctx.watched[packetId] = RuntimeContext.WatchedPacket(node: node)
+    }
+
+    // MARK: Location preference
+
+    func setLocationPreference(_ preference: LocationPreference) async {
+        guard appState.locationPreference != preference else { return }
+        appState.locationPreference = preference
+        persistState()
+        model.locationPreference = preference
+        await restartLocation()
+    }
+
+    // MARK: SOS
+
+    /// Reachable only through `AppModel.sendSOS()`, which the UI calls after its confirmation.
+    /// Nothing else calls it. In a simulated run the text goes to the simulated node only.
+    func sendSOS() async {
+        guard let ctx = context else {
+            model.sos = .failed(FailureExplainer.explain(NodeConfigError.notReady))
+            return
+        }
+        model.sos = .sending
+        do {
+            let report = try await ctx.executor.sendSOS(SOS.text)
+            if report.sent {
+                model.sos = .sent(channelRemoved: report.channelRemoved)
+            } else {
+                model.sos = .failed(Explanation(
+                    title: "The SOS was not sent",
+                    detail: "The node did not accept the SOS text.",
+                    advice: ["Check the node and try again"]))
+            }
+            if report.channelRemoved {
+                model.removeBanner(id: "sos.channel")
+            } else {
+                // Decisions N2: until the public channel is gone, direct packets stay blocked.
+                model.setBanner(Banner(
+                    id: "sos.channel", kind: .warning,
+                    explanation: Explanation(
+                        title: "The public SOS channel may still be on",
+                        detail: "The node may still have the public channel enabled. Until it is removed, direct messages and pings are blocked.",
+                        advice: ["Retry the removal", "Or restart the app near the node: it checks on every connect"]),
+                    actions: invite == nil ? [] : [.retryRemoval], isPersistent: true))
+            }
+        } catch {
+            model.sos = .failed(FailureExplainer.explain(error))
+        }
+        await syncMarks(ctx)
+    }
+
+    func retryRemoval() async {
+        guard let ctx = context, let invite else { return }
+        do {
+            _ = try await ctx.executor.removeExtraChannels(crewKey: invite.crewKey)
+            let stillOn = await ctx.session.channels().contains { $0.index > 0 && $0.role != "DISABLED" }
+            if stillOn {
+                model.report(NodeConfigError.writeFailed(step: "channel removal", reason: ""), id: "sos.retry", kind: .error, persistent: false)
+            } else {
+                model.removeBanner(id: "sos.channel")
+            }
+        } catch {
+            model.report(error, id: "sos.retry", kind: .error, persistent: false)
+        }
+    }
+
+    // MARK: Banner actions
+
+    func perform(_ action: Banner.Action) async {
+        switch action {
+        case .setUpNode:
+            model.setupRequested = true
+            resetSetup()
+        case .reconnect:
+            await reconnect()
+        case .retryRemoval:
+            await retryRemoval()
+        case .joinAgain:
+            model.joinRequested = true
+        }
+    }
+}

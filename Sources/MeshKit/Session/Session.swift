@@ -46,11 +46,15 @@ public actor Session: PacketSender {
     /// The node-restarting hold (spec 13.4): while it is on, every packet to that node is
     /// refused with `nodeRestarting` except the discard reboot. `untilMs` nil: until released;
     /// set: also until then, and dropped when the session leaves `.ready`.
-    private struct SendHold {
+    private struct SendHold: Equatable {
         var node: UInt32
         var untilMs: Int64?
     }
-    private var sendHold: SendHold?
+    /// Every change (set, released, dropped at its time or with the link) goes to `holdFanout`, so
+    /// `NodeConfigExecutor` can tell the app without polling.
+    private var sendHold: SendHold? {
+        didSet { if sendHold != oldValue { holdFanout.yield(()) } }
+    }
     private var lastSenderState: PacketSenderState = .unavailable
     /// The transport reported `.connected` for the current link.
     private var linkUp = false
@@ -145,7 +149,7 @@ public actor Session: PacketSender {
 
     // MARK: Subscribers
 
-    private enum SubscriberKind { case session, sender, packets, positions }
+    private enum SubscriberKind { case session, sender, packets, positions, holds }
 
     private struct Fanout<Element: Sendable> {
         private var continuations: [Int: AsyncStream<Element>.Continuation] = [:]
@@ -180,6 +184,8 @@ public actor Session: PacketSender {
     private var senderFanout = Fanout<PacketSenderEvent>()
     private var packetFanout = Fanout<ReceivedPacket>()
     private var positionFanout = Fanout<NodePosition>()
+    /// Posts a unit when the restart hold changes or the session state does while one is set.
+    private var holdFanout = Fanout<Void>()
 
     // MARK: Init
 
@@ -205,6 +211,7 @@ public actor Session: PacketSender {
         senderFanout.finishAll()
         packetFanout.finishAll()
         positionFanout.finishAll()
+        holdFanout.finishAll()
     }
 
     // MARK: Public: lifecycle
@@ -289,6 +296,14 @@ public actor Session: PacketSender {
         }
     }
 
+    /// A unit whenever the restart hold may have changed (internal, for `NodeConfigExecutor`'s
+    /// status). Independent per call; no initial element.
+    func holdChanges() -> AsyncStream<Void> {
+        holdFanout.subscribe { [weak self] id in
+            Task { await self?.removeSubscriber(.holds, id) }
+        }
+    }
+
     // MARK: PacketSender
 
     public func events() async -> AsyncStream<PacketSenderEvent> {
@@ -347,6 +362,12 @@ public actor Session: PacketSender {
     func activeSendHold() -> (node: UInt32, untilMs: Int64?)? {
         if let hold = sendHold, let until = hold.untilMs, clock.nowMs() >= until { sendHold = nil }
         return sendHold.map { ($0.node, $0.untilMs) }
+    }
+
+    /// Whether our own node is held as restarting now, and until when (nil: until released).
+    func nodeRestartInfo() -> (restarting: Bool, untilMs: Int64?) {
+        guard let hold = activeSendHold(), hold.node == currentMyNodeNum else { return (false, nil) }
+        return (true, hold.untilMs)
     }
 
     /// Whether a packet written now to our own node is held back (the hold is for that node).
@@ -411,6 +432,7 @@ public actor Session: PacketSender {
         case .sender: senderFanout.remove(id)
         case .packets: packetFanout.remove(id)
         case .positions: positionFanout.remove(id)
+        case .holds: holdFanout.remove(id)
         }
     }
 
@@ -447,6 +469,8 @@ public actor Session: PacketSender {
             lastSenderState = sender
             senderFanout.yield(.state(sender))
         }
+        // The hold applies to "our own node": a state change can change what that means.
+        if sendHold != nil { holdFanout.yield(()) }
     }
 
     // MARK: Transport events
@@ -1256,6 +1280,7 @@ public actor Session: PacketSender {
         var data = DataMessage()
         data.portnum = PortNum(rawValue: packet.portNum) ?? .unknownApp
         data.payload = packet.payload
+        data.wantResponse = packet.wantResponse
         var mesh = MeshPacket()
         mesh.id = id
         mesh.to = packet.to

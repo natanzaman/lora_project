@@ -18,6 +18,8 @@ public actor DeliveryEngine {
     private let channelIndex: UInt32
     private let random: @Sendable () -> Double
     private let nonceSource: @Sendable () -> Data
+    /// Runtime airtime limits from the app (memory only, never persisted).
+    private var retryLimits = DeliveryRetryLimits()
 
     // Persistent state
     /// False until a load succeeded. Nothing is written before that: a snapshot
@@ -164,6 +166,32 @@ public actor DeliveryEngine {
         }
         attemptSignal.signal()
         return record
+    }
+
+    /// Applies the app's airtime limits (`DeliveryRetryLimits`) from the next scheduling decision on.
+    /// Attempts already scheduled keep their time, and nothing is persisted. `DeliveryRetryLimits()`
+    /// restores the defaults. The 12 h expiry and the receipt path are not affected.
+    public func setRetryLimits(_ limits: DeliveryRetryLimits) {
+        retryLimits = limits
+        // The cap moves the final-wait and verdict decisions: re-evaluate now.
+        attemptSignal.signal()
+    }
+
+    /// The attempt cap in force: the runtime cap when set (at least 1, so a queued text is never
+    /// failed before it was tried), else the configured one.
+    private var effectiveMaxAttempts: Int {
+        retryLimits.maxAttempts.map { max(1, $0) } ?? config.maxAttempts
+    }
+
+    /// The configured delay times the runtime factor. The factor also scales the configured
+    /// maximum (a 300 s cap becomes 900 s at 3), so the backoff keeps its shape. At least 1 ms.
+    private func scaledRetryDelayMs(afterAttempts n: Int) -> Int64 {
+        let base = config.retryDelayMs(afterAttempts: n, random: random())
+        let factor = retryLimits.retryDelayFactor
+        guard factor.isFinite, factor > 0, factor != 1 else { return base }
+        let scaled = Double(base) * factor
+        guard scaled < Double(DeliverySnapshot.maxStoredMs / 2) else { return base }
+        return max(1, Int64(scaled.rounded()))
     }
 
     public func message(msgId: UInt64) -> OutboundMessage? {
@@ -463,7 +491,7 @@ public actor DeliveryEngine {
     }
 
     private func isDue(_ record: OutboundMessage, now: Int64) -> Bool {
-        !record.state.isTerminal && !isExpired(record, now: now) && record.attempts < config.maxAttempts
+        !record.state.isTerminal && !isExpired(record, now: now) && record.attempts < effectiveMaxAttempts
             && (record.nextAttemptAtMs ?? Int64.max) <= now && !unsavedMsgIds.contains(record.msgId)
     }
 
@@ -477,7 +505,7 @@ public actor DeliveryEngine {
             // First, so that expiry wins over a retry or a verdict falling due at the same instant.
             if isExpired(record, now: now) {
                 fail(&record, .expired)
-            } else if record.attempts >= config.maxAttempts,
+            } else if record.attempts >= effectiveMaxAttempts,
                       let due = record.nextAttemptAtMs, due <= now {
                 fail(&record, .noReceipt)
             } else {
@@ -543,7 +571,7 @@ public actor DeliveryEngine {
         }
         record.sealedFromNode = myNode
         record.attempts += 1
-        record.nextAttemptAtMs = now + config.retryDelayMs(afterAttempts: record.attempts, random: random())
+        record.nextAttemptAtMs = now + scaledRetryDelayMs(afterAttempts: record.attempts)
         commit(record, at: index, now: now)
         // `sealedFromNode` must be on disk before the nonce goes out: otherwise a restart
         // under another node number would reuse the nonce with a different AAD.
@@ -659,7 +687,7 @@ public actor DeliveryEngine {
             consider(record.sentAtMs + config.maxOutboundAgeMs)
             // `send` signals the loop once the first save is in: no busy wait meanwhile.
             guard let due = record.nextAttemptAtMs, !unsavedMsgIds.contains(record.msgId) else { continue }
-            if record.attempts >= config.maxAttempts {
+            if record.attempts >= effectiveMaxAttempts {
                 // The final wait for a receipt runs on its absolute deadline, link or not.
                 consider(due)
             } else if isReady {
@@ -817,6 +845,19 @@ public actor DeliveryEngine {
 }
 
 // MARK: - Helpers
+
+/// Airtime limits the app may set at run time (`DeliveryEngine.setRetryLimits`); the defaults change nothing.
+public struct DeliveryRetryLimits: Sendable, Equatable {
+    /// Multiplies the delay after each attempt (and the final wait for a receipt), cap included.
+    public var retryDelayFactor: Double
+    /// Replaces `DeliveryConfig.maxAttempts` (at least 1 is used) when set.
+    public var maxAttempts: Int?
+
+    public init(retryDelayFactor: Double = 1, maxAttempts: Int? = nil) {
+        self.retryDelayFactor = retryDelayFactor
+        self.maxAttempts = maxAttempts
+    }
+}
 
 /// One-shot wake-up with memory: a `signal()` that arrives while nobody waits
 /// makes the next `wait()` return at once, so a change during a pass is never lost.

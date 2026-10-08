@@ -1,0 +1,399 @@
+import Foundation
+import MeshProto
+
+/// A scripted Meshtastic node for the demo app's debug "Simulated node" mode: it drives the
+/// whole UI (pairing result, crew configuration through the real `NodeConfigExecutor`,
+/// texts, receipts, positions, telemetry) without Bluetooth. It sits behind a `MockTransport`
+/// and never opens anything real: no CoreBluetooth, no serial port, no network.
+///
+/// UNVERIFIED: everything here is written from the firmware source and the Phase 0 notes
+/// (`docs/hardware.md` steps 4 to 6), not from a capture of a real node. It is a stand-in for
+/// demos and tests, not evidence of how a node behaves.
+///
+/// The simulation holds the crew key (`setCrew`, or `Scenario.configured`) which a real node
+/// never has: it needs it to seal the texts and receipts its friends "send" and to read the
+/// message id of the phone's texts so a friend can receipt them. Without a crew those
+/// scripts do nothing.
+///
+/// Scripts emit through the transport in call order and are safe to call from any task. They
+/// are dropped while the link is down, like a node that has no client to talk to. Delayed
+/// effects (receipts, position replies, the NAK of `failDirectPacketsWithNoChannel`, a
+/// scheduled reboot) wait on the injected clock and are dropped if the link was lost or
+/// renewed meanwhile.
+public final class SimulatedNode: @unchecked Sendable {
+    /// What the node holds at the start.
+    public enum Scenario: Sendable, Equatable {
+        /// Out of the box: channel 0 is the public LongFast channel (key `AQ==`), the BLE PIN is
+        /// the firmware default, every NodeConfig setting is at its factory value, so `check`
+        /// reports differences.
+        case factory
+        /// As `NodeConfigPlan` leaves a node for this crew with this BLE PIN: nothing differs.
+        case configured(CrewKey, blePin: Int)
+        /// Channel 0 holds another crew's name and key: `notConfiguredForCrew` on connect.
+        case otherCrew
+    }
+
+    /// A position on the map (WGS84).
+    public struct Fix: Sendable, Equatable {
+        public var lat: Double
+        public var lng: Double
+        public var altitudeM: Int32
+
+        public init(lat: Double, lng: Double, altitudeM: Int32 = 10) {
+            self.lat = lat
+            self.lng = lng
+            self.altitudeM = altitudeM
+        }
+    }
+
+    /// Another crew member's node, as the simulated mesh knows it.
+    public struct Friend: Sendable, Equatable {
+        public var nodeNum: UInt32
+        public var longName: String
+        public var shortName: String
+        public var position: Fix?
+
+        public init(nodeNum: UInt32, longName: String, shortName: String, position: Fix? = nil) {
+            self.nodeNum = nodeNum
+            self.longName = longName
+            self.shortName = shortName
+            self.position = position
+        }
+    }
+
+    public enum RestartMode: Sendable, Equatable {
+        /// The link dies; the session reconnects and handshakes again once the boot time is over.
+        case dropLink
+        /// The link stays up and the node announces `rebooted = true`.
+        case inPlace
+    }
+
+    /// The simulated node's own number.
+    public static let ownNodeNum: UInt32 = 0x51A0_0001
+    /// The neighbour that "relays" the phone's broadcasts (the source of their routing acks).
+    public static let relayNodeNum: UInt32 = 0x51A0_00FE
+    public static let firmwareVersion = "2.7.26.simulated"
+    /// Two friends with positions, for a quick demo.
+    public static let sampleFriends: [Friend] = [
+        Friend(nodeNum: 0x51A0_1001, longName: "Sim Alex", shortName: "ALX1",
+               position: Fix(lat: 37.8199, lng: -122.4783)),
+        Friend(nodeNum: 0x51A0_1002, longName: "Sim Bo", shortName: "BO02",
+               position: Fix(lat: 37.8270, lng: -122.4230)),
+    ]
+
+    /// The fake link. Hand it to a `Session`; each `makeTransport()` call returns this same object.
+    public let transport: MockTransport
+    let clock: MeshClock
+    let lock = NSLock()
+    var state: State
+
+    public init(scenario: Scenario = .factory, clock: MeshClock = SystemClock()) {
+        self.clock = clock
+        transport = MockTransport()
+        var crew: CrewKey?
+        let firmware: SimulatedFirmware
+        switch scenario {
+        case .factory:
+            firmware = .factory()
+        case .configured(let key, let pin):
+            firmware = .configured(crewName: key.channelName, crewPsk: key.channelPSK, fixedPin: pin)
+            crew = key
+        case .otherCrew:
+            firmware = .otherCrew()
+        }
+        state = State(firmware: firmware, crew: crew)
+        transport.responder = { [weak self] toRadio in self?.respond(to: toRadio) ?? [] }
+    }
+
+    /// The transport to give a `Session`, with this node installed as its peer. Every call on
+    /// the same node returns the same transport.
+    public func makeTransport() -> MockTransport {
+        transport.responder = { [weak self] toRadio in self?.respond(to: toRadio) ?? [] }
+        return transport
+    }
+
+    /// Cancels the delayed effects still waiting on the clock. The node answers nothing new
+    /// from a transport that is still connected, so stop the session first.
+    public func stop() {
+        locked { state.stopped = true }
+    }
+
+    // MARK: Settings
+
+    /// The crew whose texts and receipts the simulated friends seal (see the type comment).
+    public func setCrew(_ key: CrewKey?) {
+        locked { state.crew = key }
+    }
+
+    /// The other crew members. Set before the handshake, they are in the NodeDB when it ends;
+    /// set on a live link, their NodeInfo is announced.
+    public func setFriends(_ friends: [Friend]) {
+        locked { state.friends = friends }
+        for friend in friends { emitIfLinked([.fromRadio(nodeInfoPacket(friend))]) }
+    }
+
+    public var friends: [Friend] { locked { state.friends } }
+
+    /// When on, the node acks every phone `PRIVATE_APP` packet that asks for it as heard on the
+    /// mesh (a neighbour relayed it), and `receiptDelayMs` later every friend sends a receipt for
+    /// each phone text. Needs the crew.
+    public var autoReceipts: Bool {
+        get { locked { state.autoReceipts } }
+        set { locked { state.autoReceipts = newValue } }
+    }
+
+    public var receiptDelayMs: Int64 {
+        get { locked { state.receiptDelayMs } }
+        set { locked { state.receiptDelayMs = newValue } }
+    }
+
+    /// When on, a phone `POSITION_APP` packet with `want_response` to a friend that has a position
+    /// is answered with it after `positionReplyDelayMs`, at most once per 3 minutes per friend
+    /// (`PositionModule::allocReply`).
+    public var answerPositionRequests: Bool {
+        get { locked { state.answerPositionRequests } }
+        set { locked { state.answerPositionRequests = newValue } }
+    }
+
+    public var positionReplyDelayMs: Int64 {
+        get { locked { state.positionReplyDelayMs } }
+        set { locked { state.positionReplyDelayMs = newValue } }
+    }
+
+    /// How long a node takes to come back from a reboot, during which it refuses connections.
+    public var rebootDurationMs: Int64 {
+        get { locked { state.rebootDurationMs } }
+        set { locked { state.rebootDurationMs = newValue } }
+    }
+
+    /// The pairing result: with `false` the transport refuses to connect, as a wrong BLE PIN does.
+    public func setPairingSucceeds(_ succeeds: Bool) {
+        locked { state.pairingFails = !succeeds }
+        refreshConnectError()
+    }
+
+    /// Direct packets to `friend` get a `QueueStatus` and then, `delayMs` later, a routing NAK
+    /// `NO_CHANNEL` from the node (the F4 case: the channel the friend was last heard on is gone).
+    public func failDirectPacketsWithNoChannel(for friend: UInt32, after delayMs: Int64 = 2_000, enabled: Bool = true) {
+        locked {
+            if enabled { state.noChannelFriends.insert(friend) } else { state.noChannelFriends.remove(friend) }
+            state.noChannelDelayMs = delayMs
+        }
+    }
+
+    /// Every phone packet is answered with `QueueStatus.res` = `code` and goes no further
+    /// (admin packets included). `nil` stops it.
+    public func rejectAll(code: Int32?) {
+        locked { state.rejectCode = code }
+    }
+
+    /// The transmit queue reports 0 free slots (`QueueStatus.free`), with `res` still 0.
+    public func setNodeFull(_ full: Bool = true) {
+        locked { state.nodeFull = full }
+    }
+
+    // MARK: Script
+
+    /// A friend's sealed `FestyEnvelope` text on channel 0, `copies` times (a sender retry: the
+    /// same envelope in new mesh packets). Returns its message id, or nil when it could not be
+    /// sealed (no crew, or a bad text). Nothing is emitted while the link is down.
+    @discardableResult
+    public func receiveText(from friend: UInt32, text: String, sentAtMs: Int64? = nil, copies: Int = 1) -> UInt64? {
+        guard let crew = locked({ state.crew }) else { return nil }
+        let cipher = CrewCipher(crewKey: crew)
+        let body = EnvelopeBody.text(TextMessage(sentAtMs: sentAtMs ?? clock.nowMs(), text: text))
+        guard let envelope = try? cipher.seal(body, fromNode: friend),
+              let opened = try? cipher.open(envelope, fromNode: friend)
+        else { return nil }
+        for _ in 0..<max(1, copies) {
+            emitIfLinked([.fromRadio(envelopePacket(from: friend, envelope: envelope))])
+        }
+        return opened.msgId
+    }
+
+    /// A friend's receipt for one of the phone's texts (`msgId` as returned by the
+    /// `DeliveryEngine`). Needs the crew.
+    public func sendReceipt(from friend: UInt32, forMsgId msgId: UInt64) {
+        guard let packet = receiptPacket(from: friend, msgIds: [msgId]) else { return }
+        emitIfLinked([.fromRadio(packet)])
+    }
+
+    /// A friend broadcasts a new position (`POSITION_APP`).
+    public func moveFriend(_ friend: UInt32, to lat: Double, _ lng: Double) {
+        let fix = locked { () -> Fix? in
+            guard let i = state.friends.firstIndex(where: { $0.nodeNum == friend }) else { return nil }
+            let altitude = state.friends[i].position?.altitudeM ?? 10
+            let fix = Fix(lat: lat, lng: lng, altitudeM: altitude)
+            state.friends[i].position = fix
+            return fix
+        }
+        guard let fix else { return }
+        emitIfLinked([.fromRadio(positionPacket(from: friend, to: MeshKit.broadcastNode, fix: fix))])
+    }
+
+    /// The node's own position, reported to the phone as its own `POSITION_APP` broadcast (the
+    /// real node's own broadcasts come back to the client, `docs/hardware.md`).
+    public func setOwnPosition(lat: Double, lng: Double, altitudeM: Int32 = 10) {
+        let fix = Fix(lat: lat, lng: lng, altitudeM: altitudeM)
+        locked { state.ownPosition = fix }
+        emitIfLinked([.fromRadio(positionPacket(from: Self.ownNodeNum, to: MeshKit.broadcastNode, fix: fix))])
+    }
+
+    /// The node's own device metrics, reported as a `TELEMETRY_APP` packet from the node itself,
+    /// so `MeshNode.batteryLevel`, `voltage`, `channelUtilization` and `airUtilTx` change.
+    public func setOwnTelemetry(battery: Int, voltage: Float, channelUtilization: Float, airUtilTx: Float) {
+        var metrics = DeviceMetrics()
+        metrics.batteryLevel = UInt32(clamping: battery)
+        metrics.voltage = voltage
+        metrics.channelUtilization = channelUtilization
+        metrics.airUtilTx = airUtilTx
+        metrics.uptimeSeconds = UInt32(clamping: max(0, clock.nowMs() / 1000))
+        locked { state.ownMetrics = metrics }
+        var telemetry = Telemetry()
+        telemetry.time = UInt32(clamping: max(0, clock.nowMs() / 1000))
+        telemetry.deviceMetrics = metrics
+        guard let payload = try? telemetry.serializedData() else { return }
+        let packet = meshPacket(
+            from: Self.ownNodeNum, to: MeshKit.broadcastNode, port: .telemetryApp, payload: payload, local: true)
+        emitIfLinked([.fromRadio(packet)])
+    }
+
+    /// The link dies without a goodbye. The node keeps its state; the session reconnects and
+    /// handshakes again.
+    public func dropLink() {
+        transport.simulateDrop(reason: "simulated link loss")
+    }
+
+    /// The node reboots: an open configuration transaction is lost, the reboot counter goes up.
+    /// `.dropLink` also refuses connections for `rebootDurationMs`.
+    public func restart(_ mode: RestartMode = .dropLink) {
+        performReboot(mode)
+    }
+
+    // MARK: Observations
+
+    /// Everything the phone wrote, in order.
+    public var received: [ToRadio] { locked { state.received } }
+
+    /// The `MeshPacket`s the phone wrote, in order.
+    public var packetsReceived: [MeshPacket] {
+        received.compactMap { if case .packet(let p)? = $0.payloadVariant { return p } else { return nil } }
+    }
+
+    /// The `MeshPacket`s the phone wrote on one port.
+    public func packets(port: PortNum) -> [MeshPacket] {
+        packetsReceived.filter { packet in
+            if case .decoded(let data)? = packet.payloadVariant { return data.portnum == port }
+            return false
+        }
+    }
+
+    /// Every admin message the phone wrote, applied or not.
+    public var adminMessages: [AdminMessage] { locked { state.admin } }
+
+    /// The setting ids (spec 13.4, for example `lora.region`) whose value a write changed, in order.
+    public var settingIdsWritten: [String] { locked { state.settingIds } }
+
+    /// How many text packets (`TEXT_MESSAGE_APP`, broadcast) reached the node on the public
+    /// LongFast channel: an SOS (spec 13.6).
+    public var sosWrittenCount: Int { locked { state.sosTexts.count } }
+    public var sosTexts: [String] { locked { state.sosTexts } }
+
+    /// Nonces of every `want_config_id`, in order: one per handshake.
+    public var wantConfigNonces: [UInt32] { locked { state.wantConfigNonces } }
+    public var heartbeatCount: Int { locked { state.heartbeatCount } }
+    /// Position requests the node decided to answer (the 3 minute limit already applied).
+    public var positionRepliesScheduled: Int { locked { state.positionRepliesScheduled } }
+    public var rebootCount: UInt32 { locked { state.rebootCount } }
+    /// True between `begin_edit_settings` and `commit_edit_settings`.
+    public var isInTransaction: Bool { locked { state.firmware.inTransaction } }
+    /// The indexes of the enabled channels.
+    public var enabledChannelIndexes: [Int] {
+        locked { state.firmware.channels.indices.filter { state.firmware.channels[$0].role != .disabled } }
+    }
+    public var channel0Name: String { locked { state.firmware.channels[0].settings.name } }
+
+    public func resetObservations() {
+        locked {
+            state.received.removeAll()
+            state.admin.removeAll()
+            state.settingIds.removeAll()
+            state.sosTexts.removeAll()
+        }
+    }
+
+    // MARK: Shared with the firmware model (SimulatedNode+Firmware.swift)
+
+    struct State {
+        var firmware: SimulatedFirmware
+        var crew: CrewKey?
+        var friends: [Friend] = []
+        var ownPosition: Fix?
+        var ownMetrics: DeviceMetrics?
+        var rebootCount: UInt32 = 1
+        var stopped = false
+
+        var autoReceipts = false
+        var receiptDelayMs: Int64 = 2_000
+        var answerPositionRequests = false
+        var positionReplyDelayMs: Int64 = 2_000
+        var lastPositionReplyMs: [UInt32: Int64] = [:]
+        var noChannelFriends: Set<UInt32> = []
+        var noChannelDelayMs: Int64 = 2_000
+        var rejectCode: Int32?
+        var nodeFull = false
+        var pairingFails = false
+        var booting = false
+        var bootGeneration = 0
+        var rebootDurationMs: Int64 = 5_000
+
+        var nextMeshId: UInt32 = 0x5100_0001
+        var nextRoutingId: UInt32 = 0x5200_0001
+        var nextAssignedId: UInt32 = 0x7100_0001
+        var passkeyCounter: UInt32 = 0
+
+        var received: [ToRadio] = []
+        var admin: [AdminMessage] = []
+        var settingIds: [String] = []
+        var sosTexts: [String] = []
+        var wantConfigNonces: [UInt32] = []
+        var heartbeatCount = 0
+        var positionRepliesScheduled = 0
+
+        init(firmware: SimulatedFirmware, crew: CrewKey?) {
+            self.firmware = firmware
+            self.crew = crew
+        }
+    }
+
+    func locked<T>(_ body: () throws -> T) rethrows -> T {
+        try lock.withLock(body)
+    }
+
+    /// Emits only while the link is up: a node has nobody to talk to otherwise.
+    func emitIfLinked(_ replies: [MockTransport.Reply]) {
+        guard transport.isConnected else { return }
+        transport.emit(replies)
+    }
+
+    /// Runs `body` after `delayMs` on the clock, unless the node was stopped, or, with
+    /// `needsLink`, the link was lost or renewed meanwhile.
+    func schedule(afterMs delayMs: Int64, needsLink: Bool = true, _ body: @escaping @Sendable (SimulatedNode) -> Void) {
+        let connects = transport.connectCount
+        Task { [weak self, clock] in
+            do { try await clock.sleep(forMs: delayMs) } catch { return }
+            guard let self, !self.locked({ self.state.stopped }) else { return }
+            if needsLink, !(self.transport.isConnected && self.transport.connectCount == connects) { return }
+            body(self)
+        }
+    }
+
+    /// The connect error the transport shows: a failed pairing, or the reboot in progress.
+    func refreshConnectError() {
+        let error: String? = locked {
+            if state.pairingFails { return "pairing failed: wrong PIN" }
+            return state.booting ? "node is rebooting" : nil
+        }
+        transport.connectError = error
+    }
+}

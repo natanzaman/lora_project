@@ -1,0 +1,39 @@
+import Foundation
+
+/// Launch arguments. Everything simulated is Debug-only: a Release build ignores these flags and
+/// is always a real run.
+struct LaunchOptions {
+    var simulated = false
+    var scenario: SimScenarioName = .factory
+    /// `-SimReset`: wipe the simulated storage and Keychain items at launch.
+    var reset = false
+    /// `-SimAutoScript 1`: play the short story once the crew is configured.
+    var autoScript = false
+    /// `-SimQuickJoin 1`: create a throwaway crew and configure the simulated node by itself.
+    var quickJoin = false
+
+    var runMode: RunMode { simulated ? .simulated(scenario) : .real }
+
+    static let current = LaunchOptions.parse(ProcessInfo.processInfo.arguments)
+
+    static func parse(_ arguments: [String]) -> LaunchOptions {
+        var options = LaunchOptions()
+        #if DEBUG
+        func flag(_ name: String) -> Bool {
+            guard let i = arguments.firstIndex(of: name) else { return false }
+            guard i + 1 < arguments.count, !arguments[i + 1].hasPrefix("-") else { return true }
+            return !["0", "no", "false"].contains(arguments[i + 1].lowercased())
+        }
+        options.simulated = flag("-SimulatedNode")
+        options.reset = flag("-SimReset")
+        options.autoScript = flag("-SimAutoScript")
+        options.quickJoin = flag("-SimQuickJoin")
+        if let i = arguments.firstIndex(of: "-SimScenario"), i + 1 < arguments.count,
+           let scenario = SimScenarioName(rawValue: arguments[i + 1].lowercased())
+        {
+            options.scenario = scenario
+        }
+        #endif
+        return options
+    }
+}

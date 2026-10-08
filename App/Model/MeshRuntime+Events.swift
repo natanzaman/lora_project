@@ -1,0 +1,403 @@
+import Foundation
+import MeshKit
+
+// MeshKit streams in, `AppModel` state out.
+
+extension MeshRuntime {
+    // MARK: Session
+
+    func handle(_ event: SessionEvent, _ ctx: RuntimeContext) async {
+        guard context === ctx else { return }
+        switch event {
+        case .state(let state):
+            ctx.sessionState = state
+            if case .waitingToReconnect = state, ctx.firstHandshakePending {
+                // A first connect that fails ends the pairing attempt with the reason (wrong PIN,
+                // a node used over USB, out of range); only an established link retries on its own.
+                await failPairing(ctx)
+                return
+            }
+            if case .waitingToReconnect = state {
+                // A lost link during an apply is expected: the node restarts after the commit.
+                model.linkProblem = ctx.applyRunning || ctx.executorStatus.nodeRestarting
+                    ? SetupText.restartingLink : failureExplanation(ctx)
+            }
+            if case .ready = state { model.linkProblem = nil }
+            publishLink(ctx)
+            await refreshStatus()
+        case .handshakeComplete(let summary):
+            ctx.myNum = summary.nodeNum
+            ctx.myNode = summary
+            if ctx.firstHandshakePending {
+                ctx.firstHandshakePending = false
+                appState.pairedPeripheralId = ctx.nodeID
+                appState.pairedNodeName = ctx.displayName
+            }
+            if appState.pairedNodeNum != summary.nodeNum {
+                appState.pairedNodeNum = summary.nodeNum
+            }
+            persistState()
+            model.pairedNodeName = appState.pairedNodeName
+            model.pairedNodeNum = summary.nodeNum
+            model.linkProblem = nil
+            publishLink(ctx)
+            await refreshNodes(ctx)
+            await refreshPinState()
+            await refreshStatus()
+        case .nodeUpdated(let node):
+            ctx.nodes[node.num] = node
+            await nodesChanged(ctx, refetch: false)
+        case .nodesReloaded(let nodes):
+            ctx.nodes = Dictionary(nodes.map { ($0.num, $0) }, uniquingKeysWith: { _, new in new })
+            await nodesChanged(ctx, refetch: false)
+        case .position:
+            await nodesChanged(ctx, refetch: true)
+        case .log(let message):
+            ctx.lastLog = message
+        case .packet, .queueStatus, .debugText:
+            break
+        }
+    }
+
+    func publishLink(_ ctx: RuntimeContext) {
+        switch ctx.sessionState {
+        case .stopped: model.link = .notPaired
+        case .connecting: model.link = .connecting
+        case .handshaking: model.link = .handshaking
+        case .ready: model.link = .ready
+        case .waitingToReconnect(let attempt): model.link = .reconnecting(attempt: max(1, attempt))
+        }
+    }
+
+    func failPairing(_ ctx: RuntimeContext) async {
+        let explanation = failureExplanation(ctx)
+        context = nil
+        await stopContext(ctx)
+        resetNodeDerivedState()
+        model.link = .failed(explanation)
+        #if DEBUG
+        services.driver?.paired(nodeID: nil)
+        #endif
+        await restartLocation()
+        await refreshStatus()
+    }
+
+    /// Why the last connect did not work, in words (decisions F2: a node used over USB refuses pairing).
+    func failureExplanation(_ ctx: RuntimeContext) -> Explanation {
+        if let error = ctx.probe?.lastConnectError { return FailureExplainer.explain(error) }
+        if ctx.lastLog?.hasPrefix("handshake timed out") == true {
+            return Explanation(
+                title: "The node did not answer",
+                detail: "The node connected but did not send its settings in time.",
+                advice: ["Check the node is switched on and in range", FailureExplainer.pairingAdvice])
+        }
+        return FailureExplainer.explain(TransportError.connectFailed(""))
+    }
+
+    func nodesChanged(_ ctx: RuntimeContext, refetch: Bool) async {
+        if refetch { await refreshNodes(ctx); return }
+        guard context === ctx else { return }
+        applyNodes(ctx)
+    }
+
+    func refreshNodes(_ ctx: RuntimeContext) async {
+        let list = await ctx.session.nodes()
+        guard context === ctx else { return }
+        ctx.nodes = Dictionary(list.map { ($0.num, $0) }, uniquingKeysWith: { _, new in new })
+        applyNodes(ctx)
+    }
+
+    private func applyNodes(_ ctx: RuntimeContext) {
+        if let me = ctx.nodes.values.first(where: { $0.isMe }) ?? ctx.myNum.flatMap({ ctx.nodes[$0] }) {
+            feedAirtime(ctx, me: me)
+        }
+        refreshMembers()
+        rebuildConversation()
+        Task { await self.refreshStatus() }
+    }
+
+    // MARK: Airtime
+
+    /// On every own-node update the governor sees the channel utilization; a level change retunes the
+    /// engine's retries. The node's position interval is NOT written (it needs a spec decision).
+    private func feedAirtime(_ ctx: RuntimeContext, me: MeshNode) {
+        let decision = ctx.governor.update(channelUtilizationPercent: me.channelUtilization, nowMs: clock.nowMs())
+        if decision.level != ctx.airtimeLevel {
+            ctx.airtimeLevel = decision.level
+            ctx.retryLimits = decision.retryLimits
+            if let engine = ctx.engine {
+                Task { await engine.setRetryLimits(decision.retryLimits) }
+            }
+        }
+        let secs = Int(decision.positionBroadcastSecs)
+        model.airtime = AirtimeInfo(
+            isRaised: decision.level == .raised, pingMinIntervalSecs: Int(decision.pingMinIntervalMs / 1000),
+            line: decision.level == .raised
+                ? "channel busy: the node's position interval would be raised to \(secs) s (NOT applied yet: it needs a spec decision, see decisions.md)"
+                : nil)
+    }
+
+    // MARK: Executor
+
+    func handle(executorStatus status: NodeConfigStatus, _ ctx: RuntimeContext) async {
+        guard context === ctx else { return }
+        ctx.executorStatus = status
+        markedNodes = status.markedNodes
+        publishMarks()
+        if ctx.applyRunning {
+            model.setup = status.nodeRestarting ? .restarting : .applying
+            model.setupNote = status.nodeRestarting ? SetupText.restarting : nil
+        }
+        await refreshStatus()
+    }
+
+    func handle(guardEvent event: NodeConfigGuardEvent, _ ctx: RuntimeContext) async {
+        guard context === ctx else { return }
+        switch event {
+        case .removed:
+            model.setBanner(Banner(
+                id: "guard.removed", kind: .info,
+                explanation: Explanation(
+                    title: "Removed an extra channel",
+                    detail: "Your node had a channel besides the crew channel (left over from an SOS). It was removed.")))
+            model.removeBanner(id: "sos.channel")
+        case .notConfiguredForCrew:
+            // Decisions N23: a dump that lost its slot-0 frame keeps the send gate shut, and looks
+            // like "not configured". So the first time on a connection the banner also offers
+            // Reconnect; if it shows again after that, the node is blamed.
+            if await ctx.session.crewMatchHolds() == true { return }
+            model.nodeNeedsSetup = true
+            let base = FailureExplainer.explain(NodeConfigError.notConfiguredForCrew)
+            if reconnectOfferedFor != ctx.nodeID {
+                reconnectOfferedFor = ctx.nodeID
+                model.setBanner(Banner(
+                    id: "node.notConfigured", kind: .warning,
+                    explanation: Explanation(
+                        title: base.title, detail: base.detail,
+                        advice: ["If you just set this node up, try Reconnect first: its settings may have been read incompletely"]
+                            + base.advice),
+                    actions: [.reconnect, .setUpNode], isPersistent: true))
+            } else {
+                model.setBanner(Banner(
+                    id: "node.notConfigured", kind: .warning, explanation: base,
+                    actions: [.setUpNode], isPersistent: true))
+            }
+        case .failed(let error):
+            model.setBanner(Banner(
+                id: "guard.failed", kind: .error, explanation: FailureExplainer.explain(error)))
+        }
+    }
+
+    // MARK: Packet results (decisions F4)
+
+    func handle(senderEvent event: PacketSenderEvent, _ ctx: RuntimeContext) {
+        guard context === ctx, case .result(let packetId, let outcome) = event,
+              var watched = ctx.watched[packetId] else { return }
+        let now = clock.nowMs()
+        switch outcome {
+        case .handedToNode:
+            watched.handedOffAtMs = now
+            ctx.watched[packetId] = watched
+        case .failed(let code, let name):
+            ctx.watched[packetId] = nil
+            let seconds = watched.handedOffAtMs.map { Double(now - $0) / 1000 }
+            if let explanation = FailureExplainer.explainPacketFailure(
+                code: code, name: name, wasDirect: true, secondsAfterHandOff: seconds)
+            {
+                model.setBanner(Banner(id: "packet.\(watched.node)", kind: .warning, explanation: explanation))
+            }
+        case .heardOnMesh, .rejectedByNode, .tooLarge, .linkLost:
+            ctx.watched[packetId] = nil
+        }
+    }
+
+    // MARK: Delivery
+
+    func handle(_ update: DeliveryUpdate, _ ctx: RuntimeContext) {
+        guard context === ctx else { return }
+        switch update {
+        case .outbound(let message):
+            outbound[message.msgId] = message
+            if outbound.count > 400 {
+                // Keep the newest; the engine prunes its own table the same way.
+                let keep = outbound.values.sorted { $0.sentAtMs > $1.sentAtMs }.prefix(300)
+                outbound = Dictionary(keep.map { ($0.msgId, $0) }, uniquingKeysWith: { a, _ in a })
+            }
+            rebuildConversation()
+        case .incomingText(let text):
+            if appState.record(text) {
+                persistState()
+                rebuildConversation()
+            }
+        case .roster, .dropped:
+            break
+        }
+    }
+
+    // MARK: Presentation
+
+    func nameFor(_ node: UInt32) -> String? {
+        guard let user = context?.nodes[node]?.user else { return nil }
+        if !user.longName.isEmpty { return user.longName }
+        return user.shortName.isEmpty ? nil : user.shortName
+    }
+
+    func refreshMembers() {
+        guard let ctx = context else {
+            model.members = []
+            return
+        }
+        let now = clock.nowMs()
+        let rows = CrewMemberRow.rows(
+            nodes: Array(ctx.nodes.values), myNodeNum: ctx.myNum, nowMs: now, nameFor: { self.nameFor($0) })
+        model.members = rows.map { row in
+            MemberInfo(
+                nodeNum: row.nodeNum, name: row.name, shortName: row.shortName, lat: row.lat, lng: row.lng,
+                ageText: row.ageText, isStale: row.isStale, hopsAway: row.hopsAway,
+                ping: pingAvailability(row.nodeNum, ctx, nowMs: now))
+        }
+    }
+
+    /// Without taking a turn: the gate is a value type, so a copy answers "would this be allowed".
+    func pingAvailability(_ node: UInt32, _ ctx: RuntimeContext, nowMs: Int64) -> PingAvailability {
+        guard case .ready = ctx.sessionState else { return .unavailable("The node is not connected") }
+        if model.crewMatch == false { return .unavailable("This node is not set up for your crew") }
+        if ctx.executorStatus.nodeRestarting { return .unavailable("The node is restarting") }
+        var probe = ctx.pingGate
+        switch probe.allow(nodeNum: node, nowMs: nowMs, minIntervalMs: ctx.governor.decision.pingMinIntervalMs) {
+        case .allowed: return .available
+        case .wait(let until): return .waitSeconds(Int(((until - nowMs) + 999) / 1000))
+        }
+    }
+
+    /// Items as of `nowMs` (relative times, retry countdowns).
+    func timeline(nowMs: Int64) -> [ConversationItem] {
+        ConversationTimeline.items(
+            outbound: Array(outbound.values), incoming: appState.incoming,
+            myNodeNum: appState.pairedNodeNum, nowMs: nowMs,
+            retryLimits: context?.retryLimits ?? DeliveryRetryLimits(), nameFor: { self.nameFor($0) })
+    }
+
+    func rebuildConversation() {
+        model.conversation = timeline(nowMs: clock.nowMs())
+    }
+
+    func refreshStatus() async {
+        let now = clock.nowMs()
+        guard let ctx = context else {
+            model.status = StatusSummary.make(
+                session: .stopped, me: nil, myNode: nil, active: activeSource, crewMatch: nil, nowMs: now)
+            model.crewMatch = nil
+            return
+        }
+        let match = await ctx.session.crewMatchHolds()
+        guard context === ctx else { return }
+        let me = ctx.nodes.values.first(where: { $0.isMe }) ?? ctx.myNum.flatMap { ctx.nodes[$0] }
+        model.status = StatusSummary.make(
+            session: ctx.sessionState, me: me, myNode: ctx.myNode, active: activeSource, crewMatch: match, nowMs: now)
+        model.crewMatch = match
+        model.locationSource = model.status?.locationSource ?? "none"
+        if match == true {
+            model.nodeNeedsSetup = false
+            model.removeBanner(id: "node.notConfigured")
+            #if DEBUG
+            services.driver?.crewConfigured()
+            #endif
+        }
+        // Why a text would wait: the engine holds it back without an attempt (spec 13.5).
+        if ctx.engine != nil {
+            if case .ready = ctx.sessionState {
+                if ctx.executorStatus.nodeRestarting {
+                    model.textsHeldReason = "The node is restarting (up to about a minute)."
+                } else if match == false {
+                    model.textsHeldReason = "This node is not set up for your crew yet."
+                } else {
+                    model.textsHeldReason = nil
+                }
+            } else {
+                model.textsHeldReason = "Waiting for the node to connect."
+            }
+        } else {
+            model.textsHeldReason = nil
+        }
+        refreshMembers()
+        refreshMyLocationAge()
+    }
+
+    /// Re-derives everything that shows a relative time. Cheap; the views call it every few seconds.
+    func refresh() async {
+        rebuildConversation()
+        await refreshStatus()
+    }
+
+    // MARK: Location
+
+    func makeSelector(session: Session?) async -> LocationSourceSelector {
+        let phone = PhoneLocationSource(provider: services.phone)
+        if let session, appState.locationPreference == .node {
+            let node = NodeLocationSource(
+                positions: { await session.positions() }, myNodeNum: { await session.myNode()?.nodeNum })
+            return LocationSourceSelector(
+                node: node, phone: phone, nodeAvailability: await LocationSourceSelector.availability(from: session),
+                clock: clock, nodePaired: true)
+        }
+        // No node, or the user chose the phone: the node source never becomes available.
+        let node = NodeLocationSource(positions: { AsyncStream { $0.finish() } }, myNodeNum: { nil })
+        return LocationSourceSelector(
+            node: node, phone: phone, nodeAvailability: AsyncStream { $0.finish() }, clock: clock,
+            handoverDelayMs: 0, nodePaired: false)
+    }
+
+    func restartLocation() async {
+        locationGeneration += 1
+        let generation = locationGeneration
+        for task in locationTasks { task.cancel() }
+        locationTasks.removeAll()
+        let old = selector
+        selector = nil
+        await old?.stop()
+        lastFix = nil
+        model.myLocation = nil
+        let next = await makeSelector(session: context?.session)
+        guard generation == locationGeneration else { return }
+        selector = next
+        let active = await next.activeChanges()
+        let fixes = await next.myLocation()
+        locationTasks = [
+            Task { [weak self] in
+                for await value in active {
+                    if Task.isCancelled { return }
+                    self?.activeSource = value
+                    await self?.refreshStatus()
+                }
+            },
+            Task { [weak self] in
+                for await fix in fixes {
+                    if Task.isCancelled { return }
+                    self?.lastFix = fix
+                    self?.refreshMyLocationAge()
+                }
+            },
+        ]
+        await next.start()
+    }
+
+    func refreshMyLocationAge() {
+        guard let fix = lastFix else {
+            model.myLocation = nil
+            return
+        }
+        let age = max(0, clock.nowMs() - fix.fixTimeMs)
+        model.myLocation = MyLocationInfo(
+            lat: fix.lat, lng: fix.lng, source: fix.source.rawValue, accuracyM: fix.accuracyM,
+            ageText: fix.fixTimeMs > 0 ? Self.ago(ms: age) : "unknown")
+    }
+
+    static func ago(ms: Int64) -> String {
+        let secs = max(0, ms) / 1000
+        if secs < 1 { return "just now" }
+        if secs < 60 { return "\(secs) s ago" }
+        if secs < 3600 { return "\(secs / 60) min ago" }
+        return "\(secs / 3600) h ago"
+    }
+}
