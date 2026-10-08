@@ -15,7 +15,7 @@ Nodes under test: two Seeed SenseCAP Card Tracker T1000-E, 915 MHz, called **A**
 | 5 | Position request with phone off | Layout `primary`: re-routed to the public channel by the firmware, no position (cause found in source). Replies limited to one per 3 min. Crew-only: answered in 1.66 s on the crew channel, full precision, target with no client | VERIFIED |
 | 6 | Payload and delivery checks | PRIVATE_APP, hop_limit 3, crew channel: **broadcast ceiling 231 bytes** (232/233 `TOO_LARGE`), **DM ceiling 219** (PKI, 220 `TOO_LARGE`), above 233 dropped silently. The 180-char text (232 bytes) cannot be sent; **decision (user, 2026-10-07): text cap 160 UTF-8 bytes, envelope 212 bytes**, which fits both ceilings (spec and code change in Phase 2c). Broadcast want_ack = implicit ack from any relay; DM want_ack = ACK from the destination. Sealed envelopes open in ref_python | VERIFIED |
 | 7 | Real traffic captures | 3 captures in `Tests/Fixtures/real/` (config download + live traffic; admin write transaction; position request and answer), coordinates, undecrypted payloads, strangers' names and debug text blanked, secrets zeroed; README | VERIFIED |
-| 8 | Battery (two readings, A only) | Postponed by the user to 2026-10-08. A was on battery 04:53 to about 05:17 only (plugged in to apply the telemetry settings); no drain measured | POSTPONED, UNVERIFIED |
+| 8 | Battery (A only, redo 2026-10-07 afternoon) | A on battery 14:50 to 19:50, final settings, no client, indoors: 94% (4.104 V) at 15:14, 87% (4.024 V) at 19:44, so about 1.5% per hour (1 to 2%/h). Rough estimate 2.5 to 3 days from full with no phone connected. A's 30-minute battery reports were received over the air by B on the crew channel | Measurement VERIFIED; runtime estimate UNVERIFIED |
 
 ## Current layout decision: crew-only
 
@@ -305,13 +305,19 @@ A on USB, crew-only; B on battery at the window. Three captures in `Tests/Fixtur
 - Privacy (user decision, 2026-10-07): committed copies have every coordinate set to 0 (fields kept), undecrypted payloads zeroed (public LongFast uses a known key), strangers' names replaced, debug text removed (the firmware logs coordinates in plain text, e.g. in `[GPS]` lines). Raw captures stay in `lora_hw_private/cap/`. Checked with `check_secrets.scan_capture` on every frame plus a coordinate and name scan: clean.
 - Also seen: when a serial client asks for config, the firmware logs "Disable NRF52 bluetooth" (T1000-E, 2.7.26), so **BLE is off while a USB serial client is connected**. Relevant for the live BLE smoke test: unplug USB first. UNVERIFIED beyond the log line.
 
-## Step 8: battery, two readings on A (started 2026-10-07)
+## Step 8: battery on A (2026-10-07)
 
-Only one cable, and a node on USB is charging, so drain is measured as two readings with A unplugged in between. B is not involved.
+Only one cable, and a node on USB is charging, so drain is measured with A unplugged between two readings. In the redo (the result), B also listened on USB to A's 30-minute battery reports (user decision). The first attempt (night, below) was abandoned.
 
-- **Start, 03:21:54 PDT, A on USB:** `batteryLevel` 101 (the firmware's "external power" value, not a percentage), voltage 4.193 to 4.195 V (a full cell). **VERIFIED.**
+- First attempt. **Start, 03:21:54 PDT, A on USB:** `batteryLevel` 101 (the firmware's "external power" value, not a percentage), voltage 4.193 to 4.195 V (a full cell). **VERIFIED.**
 - **A unplugged at 04:53:22 PDT** (port disappeared; `lora_hw_private/battery-A.log`). The device then on the cable was B, identified by USB serial `810FB3B9ABA6098D` without opening the port. B was only powered over USB, with no client connected and no settings changed. A runs on battery, crew-only, GPS on, no client, positions every 600 s or 25 m. Device telemetry broadcasts were off on A during this run (factory setting, confirmed when A was re-read at 05:17).
-- **Postponed (user, 2026-10-07 05:15): the battery test is redone on 2026-10-08.** A was plugged back in at about 05:17 to apply the device telemetry settings, so this run measured nothing. Method for the redo: note A's level and voltage on USB, unplug, run on battery with no client (now with device telemetry every 1800 s, the final settings) for at least 4 h, plug in and read its own NodeDB `deviceMetrics` straight away: they hold the last on-battery measurement, with `uptimeSeconds` giving its time, before the charger raises the value. **UNVERIFIED.**
+- **Redo, 2026-10-07 afternoon (final settings, including device telemetry every 1800 s).** A crew-only, GPS on, no client, indoors near a window, about 40 public nodes in range (A relays them). B on USB as a listener only (no settings changed, no BLE), logging A's broadcasts with `Tests/Fixtures/real/scripts/listen.py` (raw log with coordinates: `lora_hw_private/battery-A-listen-B.jsonl`; times in `lora_hw_private/battery-A.log`).
+  - Start, 14:48:42 on USB: `batteryLevel` 101 (external power), 4.145 V, settings check "already configured". Unplugged 14:49:59.
+  - A's own battery reports, received over the air by B on channel 0, exactly 1800 s apart: 15:14 94% 4.104 V; 15:44 93% 4.094 V; 16:14 93% 4.087 V; 16:44 92% 4.081 V; 17:14 92% 4.072 V. The listener stopped at about 17:35 (process gone; most likely the Mac slept).
+  - End: plugged in 19:50; A's own NodeDB `deviceMetrics` read at once: 87%, 4.024 V, `uptimeSeconds` 28874, i.e. measured at about 19:44, 4 h 55 min on battery. A second read 4 s later returned an older stored value (93%, uptime 14470 = the 15:44 report) and is ignored.
+  - **Result: 94% to 87% in 4.5 h (15:14 to 19:44), about 1.5% per hour (1%/h early, 2%/h later; the firmware's percentage comes from a non-linear voltage curve). VERIFIED.** Extrapolated, roughly 2.5 to 3 days from full with no phone connected: **UNVERIFIED** (single run, indoors, never run to empty; a BLE phone connection, more GPS movement or a busier mesh will drain faster).
+  - **Device telemetry on air: VERIFIED.** A's battery reports went out on the crew channel every 1800 s and B decoded them; B's own reports also went out on channel 0.
+- Earlier attempt (superseded): postponed by the user at 05:15 on 2026-10-07. A was plugged back in at about 05:17 to apply the device telemetry settings, so that run measured nothing; replaced by the redo above.
 
 ## Sources checked (2026-10-06)
 
@@ -375,8 +381,7 @@ The repo's protobufs are pinned to `v2.8.1` (`proto/meshtastic`, tag exists). No
 - Meshtastic Python library 2.7.11 (CLI in `/Users/natanzamanzadeh/.venvs/meshtastic`) against firmware 2.7.26 and, if used later, 2.8.x.
 - Everything over **BLE**: SOS channel add/remove, config writes, the private key and PIN in the config download, pairing. All Phase 0 work was USB serial; B is reserved for the live BLE test.
 - An actual SOS message on the public channel (none was sent to strangers).
-- Battery drain and real battery life (step 8, postponed by the user to 2026-10-08).
-- Device telemetry at 1800 s on the crew channel (`device_telemetry_enabled` true) actually going out on air (set on both nodes and read back, but no broadcast observed yet).
+- Real battery life to empty, and drain with a BLE phone connected (step 8 measured about 1.5%/h over 5 h indoors with no client; the 2.5 to 3 day figure is an extrapolation).
 - The 3-minute position-reply throttle in crew-only (seen once, consistent; not timed precisely).
 - The position interval being scaled up in a crowded mesh (about 40 nodes heard here); the 600 s interval was set and kept, but the actual spacing on air was not measured.
 - The DM implicit-ack path through a relay (B was always a direct neighbour).
