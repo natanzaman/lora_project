@@ -25,7 +25,7 @@ import Observation
 //   pinSaved                           A Bluetooth PIN is saved for the paired node (the value never is
 //                                      published: `revealPIN()` returns it on request).
 //   setup, setupNote                   Join flow: `.notStarted/.checking/.differences([ids])/.applying/
-//                                      .restarting/.done/.failed(Explanation)`. `setupNote` holds the
+//                                      .restarting/.done/.failed(Explanation)/.needsRestart(Explanation)`. `setupNote` holds the
 //                                      "node restarting, about a minute" text with the PIN hint, or a
 //                                      remark after a restart-verified save. `setupRequested` /
 //                                      `joinRequested` flip to true when a banner action wants the
@@ -59,6 +59,8 @@ import Observation
 //   leaveCrew()                                Removes invite, PINs and the crew's texts from the phone.
 //   revealInvite() -> String?                  The invite link, for the moment the user asks. Never keep it.
 //   checkNode() / applyNode(confirming:)       Check first; apply only with the ids the model is showing.
+//   applyUnconfirmedNode()                     Only from `.needsRestart`: restarts the node and sets it up.
+//   setupBusy                                  A check/apply/restart runs: disable Unpair, Leave crew, Reconnect.
 //   resetSetup()
 //   send(text:) -> SendResult                  `.failed` carries the byte count for a bad length.
 //   ping(_ member) -> PingResult               "Asked", "wait N s", or the explained refusal.
@@ -193,7 +195,16 @@ final class AppModel {
 
     func checkNode() async { await runtime?.checkNode() }
     func applyNode(confirming ids: [String]) async { await runtime?.applyNode(confirmed: ids) }
+    func applyUnconfirmedNode() async { await runtime?.applyUnconfirmedNode() }
     func resetSetup() { runtime?.resetSetup() }
+
+    /// A check, an apply or a node restart is running: Unpair, Leave crew and Reconnect wait.
+    var setupBusy: Bool {
+        switch setup {
+        case .checking, .applying, .restarting: true
+        default: false
+        }
+    }
 
     // MARK: Texts, pings, location, SOS
 

@@ -37,6 +37,7 @@ public enum FailureExplainer {
         case let e as CrewInviteError: return explain(e)
         case let e as AppSecretsError: return explain(e)
         case let e as AppStateError: return explain(e)
+        case is NodeMarkStoreError: return markStoreLost
         case is CancellationError:
             return Explanation(title: "Cancelled", detail: "The action was cancelled before it finished.")
         default:
@@ -163,6 +164,8 @@ public enum FailureExplainer {
             return Explanation(
                 title: "The node refused a setting", detail: "The node did not accept one of the changes.",
                 advice: ["Try again", "If it keeps failing, restart the node"])
+        case .writeFailed(let step, _) where step == NodeConfigExecutor.markStoreStep:
+            return markStoreLost
         case .writeFailed:
             return Explanation(
                 title: "A setting could not be sent", detail: "The link broke or the write failed while configuring.",
@@ -287,6 +290,10 @@ public enum FailureExplainer {
             return Explanation(
                 title: "The message was not saved", detail: "The phone could not save it, so it was not sent.",
                 advice: ["Free some storage and send it again"])
+        case .stopped:
+            return Explanation(
+                title: "The crew changed", detail: "Nothing was sent: this crew is no longer active on the phone.",
+                advice: ["Write the message again"])
         }
     }
 
@@ -314,6 +321,12 @@ public enum FailureExplainer {
             title: "A saved secret could not be read", detail: "What the app saved in the Keychain is damaged.",
             advice: ["Join the crew again and set the node PIN again"])
     }
+
+    /// The phone's record of whether a node was mid-change is gone or unreadable (spec 13.4).
+    private static let markStoreLost = Explanation(
+        title: "The phone lost track of the node's setup",
+        detail: "The phone no longer knows whether the node was in the middle of a change, so it cannot tell if the node is set up.",
+        advice: ["Restart the node (power it off and on)", "Then set the node up again"])
 
     private static func explain(_ error: AppStateError) -> Explanation {
         Explanation(

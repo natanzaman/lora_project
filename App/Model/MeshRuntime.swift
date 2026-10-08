@@ -32,6 +32,8 @@ final class RuntimeContext {
     var applyRunning = false
 
     var governor = AirtimeGovernor()
+    /// The own node is re-published on every update: only a new reading reaches the governor.
+    var airtimeSamples = AirtimeSampleFilter()
     var airtimeLevel: AirtimeLevel = .normal
     var retryLimits = DeliveryRetryLimits()
     var pingGate = PingGate()
@@ -92,6 +94,11 @@ final class MeshRuntime {
     var stateWritable = true
     var invite: CrewInvite?
     var markedNodes: Set<UInt32> = []
+    /// The mark file could not be read: which nodes are marked is unknown, so every node counts as
+    /// marked. Cleared only when a load succeeds again, which the store allows after a save.
+    var marksUnknown = false
+    /// One store for the app's reads and the executor's writes.
+    let markStore: FileNodeMarkStore
     /// Texts as the engine (or the stored queue, while unpaired) knows them.
     var outbound: [UInt64: OutboundMessage] = [:]
     var context: RuntimeContext?
@@ -118,6 +125,7 @@ final class MeshRuntime {
         self.model = model
         self.services = services
         stateStore = FileAppStateStore(url: services.storage.appStateURL)
+        markStore = FileNodeMarkStore(url: services.storage.nodeMarksURL)
     }
 
     var clock: MeshClock { services.clock }
@@ -171,6 +179,12 @@ final class MeshRuntime {
         if let invite {
             // The Keychain is the truth for "which crew"; the state file only mirrors its name and id.
             if appState.crewKeyId != invite.crewKey.keyId || appState.crewName != invite.crewName {
+                // A different crew in the Keychain: the old crew's texts and queue must not show up
+                // under the new one.
+                if let stale = CrewSwitch.staleKeyId(stored: appState.crewKeyId, inviteKeyId: invite.crewKey.keyId) {
+                    storage.remove(storage.deliveryURL(keyId: stale))
+                    appState = Self.state(appState, crewName: nil, keyId: nil, clearIncoming: true)
+                }
                 appState.crewName = invite.crewName
                 appState.crewKeyId = invite.crewKey.keyId
                 persistState()
@@ -187,13 +201,20 @@ final class MeshRuntime {
     }
 
     private func loadMarks() async {
-        do {
-            markedNodes = try await FileNodeMarkStore(url: storage.nodeMarksURL).load()
-        } catch {
-            // Unknown marks are treated as marked: the safe side is to ask for a power cycle.
-            model.report(error, id: "marks.load", kind: .warning, persistent: false)
-        }
+        await reloadMarks()
         publishMarks()
+    }
+
+    /// Reads the mark file. Unknown marks are treated as marked: the safe side is to ask for a
+    /// restart, in a card that stays (see `publishMarks`). A successful load clears the flag; the
+    /// store only succeeds again after a save, so an empty file cannot hide lost marks.
+    func reloadMarks() async {
+        do {
+            markedNodes.formUnion(try await markStore.load())
+            marksUnknown = false
+        } catch {
+            marksUnknown = true
+        }
     }
 
     /// The queue the engine will resume, shown while no node is paired.
@@ -265,7 +286,7 @@ final class MeshRuntime {
     /// and a second session on it (the first one's reader is still draining it) loses events and
     /// never handshakes. A real node pays one BLE round trip, as before.
     func reconnect() async {
-        guard let ctx = context else { return }
+        guard let ctx = context, !model.setupBusy else { return }
         await ctx.session.stop()
         guard context === ctx else { return }
         await ctx.session.start()
@@ -274,7 +295,7 @@ final class MeshRuntime {
     func startContext(nodeID: String, name: String?, transport: MeshTransport, firstPairing: Bool) async {
         let session = Session(transport: transport, clock: clock, config: SessionConfig(autoReconnect: true))
         let executor = NodeConfigExecutor(
-            session: session, clock: clock, markStore: FileNodeMarkStore(url: storage.nodeMarksURL))
+            session: session, clock: clock, markStore: markStore)
         let ctx = RuntimeContext(
             nodeID: nodeID, displayName: name, probe: transport as? ProbingTransport, session: session,
             executor: executor, firstHandshakePending: firstPairing)
@@ -322,6 +343,8 @@ final class MeshRuntime {
         let engine = DeliveryEngine(
             cipher: CrewCipher(crewKey: invite.crewKey), sender: ctx.session,
             store: FileDeliveryStore(url: storage.deliveryURL(keyId: invite.crewKey.keyId)), clock: clock)
+        // A new engine starts at the current airtime level, not at the defaults.
+        await engine.setRetryLimits(ctx.retryLimits)
         ctx.engine = engine
         ctx.crew = invite
         // The gate first: no envelope of this crew may reach a node that is not this crew's (spec 13.5).
@@ -362,12 +385,14 @@ final class MeshRuntime {
     /// first, so call this before deleting the crew's files) and the session stops acting for a crew.
     /// The link is not touched.
     func detachCrew(from ctx: RuntimeContext) async {
+        // Out of the context first: `send(text:)` must not reach an engine that is stopping.
+        let engine = ctx.engine
+        ctx.engine = nil
+        ctx.crew = nil
         for task in ctx.crewTasks { task.cancel() }
         ctx.crewTasks.removeAll()
         await ctx.executor.stopConnectGuard()
-        await ctx.engine?.stop()
-        ctx.engine = nil
-        ctx.crew = nil
+        await engine?.stop()
         await ctx.session.requireCrew(nil)
         // The simulated node stops sealing its friends' texts with the old crew.
         services.discovery.crewChanged(id: ctx.nodeID, crew: nil)
@@ -568,9 +593,8 @@ final class MeshRuntime {
             let status = ctx.executorStatus
             runActive = ctx.applyRunning || status.busy || status.transactionOpen || status.nodeRestarting
         }
-        model.unsavedTransactionWarning = markedNodes.isEmpty || runActive
-            ? nil
-            : "This node may hold an unsaved change: power-cycle it (switch it off and on), then set it up again."
+        model.unsavedTransactionWarning = MarksWarning.text(
+            marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairedNodeNum, runActive: runActive)
     }
 
     /// What is stored where. No values.
@@ -580,7 +604,7 @@ final class MeshRuntime {
             StorageItem(
                 title: "Crew invite and node PIN",
                 location: "iOS Keychain, this device only" + place,
-                detail: "Never in a file, a backup or a log. Shown only when you ask."),
+                detail: "Never in a file or a log, not synced to iCloud and not restored to another device. Shown only when you ask."),
             StorageItem(
                 title: "Crew name, paired node, received texts",
                 location: "app-state.json in the app's private storage" + place,

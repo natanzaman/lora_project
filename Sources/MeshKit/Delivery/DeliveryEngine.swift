@@ -49,6 +49,8 @@ public actor DeliveryEngine {
 
     // Lifecycle
     private var started = false
+    /// Set by `stop()`, cleared by `start()`: a stopped engine refuses texts (its crew is gone).
+    private var stopped = false
     private var attemptTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
     private var eventsTask: Task<Void, Never>?
@@ -82,6 +84,7 @@ public actor DeliveryEngine {
     public func start() async {
         guard !started else { return }
         started = true
+        stopped = false
         // Before any send: this engine's envelopes must never reach a node that is not this crew's (spec 13.5).
         await sender.requireCrew(cipher.crewKey)
         // A failed load is retried by the attempt loop; nothing is written until it succeeds.
@@ -106,6 +109,7 @@ public actor DeliveryEngine {
     /// Cancels the loops and persists everything, including the replay window.
     public func stop() async {
         started = false
+        stopped = true
         let tasks = [attemptTask, flushTask, eventsTask].compactMap { $0 }
         attemptTask = nil
         flushTask = nil
@@ -120,6 +124,7 @@ public actor DeliveryEngine {
     /// Queues a text. It is persisted before anything else happens, so it
     /// survives an app kill and works while the node is down.
     public func send(text: String) async throws -> OutboundMessage {
+        guard !stopped else { throw DeliveryError.stopped }
         guard await ensureLoaded() else { throw DeliveryError.storageFailed }
         let now = clock.nowMs()
         do {

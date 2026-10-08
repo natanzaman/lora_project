@@ -44,6 +44,13 @@ public final class SimulatedNode: @unchecked Sendable {
             self.lng = lng
             self.altitudeM = altitudeM
         }
+
+        /// The fix with lat in -90...90 and lng in -180...180; nil when either is NaN. The wire
+        /// position is a scaled `Int32`, which traps outside that range.
+        func clamped() -> Fix? {
+            guard !lat.isNaN, !lng.isNaN else { return nil }
+            return Fix(lat: min(90, max(-90, lat)), lng: min(180, max(-180, lng)), altitudeM: altitudeM)
+        }
     }
 
     /// Another crew member's node, as the simulated mesh knows it.
@@ -128,6 +135,8 @@ public final class SimulatedNode: @unchecked Sendable {
     /// The other crew members. Set before the handshake, they are in the NodeDB when it ends;
     /// set on a live link, their NodeInfo is announced.
     public func setFriends(_ friends: [Friend]) {
+        var friends = friends
+        for i in friends.indices { friends[i].position = friends[i].position?.clamped() }
         locked { state.friends = friends }
         for friend in friends { emitIfLinked([.fromRadio(nodeInfoPacket(friend))]) }
     }
@@ -220,6 +229,8 @@ public final class SimulatedNode: @unchecked Sendable {
 
     /// A friend broadcasts a new position (`POSITION_APP`).
     public func moveFriend(_ friend: UInt32, to lat: Double, _ lng: Double) {
+        guard let target = Fix(lat: lat, lng: lng).clamped() else { return }  // NaN: ignored
+        let (lat, lng) = (target.lat, target.lng)
         let fix = locked { () -> Fix? in
             guard let i = state.friends.firstIndex(where: { $0.nodeNum == friend }) else { return nil }
             let altitude = state.friends[i].position?.altitudeM ?? 10
@@ -234,7 +245,7 @@ public final class SimulatedNode: @unchecked Sendable {
     /// The node's own position, reported to the phone as its own `POSITION_APP` broadcast (the
     /// real node's own broadcasts come back to the client, `docs/hardware.md`).
     public func setOwnPosition(lat: Double, lng: Double, altitudeM: Int32 = 10) {
-        let fix = Fix(lat: lat, lng: lng, altitudeM: altitudeM)
+        guard let fix = Fix(lat: lat, lng: lng, altitudeM: altitudeM).clamped() else { return }  // NaN: ignored
         locked { state.ownPosition = fix }
         emitIfLinked([.fromRadio(positionPacket(from: Self.ownNodeNum, to: MeshKit.broadcastNode, fix: fix))])
     }

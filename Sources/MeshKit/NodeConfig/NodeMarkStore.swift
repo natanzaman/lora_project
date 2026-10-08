@@ -11,8 +11,9 @@ public protocol NodeMarkStore: Sendable {
 }
 
 public enum NodeMarkStoreError: Error, Sendable, Equatable {
-    /// The file was not a mark file of a version this build knows. It was moved aside; the next
-    /// load starts empty, so the caller must treat this one as "marks unknown".
+    /// The file was unreadable as a mark file, or from a newer version. Every load fails the same
+    /// way until a `save` succeeds (an unreadable file is moved aside, a newer one is left where it
+    /// is), so the caller must treat the marks as unknown, never as empty.
     case corrupt
 }
 
@@ -33,8 +34,9 @@ public actor InMemoryNodeMarkStore: NodeMarkStore {
     }
 }
 
-/// A JSON file written atomically. A file that does not decode (or has another version) is moved
-/// aside like `FileDeliveryStore` does and reported as `NodeMarkStoreError.corrupt`: unlike the
+/// A JSON file written atomically (owner-only, synced). A file that does not decode is moved aside
+/// like `FileDeliveryStore` does, and a file of a newer version is left in place; both are reported
+/// as `NodeMarkStoreError.corrupt`, and so is every later load until a `save` succeeds: unlike the
 /// delivery queue, an empty answer here would silently forget an open transaction.
 public actor FileNodeMarkStore: NodeMarkStore {
     public static let currentVersion = 1
@@ -53,10 +55,22 @@ public actor FileNodeMarkStore: NodeMarkStore {
         self.clock = clock
     }
 
+    private struct VersionProbe: Decodable { var version: Int }
+
     public func load() async throws -> Set<UInt32> {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            // `save` always leaves the file, so no file next to a quarantined one means no save
+            // has succeeded since: the marks are still lost (also after a restart of the process).
+            if hasQuarantinedFile() { throw NodeMarkStoreError.corrupt }
+            return []
+        }
         // An unreadable file (permissions, I/O) throws as it is: it may be fine later.
         let data = try Data(contentsOf: url)
+        if let version = (try? JSONDecoder().decode(VersionProbe.self, from: data))?.version,
+           version > Self.currentVersion {
+            // A newer build wrote it: fail closed, but leave it for that build.
+            throw NodeMarkStoreError.corrupt
+        }
         do {
             let stored = try JSONDecoder().decode(Stored.self, from: data)
             guard stored.version == Self.currentVersion else { throw NodeMarkStoreError.corrupt }
@@ -73,9 +87,56 @@ public actor FileNodeMarkStore: NodeMarkStore {
         let data = try encoder.encode(Stored(version: Self.currentVersion, nodes: nodes.sorted()))
         let directory = url.deletingLastPathComponent()
         if !FileManager.default.fileExists(atPath: directory.path) {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
-        try data.write(to: url, options: .atomic)
+        try Self.writeOwnerOnly(data, to: url)
+    }
+
+    private func hasQuarantinedFile() -> Bool {
+        let prefix = url.lastPathComponent + ".corrupt-"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? []
+        return names.contains { $0.hasPrefix(prefix) }
+    }
+
+    // Copy of `FileAppStateStore.writeOwnerOnly` (decisions P3-6: not extracted, that file is not
+    // ours to change here). Temp file created 0600, synced, then renamed over `url`.
+    private static func writeOwnerOnly(_ data: Data, to url: URL) throws {
+        let temp = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw posixError() }
+        var isOpen = true
+        do {
+            guard fchmod(fd, 0o600) == 0 else { throw posixError() }
+            #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+            try FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: temp.path)
+            #endif
+            try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                var offset = 0
+                while offset < raw.count {
+                    let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw posixError()
+                    }
+                    offset += n
+                }
+            }
+            guard fsync(fd) == 0 else { throw posixError() }
+            isOpen = false
+            guard close(fd) == 0 else { throw posixError() }
+            guard rename(temp.path, url.path) == 0 else { throw posixError() }
+        } catch {
+            if isOpen { close(fd) }
+            unlink(temp.path)
+            throw error
+        }
+    }
+
+    private static func posixError() -> Error {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 
     private func moveAside() {

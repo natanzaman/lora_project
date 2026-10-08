@@ -11,6 +11,7 @@ struct SetupSection: View {
     @State private var shownPIN: String?
     @State private var hideTask: Task<Void, Never>?
     @State private var confirmApply = false
+    @State private var confirmRestart = false
 
     private let pinShownSeconds: UInt64 = 10
 
@@ -163,6 +164,21 @@ struct SetupSection: View {
         case .failed(let explanation):
             ExplanationView(explanation: explanation)
             Button("Try again") { model.resetSetup() }
+        case .needsRestart(let explanation):
+            ExplanationView(explanation: explanation)
+            Text("\(model.pairedNodeName ?? "This node") may hold an unsaved change. Setting it up restarts it first.")
+                .font(.footnote)
+            Button("Restart the node and set it up") { confirmRestart = true }
+                .buttonStyle(.borderedProminent)
+                .confirmationDialog(
+                    "Restart \(model.pairedNodeName ?? "the node") and set it up?",
+                    isPresented: $confirmRestart, titleVisibility: .visible
+                ) {
+                    Button("Restart and set up") { Task { await model.applyUnconfirmedNode() } }
+                } message: {
+                    Text("The node restarts, which takes about a minute. Keep the phone close.")
+                }
+            Button("Cancel") { model.resetSetup() }
         }
         if let note = model.setupNote, model.setup != .restarting {
             Text(note).font(.footnote)

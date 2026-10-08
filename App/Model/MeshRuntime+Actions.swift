@@ -92,7 +92,7 @@ extension MeshRuntime {
     }
 
     /// `AppState.incoming` has a private setter, so clearing it means building the state again.
-    private static func state(_ s: AppState, crewName: String?, keyId: UInt32?, clearIncoming: Bool) -> AppState {
+    static func state(_ s: AppState, crewName: String?, keyId: UInt32?, clearIncoming: Bool) -> AppState {
         AppState(
             crewName: crewName, crewKeyId: keyId, pairedPeripheralId: s.pairedPeripheralId,
             pairedNodeName: s.pairedNodeName, pairedNodeNum: s.pairedNodeNum, displayName: s.displayName,
@@ -180,16 +180,19 @@ extension MeshRuntime {
         do {
             let report = try await ctx.executor.check(crewKey: invite.crewKey, options: NodeConfigOptions(blePin: pin))
             guard context === ctx else { return }
-            if report.transactionPending || report.transactionUnconfirmed,
-               let explanation = FailureExplainer.explain(report: report)
-            {
-                model.setup = .failed(explanation)
-            } else if report.differs.isEmpty {
-                model.setup = .done
-            } else {
-                model.setup = .differences(report.differs)
+            switch SetupCheckOutcome.outcome(for: report) {
+            case .matches: model.setup = .done
+            case .differences(let ids): model.setup = .differences(ids)
+            case .restartAndSetUp:
+                // Applying starts with the discard reboot, the only thing that clears the mark.
+                model.setup = .needsRestart(FailureExplainer.explain(report: report) ?? Explanation(
+                    title: "The node did not confirm an earlier change",
+                    detail: "An earlier change may be half-saved.", advice: ["Restart the node and set it up"]))
+            case .failed(let explanation): model.setup = .failed(explanation)
             }
         } catch {
+            // The user may have unpaired or switched node while this ran: not this node's result.
+            guard context === ctx else { return }
             model.setup = .failed(FailureExplainer.explain(error))
         }
         await syncMarks(ctx)
@@ -201,6 +204,18 @@ extension MeshRuntime {
         guard let ctx = context, let invite, case .differences(let shown) = model.setup, shown == confirmed else {
             return
         }
+        await runApply(ctx, invite)
+    }
+
+    /// "Restart the node and set it up": for a node the check found unconfirmed. Runs the same
+    /// apply (its discard reboot comes first). Only from `.needsRestart`; `applyNode(confirmed:)`
+    /// keeps its own guard on the differences the user was shown.
+    func applyUnconfirmedNode() async {
+        guard let ctx = context, let invite, case .needsRestart = model.setup else { return }
+        await runApply(ctx, invite)
+    }
+
+    private func runApply(_ ctx: RuntimeContext, _ invite: CrewInvite) async {
         guard let pin = await currentPIN() else {
             model.setup = .failed(FailureExplainer.explain(NodeConfigError.missingPin))
             return
@@ -224,6 +239,7 @@ extension MeshRuntime {
             }
         } catch {
             ctx.applyRunning = false
+            guard context === ctx else { return }
             model.setup = .failed(FailureExplainer.explain(error))
             model.setupNote = nil
         }
@@ -245,6 +261,8 @@ extension MeshRuntime {
 
     private func syncMarks(_ ctx: RuntimeContext) async {
         markedNodes = await ctx.executor.markedNodes()
+        // Still unknown: look again (it reads fine once a save has replaced the lost file).
+        if marksUnknown { await reloadMarks() }
         publishMarks()
     }
 
@@ -279,6 +297,7 @@ extension MeshRuntime {
             return .refused(FailureExplainer.explain(refusal))
         }
         let now = clock.nowMs()
+        // The interval is taken here and given back below if the send fails.
         switch ctx.pingGate.allow(
             nodeNum: nodeNum, nowMs: now, minIntervalMs: ctx.governor.decision.pingMinIntervalMs)
         {
@@ -293,6 +312,7 @@ extension MeshRuntime {
             refreshMembers()
             return .asked
         } catch {
+            ctx.pingGate.forget(nodeNum: nodeNum)
             return .refused(FailureExplainer.explain(error))
         }
     }

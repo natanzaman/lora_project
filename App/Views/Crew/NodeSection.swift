@@ -110,6 +110,7 @@ private struct PairedNode: View {
                 ExplanationView(explanation: problem)
             }
             Button("Unpair", role: .destructive) { confirmUnpair = true }
+                .disabled(model.setupBusy)
                 .confirmationDialog("Unpair this node?", isPresented: $confirmUnpair, titleVisibility: .visible) {
                     Button("Unpair", role: .destructive) { Task { await model.unpair() } }
                 } message: {

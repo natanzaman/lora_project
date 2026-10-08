@@ -60,6 +60,25 @@ final class DeliverySendTests: XCTestCase {
         await h.engine.stop()
     }
 
+    func testSendAfterStopThrowsAndWritesNothing() async throws {
+        let h = DeliveryHarness()
+        await h.startEngine()
+        _ = try await h.engine.send(text: "before")
+        await h.engine.stop()
+        let before = await h.store.snapshot()
+        do {
+            _ = try await h.engine.send(text: "after")
+            XCTFail("expected DeliveryError.stopped")
+        } catch {
+            XCTAssertEqual(error as? DeliveryError, .stopped)
+        }
+        let after = await h.store.snapshot()
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(after?.outbound.count, 1)
+        let count = await h.engine.outbound().count
+        XCTAssertEqual(count, 1)
+    }
+
     func testPacketFieldsAndPayload() async throws {
         let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me), channel: 2)
         await h.startEngine()

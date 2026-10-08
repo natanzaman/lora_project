@@ -54,6 +54,7 @@ struct BannerView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .disabled(action == .reconnect && model.setupBusy)
                         }
                     }
                 }

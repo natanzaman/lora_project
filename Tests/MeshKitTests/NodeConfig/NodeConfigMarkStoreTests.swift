@@ -10,6 +10,7 @@ final class ScriptedMarkStore: NodeMarkStore, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Set<UInt32>
     private var failingLoads: Int
+    private var corruptLoads: Int
     private var failingSaves: Set<Int>
     private var _saves: [Set<UInt32>] = []
     private var _saveCalls = 0
@@ -17,7 +18,9 @@ final class ScriptedMarkStore: NodeMarkStore, @unchecked Sendable {
     private var observer: (@Sendable (Set<UInt32>) -> Void)?
 
     /// `failingLoads`: the first this many loads throw. `failingSaves`: 1-based save calls that throw.
-    init(_ stored: Set<UInt32> = [], failingLoads: Int = 0, failingSaves: Set<Int> = []) {
+    /// `corruptLoads`: the first this many loads throw `.corrupt` (later ones return the stored set).
+    init(_ stored: Set<UInt32> = [], failingLoads: Int = 0, failingSaves: Set<Int> = [], corruptLoads: Int = 0) {
+        self.corruptLoads = corruptLoads
         self.stored = stored
         self.failingLoads = failingLoads
         self.failingSaves = failingSaves
@@ -33,6 +36,10 @@ final class ScriptedMarkStore: NodeMarkStore, @unchecked Sendable {
     func load() async throws -> Set<UInt32> {
         try lock.withLock {
             _loadCalls += 1
+            if corruptLoads > 0 {
+                corruptLoads -= 1
+                throw NodeMarkStoreError.corrupt
+            }
             if failingLoads > 0 {
                 failingLoads -= 1
                 throw Failure()
@@ -153,33 +160,75 @@ final class NodeConfigMarkStoreTests: XCTestCase {
     }
 
     /// A corrupt file is a load error (an empty answer would forget an open transaction), moved
-    /// aside; the next load starts empty.
-    func testCorruptFileIsMovedAsideAndReportedAsALoadError() async throws {
+    /// aside; every later load fails the same way until a save succeeds.
+    func testCorruptFileIsMovedAsideAndEveryLoadFailsUntilASave() async throws {
         let url = try tempURL()
         try Data("{not json".utf8).write(to: url)
         let store = FileNodeMarkStore(url: url, clock: ManualClock(startMs: 42))
-        do {
-            _ = try await store.load()
-            XCTFail("a corrupt file loaded")
-        } catch {
-            XCTAssertEqual(error as? NodeMarkStoreError, .corrupt)
+        for _ in 0..<2 {
+            do {
+                _ = try await store.load()
+                XCTFail("a corrupt file loaded")
+            } catch {
+                XCTAssertEqual(error as? NodeMarkStoreError, .corrupt)
+            }
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         let names = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
         XCTAssertEqual(names, ["marks.json.corrupt-42"])
-        let next = try await store.load()
-        XCTAssertEqual(next, [])
-    }
-
-    func testAnotherVersionCountsAsCorrupt() async throws {
-        let url = try tempURL()
-        try Data(#"{"version":99,"nodes":[1]}"#.utf8).write(to: url)
+        // Still lost after a restart of the process (a new store on the same path).
         do {
             _ = try await FileNodeMarkStore(url: url).load()
-            XCTFail("a newer version loaded")
+            XCTFail("a new store forgot the lost marks")
         } catch {
             XCTAssertEqual(error as? NodeMarkStoreError, .corrupt)
         }
+        try await store.save([9])
+        let after = try await store.load()
+        XCTAssertEqual(after, [9])
+        let fresh = try await FileNodeMarkStore(url: url).load()
+        XCTAssertEqual(fresh, [9])
+    }
+
+    /// A newer version fails closed too, but is not moved and is left as it is until a save.
+    func testANewerVersionFailsEveryLoadStaysInPlaceAndIsReplacedBySave() async throws {
+        let url = try tempURL()
+        let original = Data(#"{"version":99,"nodes":[1]}"#.utf8)
+        try original.write(to: url)
+        let store = FileNodeMarkStore(url: url)
+        for _ in 0..<2 {
+            do {
+                _ = try await store.load()
+                XCTFail("a newer version loaded")
+            } catch {
+                XCTAssertEqual(error as? NodeMarkStoreError, .corrupt)
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path), ["marks.json"])
+        try await store.save([4])
+        let after = try await store.load()
+        XCTAssertEqual(after, [4])
+    }
+
+    /// An older or unknown version cannot be read as ours: moved aside like a corrupt file.
+    func testAnUnknownOlderVersionIsMovedAside() async throws {
+        let url = try tempURL()
+        try Data(#"{"version":0,"nodes":[1]}"#.utf8).write(to: url)
+        do {
+            _ = try await FileNodeMarkStore(url: url, clock: ManualClock(startMs: 7)).load()
+            XCTFail("version 0 loaded")
+        } catch {
+            XCTAssertEqual(error as? NodeMarkStoreError, .corrupt)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testSavedFileIsOwnerOnly() async throws {
+        let url = try tempURL()
+        try await FileNodeMarkStore(url: url).save([1])
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
     }
 
     // MARK: The executor
@@ -344,6 +393,90 @@ final class NodeConfigMarkStoreTests: XCTestCase {
         XCTAssertEqual(marked, [], "this process knows the node is clean")
     }
 
+    /// The first load says corrupt, later ones say empty (as the file store does after moving the
+    /// file aside): the executor must not take the empty answer for "no marks".
+    func testALostMarkFileKeepsEveryNodeUnconfirmedUntilAConfirmedDiscard() async throws {
+        let store = ScriptedMarkStore(corruptLoads: 1)
+        let (rig, executor, faults) = await makeRig(store: store)
+        faults.scriptReboots([], then: .answer(restartAfterMs: 2000))
+        await rig.startAndWaitReady()
+        let first = try await check(executor)
+        XCTAssertTrue(first.transactionUnconfirmed)
+        XCTAssertEqual(first.differs, [])
+        let second = try await check(executor)
+        XCTAssertTrue(second.transactionUnconfirmed, "the second check compared against unknown marks")
+        XCTAssertFalse(second.isConfigured)
+        XCTAssertEqual(adminNames(rig), [], "check-only writes nothing")
+        XCTAssertEqual(store.loadCalls, 1)
+        XCTAssertEqual(store.saves, [], "nothing saved while the marks are unknown")
+
+        let applied = try await apply(rig, executor).get()
+        XCTAssertTrue(applied.isConfigured)
+        let names = adminNames(rig)
+        XCTAssertEqual(names.first, "reboot 2", "the discard reboot comes first: \(names)")
+        XCTAssertEqual(Array(names.dropFirst().prefix(2)), ["begin", "config lora"], "\(names)")
+        XCTAssertEqual(store.saves.first, [], "the trustworthy set is saved after the confirmed discard")
+        XCTAssertEqual(store.current, [])
+        let after = try await check(executor)
+        XCTAssertFalse(after.transactionUnconfirmed)
+        XCTAssertTrue(after.isConfigured)
+    }
+
+    /// A save still in flight must not make `persistOpenMark` think the node is already on disk.
+    func testAnInFlightClearDoesNotMakeTheOpenMarkSaveGetSkipped() async throws {
+        let store = GatedMarkStore()
+        let (rig, executor, _) = await makeRig(store: store)
+        rig.node.adminRebootDelayMs = 40_000
+        await rig.startAndWaitReady()
+        let (key, options) = (crewKey, options)
+        func drive(maxMs: Int64 = 120_000, until condition: @Sendable () -> Bool) async -> Bool {
+            var spent: Int64 = 0
+            while !condition() {
+                if spent >= maxMs { return false }
+                await rig.clock.advance(byMs: 250)
+                spent += 250
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+            return true
+        }
+
+        // A run cancelled after its commit was answered: the node stays marked, a watcher waits for its restart.
+        let first = Task { try await executor.apply(crewKey: key, options: options) }
+        let committed = await drive { self.adminNames(rig).last == "commit" }
+        XCTAssertTrue(committed)
+        await rig.settle(ms: 100)
+        first.cancel()
+        let firstDone = SendableBox(false)
+        Task { _ = await first.result; firstDone.value = true }
+        let ended = await drive { firstDone.value }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(store.saves, [[own]])
+
+        // The restart is seen: the clear is queued and stuck in the store.
+        store.closeGate()
+        let blocked = await drive { store.waiting == 1 }
+        XCTAssertTrue(blocked, "the restart never queued the clear")
+        await rig.waitReady()
+
+        // A second run needing a transaction (another BLE PIN) must put its mark on disk first.
+        let before = rig.node.adminReceived.count
+        let other = NodeConfigOptions(blePin: 100_000 + 4712)
+        let second = Task { try await executor.apply(crewKey: key, options: other) }
+        let secondDone = SendableBox(false)
+        Task { _ = await second.result; secondDone.value = true }
+        store.onSave { [node = rig.node] nodes in
+            if nodes.contains(Fixtures.ownNodeNum) { store.adminCountAtOwnSave = node.adminReceived.count }
+        }
+        _ = await drive(maxMs: 20_000) { secondDone.value }
+        XCTAssertEqual(rig.node.adminReceived.count, before, "begin_edit_settings went out while the mark was not on disk")
+        store.openGate()
+        let finished = await drive { secondDone.value }
+        XCTAssertTrue(finished)
+        _ = try await second.value
+        XCTAssertEqual(Array(store.saves.prefix(3)), [[own], [], [own]])
+        XCTAssertEqual(store.adminCountAtOwnSave, before, "the [own] save completed before begin_edit_settings")
+    }
+
     /// Without a store nothing changes: the mark lives for the process.
     func testWithoutAStoreTheMarkStaysInMemory() async throws {
         let (rig, executor, faults) = await makeRig(failAt: failLora, store: nil)
@@ -354,6 +487,52 @@ final class NodeConfigMarkStoreTests: XCTestCase {
         XCTAssertEqual(marked, [own])
         let report = try await check(executor)
         XCTAssertTrue(report.transactionUnconfirmed)
+    }
+}
+
+/// A store whose saves can be held on a gate, to put one in flight.
+final class GatedMarkStore: NodeMarkStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var closed = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var _saves: [Set<UInt32>] = []
+    private var observer: (@Sendable (Set<UInt32>) -> Void)?
+    private var _adminCountAtOwnSave: Int?
+
+    var saves: [Set<UInt32>] { lock.withLock { _saves } }
+    /// Saves stuck on the gate.
+    var waiting: Int { lock.withLock { waiters.count } }
+    /// Set by the observer: the node's admin count when a save containing the node completed.
+    var adminCountAtOwnSave: Int? {
+        get { lock.withLock { _adminCountAtOwnSave } }
+        set { lock.withLock { _adminCountAtOwnSave = newValue } }
+    }
+    func closeGate() { lock.withLock { closed = true } }
+    func openGate() {
+        let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            closed = false
+            defer { waiters = [] }
+            return waiters
+        }
+        for waiter in all { waiter.resume() }
+    }
+    func onSave(_ body: @escaping @Sendable (Set<UInt32>) -> Void) { lock.withLock { observer = body } }
+
+    func load() async throws -> Set<UInt32> { [] }
+
+    func save(_ nodes: Set<UInt32>) async throws {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let hold = lock.withLock { () -> Bool in
+                if closed { waiters.append(continuation) }
+                return closed
+            }
+            if !hold { continuation.resume() }
+        }
+        let watch = lock.withLock { () -> (@Sendable (Set<UInt32>) -> Void)? in
+            _saves.append(nodes)
+            return observer
+        }
+        watch?(nodes)
     }
 }
 

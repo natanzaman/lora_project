@@ -126,6 +126,8 @@ public enum DeliveryError: Error, Sendable, Equatable {
     case nonceCollision
     /// The store could not be read or written; nothing was queued.
     case storageFailed
+    /// The engine was stopped (its crew left or changed): nothing was queued or saved.
+    case stopped
 }
 
 /// Every delivery policy knob (spec section 11 leaves these to the implementation).

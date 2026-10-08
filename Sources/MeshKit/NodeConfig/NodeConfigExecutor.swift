@@ -230,8 +230,14 @@ public actor NodeConfigExecutor {
 
     private var marksLoaded = false
     private var marksLoad: Task<Set<UInt32>, Error>?
-    /// What the store holds, as far as we know (loaded, or last saved).
-    private var lastStored: Set<UInt32> = []
+    /// What the store holds or will hold once the saves handed to the chain finish (loaded, or the
+    /// last set queued); nil when that is not known. Compared against, not last-completed, so a save
+    /// still in flight cannot make a later, different set look stored.
+    private var lastQueued: Set<UInt32>? = []
+    /// The store was unreadable (`NodeMarkStoreError.corrupt`): which nodes were marked is lost, so
+    /// every node counts as unconfirmed until a discard is confirmed (spec 13.4). Nothing is saved
+    /// meanwhile: the store stays failing closed.
+    private var marksUnknown = false
     private var saveTail: Task<Void, Never>?
 
     private var restartingMirror = false {
@@ -371,14 +377,14 @@ public actor NodeConfigExecutor {
         if isTransactionOpen {
             return NodeConfigReport(checkOnly: true, developmentKeepNodePin: !plan.pinGiven, transactionPending: true)
         }
-        if case .ready(let me) = state, unconfirmed.contains(me) {
+        if case .ready(let me) = state, isUnconfirmed(me) {
             return NodeConfigReport(checkOnly: true, developmentKeepNodePin: !plan.pinGiven, transactionUnconfirmed: true)
         }
         return try await exclusive(waitsForRestartHold: false) {
             let watcher = await NodeConfigWatcher(session: self.session, clock: self.clock)
             defer { watcher.stop() }
             // The mark first: a marked node's dump is not read (and counted as read) at all.
-            if self.unconfirmed.contains(try await self.readyState().0) {
+            if self.isUnconfirmed(try await self.readyState().0) {
                 return NodeConfigReport(checkOnly: true, developmentKeepNodePin: !plan.pinGiven, transactionUnconfirmed: true)
             }
             let (_, state) = try await self.completeState(watcher: watcher)
@@ -591,7 +597,7 @@ public actor NodeConfigExecutor {
         let first = try await completeState(watcher: watcher)
         let me = first.0
         var state = first.1
-        if unconfirmed.contains(me) {
+        if isUnconfirmed(me) {
             // Spec 13.4 "An unconfirmed node": a new discard reboot, confirmed, before anything is
             // read or compared; if it is not confirmed nothing is written.
             let failure = NodeConfigError.writeFailed(
@@ -825,7 +831,7 @@ public actor NodeConfigExecutor {
         defer { watcher.stop() }
         let (me, state) = try await completeState(watcher: watcher)
         guard let removals = state.connectRemovals(crewKey: crewKey) else { throw NodeConfigError.notConfiguredForCrew }
-        guard !removals.isEmpty else { return NodeConfigReport(transactionUnconfirmed: unconfirmed.contains(me)) }
+        guard !removals.isEmpty else { return NodeConfigReport(transactionUnconfirmed: isUnconfirmed(me)) }
         let extra = state.enabledExtraChannels
         var written: [String] = []
         for step in removals {
@@ -837,7 +843,7 @@ public actor NodeConfigExecutor {
         return NodeConfigReport(
             differs: extra.map { "channel[\($0)].role" }, written: written,
             remaining: after.enabledExtraChannels.map { "channel[\($0)].role" },
-            transactionUnconfirmed: unconfirmed.contains(me))
+            transactionUnconfirmed: isUnconfirmed(me))
     }
 
     /// What the discard reboot did, for the end of the restarting period.
@@ -1420,6 +1426,7 @@ public actor NodeConfigExecutor {
 
     private func clearUnconfirmed(_ node: UInt32) async {
         unconfirmed.remove(node)
+        marksUnknown = false
         restartWatch?.cancel()
         restartWatch = nil
         await saveMarksIfChanged()
@@ -1475,6 +1482,8 @@ public actor NodeConfigExecutor {
 
     static let markStoreStep = "mark store"
 
+    private func isUnconfirmed(_ node: UInt32) -> Bool { marksUnknown || unconfirmed.contains(node) }
+
     private static func markStoreFailure(_ error: Error) -> NodeConfigError {
         let reason = (error as? NodeMarkStoreError) == .corrupt
             ? "the mark file was unreadable and was moved aside" : error.localizedDescription
@@ -1496,10 +1505,18 @@ public actor NodeConfigExecutor {
             let loaded = try await task.value
             if !marksLoaded {
                 marksLoaded = true
-                lastStored = loaded
+                lastQueued = loaded
                 unconfirmed.formUnion(loaded)
             }
             marksLoad = nil
+        } catch NodeMarkStoreError.corrupt {
+            // Not an I/O error to retry: the marks are lost, so assume the worst until a discard is confirmed.
+            marksLoad = nil
+            if !marksLoaded {
+                marksLoaded = true
+                marksUnknown = true
+                lastQueued = nil
+            }
         } catch {
             marksLoad = nil
             throw error
@@ -1511,25 +1528,34 @@ public actor NodeConfigExecutor {
         do { try await ensureMarksLoaded() } catch { throw Self.markStoreFailure(error) }
     }
 
-    /// Saves in call order. `lastStored` is what the store holds as far as we know.
+    /// Saves in call order. `lastQueued` is set when the save is queued; a failed save forgets it.
     private func saveMarks(_ set: Set<UInt32>) async throws {
         guard let markStore else { return }
         let previous = saveTail
+        lastQueued = set
         let task = Task { () throws -> Void in
             await previous?.value
-            try await markStore.save(set)
-            self.lastStored = set
+            do {
+                try await markStore.save(set)
+            } catch {
+                self.saveFailed(set)
+                throw error
+            }
         }
         saveTail = Task { _ = await task.result }
         try await task.value
     }
 
+    private func saveFailed(_ set: Set<UInt32>) {
+        if lastQueued == set { lastQueued = nil }
+    }
+
     /// Saves the persisted set if the store does not hold it yet. A failure is ignored: the
     /// older set stays on disk, and a larger one is the safe direction.
     private func saveMarksIfChanged() async {
-        guard markStore != nil, marksLoaded else { return }
+        guard markStore != nil, marksLoaded, !marksUnknown else { return }
         let set = persistedSet
-        guard set != lastStored else { return }
+        guard set != lastQueued else { return }
         try? await saveMarks(set)
     }
 
@@ -1538,7 +1564,7 @@ public actor NodeConfigExecutor {
         guard markStore != nil else { return }
         markedForOpen = node
         let set = persistedSet
-        guard set != lastStored else { return }
+        guard set != lastQueued else { return }
         do {
             try await saveMarks(set)
         } catch {

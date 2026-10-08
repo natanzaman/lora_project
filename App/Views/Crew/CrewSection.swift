@@ -46,6 +46,7 @@ struct CrewSection: View {
             if needsJoin { createAndJoin }
             if model.crew != nil {
                 Button("Leave crew", role: .destructive) { confirmLeave = true }
+                    .disabled(model.setupBusy)
             }
         } header: {
             Text("Crew")

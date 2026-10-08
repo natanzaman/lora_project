@@ -22,7 +22,6 @@ struct InviteReveal: View {
                     .frame(maxWidth: .infinity)
                 Text(invite)
                     .font(.caption.monospaced())
-                    .textSelection(.enabled)
                     .privacySensitive()
                 Text("Hides by itself after 30 seconds.")
                     .font(.footnote)

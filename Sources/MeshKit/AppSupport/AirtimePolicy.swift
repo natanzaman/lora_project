@@ -116,5 +116,8 @@ public struct PingGate: Sendable {
         return .allowed
     }
 
+    /// Takes back the interval an allowed ping started, when its send then failed.
+    public mutating func forget(nodeNum: UInt32) { lastAllowedMs[nodeNum] = nil }
+
     public mutating func reset() { lastAllowedMs.removeAll() }
 }

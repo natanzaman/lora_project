@@ -121,7 +121,11 @@ extension MeshRuntime {
     /// On every own-node update the governor sees the channel utilization; a level change retunes the
     /// engine's retries. The node's position interval is NOT written (it needs a spec decision).
     private func feedAirtime(_ ctx: RuntimeContext, me: MeshNode) {
-        let decision = ctx.governor.update(channelUtilizationPercent: me.channelUtilization, nowMs: clock.nowMs())
+        let isNewSample = ctx.airtimeSamples.isNew(
+            channelUtilization: me.channelUtilization, sampleTimeMs: me.lastHeardMs)
+        let decision = isNewSample
+            ? ctx.governor.update(channelUtilizationPercent: me.channelUtilization, nowMs: clock.nowMs())
+            : ctx.governor.decision
         if decision.level != ctx.airtimeLevel {
             ctx.airtimeLevel = decision.level
             ctx.retryLimits = decision.retryLimits

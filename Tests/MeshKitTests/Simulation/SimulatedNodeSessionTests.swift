@@ -118,6 +118,32 @@ final class SimulatedNodeSessionTests: XCTestCase {
         await rig.stop()
     }
 
+    /// An out-of-range position is clamped and NaN is ignored; neither traps the scaled Int32.
+    func testOutOfRangeAndNaNPositionsDoNotTrapAndAreClamped() async throws {
+        let rig = await SimRig.make()
+        await rig.startAndWaitReady()
+        rig.node.moveFriend(friend.nodeNum, to: .nan, 10)
+        rig.node.setOwnPosition(lat: 5, lng: .nan)
+        rig.node.moveFriend(friend.nodeNum, to: 95, 1e12)
+        rig.node.setOwnPosition(lat: -.infinity, lng: -500)
+        var odd = friend
+        odd.position = SimulatedNode.Fix(lat: 1e300, lng: -1e300)
+        rig.node.setFriends([odd])
+        await rig.positions.wait { $0.count >= 2 }
+        let moved = try XCTUnwrap(rig.positions.items.first { $0.nodeNum == friend.nodeNum })
+        XCTAssertEqual(moved.lat, 90, accuracy: 1e-6)
+        XCTAssertEqual(moved.lng, 180, accuracy: 1e-6)
+        let own = try XCTUnwrap(rig.positions.items.first { $0.nodeNum == SimulatedNode.ownNodeNum })
+        XCTAssertEqual(own.lat, -90, accuracy: 1e-6)
+        XCTAssertEqual(own.lng, -180, accuracy: 1e-6)
+        XCTAssertEqual(rig.positions.items.count, 2, "the NaN calls were ignored")
+        XCTAssertEqual(rig.node.friends.first?.position?.lat, 90)
+        // Direct field writes skip the entry points; the wire conversion still must not trap.
+        let wild = SimulatedNode.protoPosition(SimulatedNode.Fix(lat: .nan, lng: 1e300), nowMs: 0)
+        XCTAssertEqual(wild.latitudeI, 0)
+        await rig.stop()
+    }
+
     func testScriptsAreDroppedWhileTheLinkIsDown() async throws {
         let rig = await SimRig.make(crew: SimRig.crewKey)
         // Not started yet: there is no link to talk on.

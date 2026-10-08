@@ -373,6 +373,8 @@ extension SimulatedNode {
     }
 
     static func protoPosition(_ fix: Fix, nowMs: Int64) -> Position {
+        // A `Fix` has public fields, so one that skipped the entry points still must not trap.
+        let fix = fix.clamped() ?? Fix(lat: 0, lng: 0, altitudeM: fix.altitudeM)
         var p = Position()
         p.latitudeI = Int32((fix.lat * 1e7).rounded())
         p.longitudeI = Int32((fix.lng * 1e7).rounded())

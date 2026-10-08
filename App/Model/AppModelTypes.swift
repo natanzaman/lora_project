@@ -71,6 +71,9 @@ enum SetupState: Equatable {
     case restarting
     case done
     case failed(Explanation)
+    /// The node may hold an unconfirmed earlier change: only a restart-and-set-up (the discard
+    /// reboot that `apply` starts with) gets it out of that state.
+    case needsRestart(Explanation)
 }
 
 enum SOSState: Equatable {

@@ -33,9 +33,10 @@ final class FailureExplainerTests: XCTestCase {
             PacketSendError.notReady, .payloadTooLarge, .transportFailed(s), .extraChannelEnabled,
             .notConfiguredForCrew, .notCrewChannel, .nodeRestarting,
         ]
-        errors += [DeliveryError.queueFull, .nonceCollision, .storageFailed, .invalidText(.payloadTooLarge), .invalidText(.malformedBody)]
+        errors += [DeliveryError.queueFull, .nonceCollision, .storageFailed, .stopped, .invalidText(.payloadTooLarge), .invalidText(.malformedBody)]
         errors += [CrewInviteError.badScheme, .malformed, .missingField, .unsupportedVersion, .badKey, .keyIdMismatch, .badName]
         errors += [AppSecretsError.corrupt, AppStateError.newerVersion(2), CancellationError()]
+        errors += [NodeMarkStoreError.corrupt, NodeConfigError.writeFailed(step: NodeConfigExecutor.markStoreStep, reason: "disk")]
         return errors
     }
 
@@ -49,6 +50,16 @@ final class FailureExplainerTests: XCTestCase {
         }
         struct Unknown: Error {}
         XCTAssertFalse(FailureExplainer.explain(Unknown()).title.isEmpty)
+    }
+
+    /// A lost mark record says to restart the node and set it up again, whichever way it surfaces.
+    func testALostMarkRecordSaysToRestartTheNodeAndSetItUpAgain() {
+        let direct = FailureExplainer.explain(NodeMarkStoreError.corrupt)
+        let viaStep = FailureExplainer.explain(NodeConfigError.writeFailed(step: "mark store", reason: "secret-reason"))
+        XCTAssertEqual(direct, viaStep)
+        XCTAssertTrue(direct.advice.joined(separator: " ").contains("Restart the node"))
+        XCTAssertNotEqual(direct, FailureExplainer.explain(NodeConfigError.writeFailed(step: "begin", reason: "x")))
+        XCTAssertFalse((direct.detail + direct.title + direct.advice.joined()).contains("secret-reason"))
     }
 
     func testPairingAndConnectFailuresAdviseTheUSBRestart() {
