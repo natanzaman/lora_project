@@ -132,6 +132,8 @@ final class FailureExplainerTests: XCTestCase {
         XCTAssertTrue(pending.detail.hasPrefix("A node restart is pending"))
         let unconfirmed = try XCTUnwrap(FailureExplainer.explain(report: NodeConfigReport(checkOnly: true, transactionUnconfirmed: true)))
         XCTAssertTrue(unconfirmed.detail.contains("An earlier change may be half-saved: power-cycle the node"))
+        XCTAssertTrue(unconfirmed.advice.joined(separator: " ").contains("\"Restart the node and set it up\" below"))
+        XCTAssertFalse(unconfirmed.advice.contains("Then check the node again"))
         let restarted = try XCTUnwrap(FailureExplainer.explain(report: NodeConfigReport(commitEvidence: .verifiedByRestart)))
         XCTAssertFalse(restarted.detail.isEmpty)
         // Setting ids and counts only: an id is not repeated.

@@ -94,7 +94,14 @@ public final class SimulatedNode: @unchecked Sendable {
     let lock = NSLock()
     var state: State
 
-    public init(scenario: Scenario = .factory, clock: MeshClock = SystemClock()) {
+    /// How many entries of each observation history (`received`, `adminMessages`,
+    /// `settingIdsWritten`, `sosTexts`, `wantConfigNonces`) the node keeps: the newest ones.
+    /// A long simulated run would otherwise grow without bound. It only trims what tests and
+    /// inspection read; the node's behaviour does not depend on it.
+    public static let defaultHistoryLimit = 500
+
+    /// `historyLimit`: the newest entries kept in each observation history (at least 1).
+    public init(scenario: Scenario = .factory, clock: MeshClock = SystemClock(), historyLimit: Int = SimulatedNode.defaultHistoryLimit) {
         self.clock = clock
         transport = MockTransport()
         var crew: CrewKey?
@@ -109,6 +116,7 @@ public final class SimulatedNode: @unchecked Sendable {
             firmware = .otherCrew()
         }
         state = State(firmware: firmware, crew: crew)
+        state.historyLimit = max(1, historyLimit)
         transport.responder = { [weak self] toRadio in self?.respond(to: toRadio) ?? [] }
     }
 
@@ -363,6 +371,7 @@ public final class SimulatedNode: @unchecked Sendable {
         var nextAssignedId: UInt32 = 0x7100_0001
         var passkeyCounter: UInt32 = 0
 
+        var historyLimit = SimulatedNode.defaultHistoryLimit
         var received: [ToRadio] = []
         var admin: [AdminMessage] = []
         var settingIds: [String] = []
@@ -370,6 +379,13 @@ public final class SimulatedNode: @unchecked Sendable {
         var wantConfigNonces: [UInt32] = []
         var heartbeatCount = 0
         var positionRepliesScheduled = 0
+
+        /// Appends, then drops the oldest entries beyond `historyLimit`.
+        mutating func capped<T>(_ path: WritableKeyPath<State, [T]>, adding new: [T]) {
+            self[keyPath: path].append(contentsOf: new)
+            let extra = self[keyPath: path].count - historyLimit
+            if extra > 0 { self[keyPath: path].removeFirst(extra) }
+        }
 
         init(firmware: SimulatedFirmware, crew: CrewKey?) {
             self.firmware = firmware

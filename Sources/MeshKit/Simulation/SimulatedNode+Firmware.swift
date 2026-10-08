@@ -11,7 +11,7 @@ extension SimulatedNode {
 
     func respond(to toRadio: ToRadio) -> [MockTransport.Reply] {
         let stopped = locked { () -> Bool in
-            state.received.append(toRadio)
+            state.capped(\.received, adding: [toRadio])
             return state.stopped
         }
         guard !stopped else { return [] }
@@ -30,7 +30,7 @@ extension SimulatedNode {
 
     private func handshake(nonce: UInt32) -> [MockTransport.Reply] {
         let (firmware, rebootCount, friends, position, metrics) = locked {
-            state.wantConfigNonces.append(nonce)
+            state.capped(\.wantConfigNonces, adding: [nonce])
             return (state.firmware, state.rebootCount, state.friends, state.ownPosition, state.ownMetrics)
         }
         let now = clock.nowMs()
@@ -109,7 +109,7 @@ extension SimulatedNode {
         if isBroadcast, data.portnum == .textMessageApp, p.channel != 0,
            s.firmware.channels[Int(p.channel)].settings.psk == SimulatedFirmware.publicPsk {
             let text = String(decoding: data.payload, as: UTF8.self)
-            locked { state.sosTexts.append(text) }
+            locked { state.capped(\.sosTexts, adding: [text]) }
         }
         if isDirect, s.noChannelFriends.contains(p.to) {
             let (id, channel) = (p.id, p.channel)
@@ -172,12 +172,12 @@ extension SimulatedNode {
     /// QueueStatus for every client packet, including ones to itself).
     private func acceptAdmin(_ p: MeshPacket, data: DataMessage, status: MockTransport.Reply) -> [MockTransport.Reply] {
         guard let admin = try? AdminMessage(serializedBytes: data.payload) else { return [status] }
-        locked { state.admin.append(admin) }
+        locked { state.capped(\.admin, adding: [admin]) }
         if let response = adminResponse(to: admin, requestId: p.id) { return [status, response] }
         let effect = locked { () -> SimulatedFirmware.Effect in
             let before = state.firmware
             let effect = state.firmware.apply(admin)
-            state.settingIds += SimulatedFirmware.changedSettingIds(from: before, to: state.firmware)
+            state.capped(\.settingIds, adding: SimulatedFirmware.changedSettingIds(from: before, to: state.firmware))
             return effect
         }
         switch effect {

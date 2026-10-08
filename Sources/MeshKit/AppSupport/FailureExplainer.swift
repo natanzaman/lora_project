@@ -213,7 +213,8 @@ public enum FailureExplainer {
             return Explanation(
                 title: "The node did not confirm an earlier change",
                 detail: "An earlier change may be half-saved: power-cycle the node.",
-                advice: ["Power-cycle the node (switch it off and on)", "Then check the node again"])
+                advice: ["Use \"Restart the node and set it up\" below: the app restarts the node first",
+                         "Or power-cycle the node (switch it off and on) yourself first"])
         }
         if !report.remaining.isEmpty {
             let n = report.remaining.count
