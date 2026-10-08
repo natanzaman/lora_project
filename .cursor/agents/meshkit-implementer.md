@@ -20,8 +20,8 @@ Rules:
 - If the spec or the brief leaves a choice open, or an existing decision looks wrong, do not decide it yourself: report it, and finish the parts of the work that do not depend on it.
 
 Commands, from the repo root:
-- Build and test in a private build folder: `swift build --scratch-path <folder>` and `swift test --scratch-path <folder> --filter <TestName>`, using the folder your brief names (`.build-impl-1/`, `.build-impl-2/` or `.build-impl-3/`), or `.build-impl-1/` if it names none. Never make up a new build folder name: each new folder is a full cold build of about 0.5 GB. Finish with a full `swift test --scratch-path <folder>` run.
-- Fix every compiler warning in code you touched; the gate fails on any warning.
+- Build and test in a private build folder: `swift build --scratch-path <folder>` and `swift test --scratch-path <folder> --filter <TestName>`, using the folder your brief names (`.build-impl-1/`, `.build-impl-2/` or `.build-impl-3/`), or `.build-impl-1/` if it names none. Never make up a new build folder name: each new folder is a full cold build of about 0.5 GB. Finish with one full run, with the gate's flags and the output trimmed: `swift test --scratch-path <folder> -Xswiftc -warnings-as-errors 2>&1 | tail -30`, then grep the log for `error:` and `failed`. A failure is a finding to report or fix, not a reason to rerun in a loop; do not loop a test to look for flakes.
+- Fix every compiler warning in code you touched; the gate fails on any warning. Known traps: `NSLock.lock()` in async code warns in Swift 5 mode and `-warnings-as-errors` makes it a gate failure, so use `withLock`; write deterministic tests with `ManualClock` (`Tests/MeshKitTests/Support/ManualClock.swift`) and no sleeps.
 - Never run `tools/check.sh` and never use `.build-check/`: the orchestrator runs the gate.
 
 Report, in this order:
@@ -29,3 +29,5 @@ Report, in this order:
 2. What you implemented, in a few bullets, and anything in the brief you did not do, with the reason.
 3. Questions and ambiguities: the spec section or file, the open choice, and what you did about it.
 4. The build and test commands you ran, with results copied exactly: test counts, the names of any failing tests, and any warnings. Do not call the work done if any test fails.
+
+Keep the prose of the report to about 400 words; the exact test output in item 4 comes on top of that. On a long job, write your progress to `<build folder>/checkpoint.md` (files done, tests passing, what is left) so a restarted agent can continue from it.
