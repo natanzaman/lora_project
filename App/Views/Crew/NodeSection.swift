@@ -23,17 +23,17 @@ private struct ScanList: View {
     @State private var selected: String?
     @State private var pairing = false
 
+    private static func forgetCard(_ failure: Explanation) -> StatusCard {
+        var card = StatusCards.card(for: failure, tone: .error, symbol: "xmark.octagon.fill")
+        card.buttonTitle = "Forget this attempt"
+        return card
+    }
+
     var body: some View {
         Section {
             if let failure {
-                WarningCard(systemImage: "xmark.octagon.fill", tint: .red) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ExplanationView(explanation: failure)
-                        Button("Forget this attempt") { Task { await model.unpair() } }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                    }
-                }
+                // This button acts at once (it only forgets a failed attempt).
+                StatusCardView(card: Self.forgetCard(failure), onButton: { Task { await model.unpair() } })
             }
             switch model.scanState {
             case .unavailable(let explanation):
@@ -94,9 +94,10 @@ private struct PairedNode: View {
     let model: AppModel
     @State private var confirmUnpair = false
 
-    /// The link dropped and the app retries by itself; no Bluetooth problem is the cause.
+    /// The link dropped and the app retries by itself; no Bluetooth problem is the cause, and the
+    /// error card is not showing (it stands alone, P3-16).
     private var isReconnecting: Bool {
-        if case .reconnecting = model.link { return model.bluetoothProblem == nil }
+        if case .reconnecting = model.link { return model.bluetoothProblem == nil && model.linkNotice != .unreachable }
         return false
     }
 
@@ -106,7 +107,7 @@ private struct PairedNode: View {
                 Image(systemName: model.link.systemImage).accessibilityHidden(true)
                 VStack(alignment: .leading) {
                     Text(model.pairedNodeName ?? "Node").font(.headline)
-                    if model.bluetoothProblem == nil, !isReconnecting {
+                    if model.bluetoothProblem == nil, !isReconnecting, model.linkNotice != .unreachable {
                         Text(model.link.summary).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
@@ -119,17 +120,19 @@ private struct PairedNode: View {
                     Text(LinkLostText.headline).font(.title3.bold())
                 }
                 .accessibilityElement(children: .combine)
-                if model.linkProblem == nil {
+                if model.linkNotice == .none {
                     Text(LinkLostText.detail).font(.footnote).foregroundStyle(.secondary)
                 }
             }
             if let problem = model.bluetoothProblem {
                 // The phone's radio is the cause: do not talk about the node, USB or the PIN (P3-12).
-                ExplanationView(explanation: problem)
+                StatusCardView(card: StatusCards.bluetoothProblem(problem))
             } else if case .failed(let explanation) = model.link {
-                ExplanationView(explanation: explanation)
-            } else if let problem = model.linkProblem {
-                ExplanationView(explanation: problem)
+                StatusCardView(card: StatusCards.card(for: explanation, tone: .error, symbol: "xmark.octagon.fill"))
+            } else if model.linkNotice == .unreachable {
+                StatusCardView(card: StatusCards.cantReachNode)
+            } else if model.linkNotice == .nodeRestarting || model.setup == .restarting {
+                StatusCardView(card: StatusCards.nodeRestarting)
             }
             Button("Unpair", role: .destructive) { confirmUnpair = true }
                 .disabled(model.setupBusy)

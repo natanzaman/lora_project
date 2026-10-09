@@ -15,7 +15,7 @@ import Observation
 //                                      SOS goes to the simulated node only (say so on the SOS sheet).
 //   scanState, scanList                Pairing: `.idle/.waitingForBluetooth/.scanning/.unavailable(Explanation)`;
 //                                      listings strongest first, stale ones (15 s) dropped.
-//   link, linkProblem                  `.notPaired/.connecting/.handshaking/.ready/.reconnecting(attempt)/
+//   link, linkNotice                   `.notPaired/.connecting/.handshaking/.ready/.reconnecting(attempt)/
 //                                      .failed(Explanation)`. `linkProblem` explains why a reconnect keeps
 //                                      failing (Bluetooth off, pairing, PIN).
 //   bluetoothState, bluetoothProblem   The phone's Bluetooth radio; `bluetoothProblem` is non-nil (and says
@@ -36,7 +36,7 @@ import Observation
 //                                      Crew tab's setup or join step shown: read, act, then set false.
 //   nodeNeedsSetup                     The paired node is not configured for this crew.
 //   unsavedTransactionWarning          Non-nil while a node may hold an unsaved change: show a
-//                                      persistent card ("power-cycle it").
+//                                      persistent card (with a Restart button that asks first).
 //   members, myLocation, locationSource, locationPreference
 //                                      Map: crew members with a position (newest first, `ping` says
 //                                      whether "Where are you?" may be pressed now), my dot, which
@@ -64,7 +64,7 @@ import Observation
 //                                              PINs stay (the node keeps its PIN, P3-11).
 //   revealInvite() -> String?                  The invite link, for the moment the user asks. Never keep it.
 //   checkNode() / applyNode(confirming:)       Check first; apply only with the ids the model is showing.
-//   applyUnconfirmedNode()                     Only from `.needsRestart`: restarts the node and sets it up.
+//   applyUnconfirmedNode()                     Only from the confirmation dialog (`.needsRestart` or a node mark): restarts the node and sets it up.
 //   setupBusy                                  A check/apply/restart runs: disable Unpair, Leave crew, Reconnect.
 //   resetSetup()
 //   send(text:) -> SendResult                  `.failed` carries the byte count for a bad length.
@@ -90,7 +90,8 @@ final class AppModel {
     var scanState: ScanState = .idle
     var scanList: [NodeListing] = []
     var link: LinkState = .notPaired
-    var linkProblem: Explanation?
+    /// What the node card shows besides the link row (P3-16): nothing, the error card, the restarting note.
+    var linkNotice: LinkNotice = .none
     var bluetoothState: BLECentralState = .unknown
     var locationDenied = false
     var pairedNodeName: String?
@@ -103,7 +104,7 @@ final class AppModel {
     var setupRequested = false
     var joinRequested = false
     var nodeNeedsSetup = false
-    var unsavedTransactionWarning: MarksCard?
+    var unsavedTransactionWarning: StatusCard?
     /// The paired node holds an unsaved change (or the marks are unreadable): the setup section
     /// offers "Restart the node and set it up" at once.
     var pairedNodeMarked = false

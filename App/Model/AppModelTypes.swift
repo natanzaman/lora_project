@@ -173,16 +173,15 @@ struct Banner: Identifiable, Equatable {
     /// A close button although persistent; the model remembers the close (memory only) until the
     /// cause changes. Drawn in the compact layout: title, then short smaller lines.
     var isClosable: Bool = false
+    /// Drawn as a status card (with a close button when closable) instead of the plain banner look.
+    var statusCard: StatusCard?
 }
 
-/// "node restarting, about a minute" and the PIN hint, shown while a setup run waits for the reboot.
+/// The setup progress row while a setup run waits for the reboot.
 enum SetupText {
-    /// Shown instead of a connection failure while the node restarts after a commit (expected, no PIN value).
-    static let restartingLink = Explanation(
-        title: "The node is restarting",
-        detail: "It saves the change and restarts, which takes up to about a minute. The app reconnects by itself; iOS may ask for the new Bluetooth PIN.",
-        advice: [])
-    static let restarting = "Node restarting, about a minute. iOS may ask for the node's NEW six-digit Bluetooth PIN: enter the one you set."
+    /// The setup progress row while the node restarts; the node card shows the full note
+    /// (`StatusCards.nodeRestarting`).
+    static let restarting = "Node restarting, about a minute."
 }
 
 /// The fixed SOS text (decisions N4: plain text on the public channel, not a protocol).

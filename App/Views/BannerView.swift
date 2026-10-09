@@ -34,6 +34,14 @@ struct BannerView: View {
     let banner: Banner
 
     var body: some View {
+        if let card = banner.statusCard {
+            StatusCardView(card: card, onClose: card.isClosable ? { model.dismissBanner(banner.id) } : nil)
+        } else {
+            plain
+        }
+    }
+
+    private var plain: some View {
         WarningCard(systemImage: icon, tint: tint) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top) {

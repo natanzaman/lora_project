@@ -30,6 +30,51 @@ public enum LinkErrorGate {
     }
 }
 
+/// Where the session is, for the node card (P3-16).
+public enum LinkPhase: Sendable, Equatable {
+    case connecting, handshaking, ready, waiting
+
+    public init(session state: SessionState) {
+        switch state {
+        case .stopped, .connecting: self = .connecting
+        case .handshaking: self = .handshaking
+        case .ready: self = .ready
+        case .waitingToReconnect: self = .waiting
+        }
+    }
+}
+
+/// What the node card's link row shows (P3-16).
+public enum LinkRowState: Sendable, Equatable {
+    /// "Reconnecting..." (or the first "Connecting").
+    case connecting
+    /// The red "Can't reach your node" card, alone.
+    case errorCard
+    case connected
+}
+
+/// What the node card shows besides the node name: nothing, the red error card, or the gray
+/// restarting note (a real apply or restart-and-set-up only).
+public enum LinkNotice: Sendable, Equatable {
+    case none, unreachable, nodeRestarting
+}
+
+public enum LinkRowPolicy {
+    /// The one rule for the link row. Before `LinkErrorGate` says the error is due: connecting. Once
+    /// due, the error card stands alone and ordinary retries (connecting, waiting) do not bring
+    /// "Reconnecting..." back; only a link that is up and reading the node's settings (handshaking)
+    /// does. Ready is connected. A new loss gives a new `linkDownSinceMs`, so the clock restarts.
+    public static func decide(
+        nowMs: Int64, linkDownSinceMs: Int64?, bluetoothOnSinceMs: Int64?, phase: LinkPhase
+    ) -> LinkRowState {
+        if phase == .ready { return .connected }
+        guard LinkErrorGate.errorDue(
+            nowMs: nowMs, linkDownSinceMs: linkDownSinceMs, bluetoothOnSinceMs: bluetoothOnSinceMs)
+        else { return .connecting }
+        return phase == .handshaking ? .connecting : .errorCard
+    }
+}
+
 /// The node card's text for a link that dropped (P3-15). The setup-restart text belongs to a real
 /// apply or restart-and-set-up only.
 public enum LinkLostText {

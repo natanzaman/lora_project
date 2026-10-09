@@ -40,7 +40,7 @@ extension MeshRuntime {
             persistState()
             model.pairedNodeName = appState.pairedNodeName
             model.pairedNodeNum = summary.nodeNum
-            model.linkProblem = nil
+            model.linkNotice = .none
             publishLink(ctx)
             await refreshNodes(ctx)
             await refreshPinState()
@@ -60,29 +60,29 @@ extension MeshRuntime {
         }
     }
 
-    /// What the node card says about a lost link (P3-15). The setup-restart text only while an apply
-    /// or restart-and-set-up is running (the node restarts after the commit, on purpose). Any other
-    /// lost link is an ordinary reconnect: no error until the link has been down for
-    /// `LinkErrorGate.errorAfterMs` and not just after Bluetooth turned on.
+    /// What the node card says about a lost link (P3-15, P3-16). The restarting note only while an
+    /// apply or restart-and-set-up is running (the node restarts after the commit, on purpose). Any
+    /// other lost link is an ordinary reconnect: the error card comes through `LinkRowPolicy` once
+    /// the link has been down `LinkErrorGate.errorAfterMs` (and not just after Bluetooth turned on).
     func updateLinkProblem(_ ctx: RuntimeContext) {
         guard context === ctx else { return }
         linkErrorTask?.cancel()
         linkErrorTask = nil
         guard let down = ctx.linkDownSinceMs else {
-            model.linkProblem = nil
+            model.linkNotice = .none
             return
         }
         if ctx.applyRunning {
-            model.linkProblem = SetupText.restartingLink
+            model.linkNotice = .nodeRestarting
             return
         }
+        let row = LinkRowPolicy.decide(
+            nowMs: clock.nowMs(), linkDownSinceMs: down, bluetoothOnSinceMs: bluetoothOnSinceMs,
+            phase: LinkPhase(session: ctx.sessionState))
+        model.linkNotice = row == .errorCard ? .unreachable : .none
         let wait = LinkErrorGate.msUntilDue(
             nowMs: clock.nowMs(), linkDownSinceMs: down, bluetoothOnSinceMs: bluetoothOnSinceMs) ?? 0
-        if wait == 0 {
-            model.linkProblem = failureExplanation(ctx)
-            return
-        }
-        model.linkProblem = nil
+        guard wait > 0 else { return }
         linkErrorTask = Task { [weak self] in
             try? await self?.clock.sleep(forMs: wait)
             guard let self, !Task.isCancelled else { return }

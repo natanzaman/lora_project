@@ -262,7 +262,7 @@ final class MeshRuntime {
         reconnectOfferedFor = nil
         stopScan()
         model.link = .connecting
-        model.linkProblem = nil
+        model.linkNotice = .none
         guard let transport = services.discovery.transport(for: id, crew: invite?.crewKey, firstPairing: true) else {
             model.link = .failed(Explanation(
                 title: "Node not found", detail: "This node is not known to the phone any more.",
@@ -465,7 +465,8 @@ final class MeshRuntime {
                 self.model.bluetoothState = state
                 if let problem = self.model.bluetoothProblem {
                     self.model.setBanner(Banner(
-                        id: "bluetooth.state", kind: .warning, explanation: problem, isPersistent: true), first: true)
+                        id: "bluetooth.state", kind: .warning, explanation: problem, isPersistent: true, isClosable: true,
+                        statusCard: StatusCards.bluetoothProblem(problem, isClosable: true)), first: true)
                 } else {
                     self.model.removeBanner(id: "bluetooth.state")
                 }
@@ -500,7 +501,7 @@ final class MeshRuntime {
         model.textsHeldReason = nil
         model.airtime = AirtimeInfo(isRaised: false, pingMinIntervalSecs: 30, line: nil)
         model.pinSaved = false
-        model.linkProblem = nil
+        model.linkNotice = .none
         model.removeBanners(prefix: "node.")
         model.removeBanners(prefix: "guard.")
         model.removeBanners(prefix: "packet.")
@@ -630,8 +631,9 @@ final class MeshRuntime {
             let status = ctx.executorStatus
             runActive = ctx.applyRunning || status.busy || status.transactionOpen || status.nodeRestarting
         }
-        model.unsavedTransactionWarning = MarksWarning.card(
-            marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairedNodeNum, runActive: runActive)
+        model.unsavedTransactionWarning = StatusCards.unsavedChange(
+            marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairedNodeNum,
+            pairedNodeName: appState.pairedNodeName, runActive: runActive)
         model.pairedNodeMarked = MarksWarning.pairedNodeMarked(
             marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairedNodeNum, runActive: runActive)
     }

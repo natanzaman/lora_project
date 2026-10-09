@@ -54,6 +54,9 @@ public enum FailureExplainer {
         title: "Bluetooth is off on this phone", detail: "Turn it on in Control Center or Settings.")
     public static let bluetoothUnauthorized = Explanation(
         title: "Bluetooth is not allowed for this app", detail: "Allow Bluetooth for this app in Settings.")
+    /// The last line of the two paired variants: the crew still gets the node's position.
+    public static let crewKnowsPosition = "Your node still shares your position with the crew."
+
     /// Location permission refused or restricted (P3-12, P3-15). The first line is the banner's
     /// title, `detail` and the one `advice` line follow as separate short lines. The app never
     /// sends the phone's GPS to the crew, so none of this says "sharing". `nodeFeeding`: the node
@@ -68,10 +71,10 @@ public enum FailureExplainer {
         return nodeFeeding
             ? Explanation(
                 title: title, detail: "Your map position is still shown from your node.",
-                advice: ["Turn on location in Settings to use your phone's GPS instead."])
+                advice: ["Turn on location in Settings to use your phone's GPS instead.", crewKnowsPosition])
             : Explanation(
                 title: title, detail: "Your node has no position yet.",
-                advice: ["Turn on location in Settings to see yourself on the map without it."])
+                advice: ["Turn on location in Settings to see yourself on the map without it.", crewKnowsPosition])
     }
 
     /// What to tell the user about the phone's Bluetooth right now; nil while it works or is just

@@ -43,6 +43,177 @@ struct WarningCard<Content: View>: View {
     }
 }
 
+/// An expandable one-liner status card (P3-16). Collapsed: a top row (empty, icon, "Tap for
+/// details"), the title, an optional full-width button. A tap anywhere but the button shows the
+/// bullets below the button; another tap hides them. A card is closable only when its owner gives
+/// `onClose`. The Restart button never acts alone: the owner's `onButton` opens a confirmation.
+/// Other buttons ("Forget this attempt") act at once. Expansion is in memory only.
+struct StatusCardView: View {
+    let card: StatusCard
+    var buttonDisabled = false
+    var onButton: (() -> Void)?
+    var onClose: (() -> Void)?
+    @State private var expansion: CardExpansion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(card: StatusCard, buttonDisabled: Bool = false, startExpanded: Bool = false,
+         onButton: (() -> Void)? = nil, onClose: (() -> Void)? = nil) {
+        self.onClose = onClose
+        self.card = card
+        self.buttonDisabled = buttonDisabled
+        self.onButton = onButton
+        _expansion = State(initialValue: CardExpansion(isExpanded: startExpanded))
+    }
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var isNote: Bool { card.tone == .note }
+    private var palette: CardPalette { CardPalette(dark: scheme == .dark, orange: card.tone == .warning) }
+    private var tint: Color { isNote ? .secondary : palette.accent }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            VStack(spacing: 6) {
+                topRow
+                Text(card.title)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(headerLabel)
+            .accessibilityHint("Shows or hides details")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { toggle() }
+            if let title = card.buttonTitle {
+                Button { onButton?() } label: {
+                    Text(title).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(isNote ? .accentColor : CardPalette.button)
+                .disabled(buttonDisabled)
+            }
+            if expansion.isExpanded {
+                Rectangle().fill(isNote ? Color.secondary.opacity(0.3) : palette.divider).frame(height: 1)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(card.bullets.enumerated()), id: \.offset) { _, line in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("\u{2022}")
+                            if card.singleLineBullets && !typeSize.isAccessibilitySize {
+                                Text(line).font(.footnote).lineLimit(1).minimumScaleFactor(0.8)
+                            } else {
+                                Text(line).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+                .foregroundStyle(isNote ? Color.primary : palette.bulletText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(isNote ? Color.secondary.opacity(0.12) : palette.background, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(isNote ? Color.secondary.opacity(0.5) : palette.accent, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .onTapGesture { toggle() }
+    }
+
+    @ViewBuilder private var topRow: some View {
+        let icon = Image(systemName: card.symbol).foregroundStyle(tint).accessibilityHidden(true)
+        let hint = Text(expansion.hint)
+            .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+        if typeSize.isAccessibilitySize {
+            // Large text: the hint wraps under the icon instead of squeezing the row.
+            VStack(spacing: 2) {
+                if card.isClosable { closeCell.frame(maxWidth: .infinity, alignment: .leading) }
+                icon
+                hint
+            }.frame(maxWidth: .infinity)
+        } else {
+            HStack(alignment: .top, spacing: 0) {
+                closeCell
+                icon
+                hint.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+    }
+
+    /// The top row's left cell: the close button, or nothing.
+    @ViewBuilder private var closeCell: some View {
+        if card.isClosable, let onClose {
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
+        }
+    }
+
+    private var headerLabel: String {
+        expansion.isExpanded ? ([card.title] + card.bullets).joined(separator: ". ") : card.title
+    }
+
+    private func toggle() { withAnimation(.easeInOut(duration: 0.2)) { expansion.toggle() } }
+}
+
+/// Colors of the red (error) and orange (warning) cards, in one place. System colors adapt to the
+/// mode by themselves; only the bullet text switches by hand. The button is system blue.
+private struct CardPalette {
+    let dark: Bool
+    let orange: Bool
+
+    static let button = Color.blue
+    private var base: Color { orange ? .orange : .red }
+    var background: Color { base.opacity(0.13) }
+    var accent: Color { base }
+    var divider: Color { base.opacity(0.30) }
+    var bulletText: Color {
+        switch (orange, dark) {
+        case (false, true): Self.rgb(242, 212, 210)  // #f2d4d2
+        case (false, false): Self.rgb(90, 42, 38)  // #5a2a26
+        case (true, true): Self.rgb(255, 227, 194)  // #ffe3c2
+        case (true, false): Self.rgb(90, 58, 18)  // #5a3a12
+        }
+    }
+
+    private static func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color {
+        Color(.sRGB, red: r / 255, green: g / 255, blue: b / 255, opacity: 1)
+    }
+}
+
+#Preview("Status cards, light") { StatusCardPreviewList(expanded: false).preferredColorScheme(.light) }
+#Preview("Status cards, expanded") { StatusCardPreviewList(expanded: true).preferredColorScheme(.light) }
+#Preview("Status cards, dark") { StatusCardPreviewList(expanded: true).preferredColorScheme(.dark) }
+#Preview("Status cards, large text") {
+    StatusCardPreviewList(expanded: false).environment(\.dynamicTypeSize, .accessibility3)
+}
+
+private struct StatusCardPreviewList: View {
+    let expanded: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                StatusCardView(card: StatusCards.thisNodeUnsaved, startExpanded: expanded, onButton: {})
+                StatusCardView(card: StatusCards.cantReachNode, startExpanded: expanded)
+                StatusCardView(card: StatusCards.nodeRestarting, startExpanded: expanded)
+                StatusCardView(
+                    card: StatusCards.bluetoothProblem(FailureExplainer.bluetoothProblem(.poweredOff)!, isClosable: true),
+                    startExpanded: expanded, onClose: {})
+                StatusCardView(
+                    card: StatusCards.savedPinDiffers(differences: [StatusCards.pinSettingId])!, startExpanded: expanded)
+            }
+            .padding()
+        }
+    }
+}
+
 /// 0 to 4 bars; 0 means the strength is unknown.
 struct SignalBarsView: View {
     let bars: Int

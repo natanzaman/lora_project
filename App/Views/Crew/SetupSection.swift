@@ -11,7 +11,6 @@ struct SetupSection: View {
     @State private var shownPIN: String?
     @State private var hideTask: Task<Void, Never>?
     @State private var confirmApply = false
-    @State private var confirmRestart = false
 
     private let pinShownSeconds: UInt64 = 10
 
@@ -31,7 +30,6 @@ struct SetupSection: View {
             } else {
                 pinRows
                 matchRow
-                restartAtOnce
                 setupRows
             }
         } header: {
@@ -72,7 +70,9 @@ struct SetupSection: View {
                 }
             }
             .buttonStyle(.bordered)
-            if let pinProblem { ExplanationView(explanation: pinProblem) }
+            if let pinProblem {
+                StatusCardView(card: StatusCards.card(for: pinProblem, tone: .error, symbol: "xmark.octagon.fill"))
+            }
             if model.pinSaved {
                 Label("A PIN is saved on this phone", systemImage: "checkmark.seal")
                     .font(.footnote)
@@ -133,41 +133,8 @@ struct SetupSection: View {
         }
     }
 
-    /// A node mark exists: the restart button shows at once, without "Check node" first. The check's
-    /// own `.needsRestart` card and a shown list of differences (whose Apply also starts with the
-    /// discard reboot) already have their own buttons.
-    private var restartAtOnceShown: Bool {
-        guard model.pairedNodeMarked, !busy else { return false }
-        switch model.setup {
-        case .needsRestart: return false
-        case .differences(let ids): return ids.isEmpty
-        default: return true
-        }
-    }
-
-    @ViewBuilder private var restartAtOnce: some View {
-        if restartAtOnceShown {
-            restartButton
-            if !model.pinSaved { pinFirstCaption }
-        }
-    }
-
     private var pinFirstCaption: some View {
         Text("Save the node's Bluetooth PIN first.").font(.footnote).foregroundStyle(.secondary)
-    }
-
-    private var restartButton: some View {
-        Button("Restart the node and set it up") { confirmRestart = true }
-            .buttonStyle(.borderedProminent)
-            .disabled(!model.pinSaved)
-            .confirmationDialog(
-                "Restart \(model.pairedNodeName ?? "the node") and set it up?",
-                isPresented: $confirmRestart, titleVisibility: .visible
-            ) {
-                Button("Restart and set up") { Task { await model.applyUnconfirmedNode() } }
-            } message: {
-                Text("The node restarts, which takes about a minute. Keep the phone close.")
-            }
     }
 
     @ViewBuilder private var setupRows: some View {
@@ -181,6 +148,7 @@ struct SetupSection: View {
                 Label("The node already matches the crew setup.", systemImage: "checkmark.circle")
                 checkButton
             } else {
+                if let card = StatusCards.savedPinDiffers(differences: ids) { StatusCardView(card: card) }
                 Text("\(ids.count) setting\(ids.count == 1 ? "" : "s") differ:").font(.subheadline.bold())
                 ForEach(ids, id: \.self) { id in
                     Text(id).font(.callout.monospaced())
@@ -207,14 +175,10 @@ struct SetupSection: View {
             Label("Done. The node is set up for your crew.", systemImage: "checkmark.circle.fill")
             Button("Check again") { model.resetSetup() }
         case .failed(let explanation):
-            ExplanationView(explanation: explanation)
+            StatusCardView(card: StatusCards.card(for: explanation, tone: .error, symbol: "xmark.octagon.fill"))
             Button("Try again") { model.resetSetup() }
-        case .needsRestart(let explanation):
-            ExplanationView(explanation: explanation)
-            Text("\(model.pairedNodeName ?? "This node") may hold an unsaved change. Setting it up restarts it first.")
-                .font(.footnote)
-            restartButton
-            if !model.pinSaved { pinFirstCaption }
+        case .needsRestart:
+            // The unsaved-change card at the top of the tab carries the Restart button.
             Button("Cancel") { model.resetSetup() }
         }
         if let note = model.setupNote, model.setup != .restarting {

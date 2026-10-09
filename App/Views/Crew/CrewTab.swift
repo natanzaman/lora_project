@@ -1,21 +1,40 @@
+import MeshKit
 import SwiftUI
 
 /// Pairing, the crew, and the node setup. Banner actions ask for the setup or join step through
 /// `setupRequested` / `joinRequested`; this tab scrolls to it and clears the flag.
 struct CrewTab: View {
     let model: AppModel
+    @State private var confirmRestart = false
+
+    /// One card per mark, shown as soon as a mark exists. A check that found an unconfirmed node
+    /// shows it too, in case its mark is not listed yet.
+    private var unsavedCard: StatusCard? {
+        if let card = model.unsavedTransactionWarning { return card }
+        if case .needsRestart = model.setup { return StatusCards.thisNodeUnsaved }
+        return nil
+    }
 
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 List {
-                    if let card = model.unsavedTransactionWarning {
+                    if let card = unsavedCard {
                         Section {
-                            WarningCard(systemImage: "bolt.trianglebadge.exclamationmark.fill", tint: .red) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(card.title).font(.headline)
-                                    Text(card.body).font(.subheadline)
-                                }
+                            StatusCardView(card: card, buttonDisabled: !model.pinSaved || model.setupBusy, onButton: {
+                                // Never acts at once: the dialog below is the only way to the restart.
+                                confirmRestart = true
+                            })
+                            .confirmationDialog(
+                                "Restart \(model.pairedNodeName ?? "the node") and set it up?",
+                                isPresented: $confirmRestart, titleVisibility: .visible
+                            ) {
+                                Button("Restart and set up") { Task { await model.applyUnconfirmedNode() } }
+                            } message: {
+                                Text("The node restarts, which takes about a minute. Keep the phone close.")
+                            }
+                            if !model.pinSaved, card.buttonTitle != nil {
+                                Text("Save the node's Bluetooth PIN first.").font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                     }

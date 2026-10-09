@@ -102,10 +102,12 @@ final class FailureExplainerTests: XCTestCase {
         func lines(_ e: Explanation) -> [String] { [e.title, e.detail] + e.advice }
         XCTAssertEqual(lines(FailureExplainer.locationDenied(nodePaired: true, nodeFeeding: true)), [
             "Phone location is off", "Your map position is still shown from your node.",
-            "Turn on location in Settings to use your phone's GPS instead."])
+            "Turn on location in Settings to use your phone's GPS instead.",
+            "Your node still shares your position with the crew."])
         XCTAssertEqual(lines(FailureExplainer.locationDenied(nodePaired: true, nodeFeeding: false)), [
             "Phone location is off", "Your node has no position yet.",
-            "Turn on location in Settings to see yourself on the map without it."])
+            "Turn on location in Settings to see yourself on the map without it.",
+            "Your node still shares your position with the crew."])
         XCTAssertEqual(lines(FailureExplainer.locationDenied(nodePaired: false, nodeFeeding: false)), [
             "Phone location is off", "Your position can't be shown on the map.",
             "Turn on location in Settings to use your phone's GPS."])
