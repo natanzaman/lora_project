@@ -15,18 +15,21 @@ State rule for the node card, in terms of the existing link state and the 45 s g
 - A new link loss starts the 45 s clock again.
 Make the rule a pure, tested function (inputs: time since link down, Bluetooth settle, session state; output: connecting row, error card or connected) in `ReconnectPolicy.swift`, with tests for: under 45 s, at 45 s, retry during the error, handshake during the error, ready, a second loss. The Status tab link row keeps the single text "Reconnecting..." until ready.
 
-## 2. Card style (decided by the user: option B, title centered)
+## 2. Card style (decided by the user, 2026-10-09: expandable one-liners)
 
-Mockup, dark mode, all red cards: red outline (about 1 pt, the system red) on a red-tinted background, rounded like the other cards, 12 pt padding, 8 pt between items. Layout, top to bottom:
-1. Header row, centered: a small warning icon beside the title (title in the headline weight, 15 pt).
-2. One body line (at most two lines on a narrow phone), centered, secondary-red text.
-3. Optional full-width button inside the card.
+One component for every status card (red errors and gray notes): a one-line card that expands.
+- **Collapsed (default).** Top row in three equal columns: empty | icon centered | "Tap for details" right-aligned (11 pt, secondary color). Below it the title, centered, headline weight (15 pt). Optional full-width button under the title. Red cards: red outline (about 1 pt) on a red-tinted background; gray notes: gray outline and background. Same corner radius and padding as the other cards.
+- **Expanded.** Tap anywhere on the card except the button: the details appear below the button as a short bullet list (a divider line above it), and the hint reads "Tap to hide". Tap again collapses it. A small animation is fine. Not closable: no close button, no dismissal, no "Help" button. Expansion state lives in memory only (collapsed again after a relaunch).
+- **Button.** Full width, directly under the title, and it does NOT move when the card expands (the bullets go below it). Tapping it never acts at once: it opens the confirmation dialog (below).
+- Accessibility: the card is one element with the button trait for expanding, an accessibility hint "Shows or hides details", and the button separate. Dynamic Type must not clip the top row.
 
-Two cards:
-- **Unsaved change (replaces the red marks card).** Icon: warning triangle. Title: "Unsaved change on this node". Body: "Restart it to clear the change, then set it up again." Button inside the card: "Restart and set up" (same action and the same confirm dialog as today's "Restart the node and set it up"). It shows as soon as a node mark exists, without "Check node". Remove the duplicate sentence from the old card. In the Setup section, hide its own copy of the restart button while this card shows one, and keep the progress and result rows. Also: when a mark exists, only this card is shown for it (the card "The node did not confirm an earlier change" says the same thing; merge them, keep one).
-- **Link error (replaces the "Could not connect to the node" block).** Shown by section 1 only. Icon: a plug symbol. Title: "Can't reach your node". Body: "Check it's on and nearby. If it was plugged in by USB, switch it off and on." No button. It sits inside the node card between the node name and Unpair, replacing the status row while it shows.
+Cards (title; bullets; button):
+- **Unsaved change (replaces the red marks card and the card "The node did not confirm an earlier change": keep one card per mark).** Icon: warning triangle. Title "Unsaved change on this node". Bullets: "An earlier change may be half-saved on the node"; "Restart clears it, then sets the node up again"; "Or switch the node off and on yourself, then set it up". Button "Restart", shown as soon as a node mark exists, without "Check node". In the Setup section hide its own copy of the restart button while this card shows one; keep the progress and result rows.
+- **Link error (replaces the "Could not connect to the node" block).** Shown by section 1 only. Icon: a plug symbol. Title "Can't reach your node". Bullets: "Check it's switched on and nearby"; "If it was plugged in by USB since it last started, switch it off and on"; "Check the saved six-digit Bluetooth PIN is the node's current one". No button. Sits inside the node card between the node name and Unpair, replacing the status row while it shows.
+- **Restarting note (gray).** Icon: refresh. Title "Node restarting, about a minute". Bullets: "The node saves the change and restarts"; "The app reconnects by itself"; "iOS may ask for the node's new six-digit Bluetooth PIN: enter the one you set". No button. Shown only while an apply or restart-and-set-up is running.
+- **Other status cards in the Crew and Setup sections** (setup results, Check node results): same component with a short title and bullets; keep their meaning; list old and new text of each in your report. Do not shorten anything that carries a safety meaning without keeping it.
 
-Other text cards (restarting note, setup results, Check node results): keep their current alignment, shorten each to a title plus at most one short line where possible; do not use the red style except for errors. List the old and new text of every card you shorten in your report; do not shorten anything that carries a safety meaning (marks, power-cycle advice) without keeping the meaning. Update tests that pin changed strings.
+**Confirm popup.** The card's Restart button opens the existing confirmation dialog ("Restart <node name> and set it up?", message "The node restarts, which takes about a minute. Keep the phone close.", buttons "Restart and set up" and Cancel). Cancel does nothing. The restart-and-set-up action must be reachable only through that confirmation: add a test or a code-level guarantee (one entry point) and say which.
 
 ## 3. Report (for R5 on the phone)
 Say in the report whether the Restart button is now visible without "Check node" after a mark, and whether the "set up for your crew" row is hidden.
