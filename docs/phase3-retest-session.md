@@ -19,5 +19,6 @@ Conductor: Claude; the user held the phone and did every physical action. Checkl
 
 - **F-share-nothing** (app, bug): `ShareLink` in `InviteReveal` does nothing on the phone (not a hide-on-inactive problem). Fix: present `UIActivityViewController` through UIKit; try in the Simulator first.
 - **F-check-disabled-no-reason** (app, minor): "Check node" is disabled with no saved PIN and says nothing about why.
-- **F-minute-resolution** (app, minor): timestamps need seconds for P3-13 (and sent texts have no delivered time; delivery store keeps sent and updated times only).
+- **F-minute-resolution** (app, minor): DECIDED by the user: no seconds, keep minute resolution. Finer timing for P3-13 comes from the Mac-side logs and from P3-14 (logs). Sent texts still have no delivered time (delivery store keeps sent and updated times only).
+- **Message updates** (user, 2026-10-08): the user wants some changes to the messages, to be specified after the Part 1 to 3 tests; not started.
 - **F-swipe-anywhere** (app, UX, user): the user wants iMessage-style reveal: drag left anywhere on the chat screen to show every message's time at once, not a per-message swipe.
