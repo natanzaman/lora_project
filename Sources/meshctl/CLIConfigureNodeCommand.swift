@@ -88,7 +88,7 @@ enum CLIConfigureNodeCommand {
                 case .answered?:
                     env.out.out("commit: answered by the node, then the node restarted")
                 case .verifiedByRestart?:
-                    env.out.out("commit: no answer from the node; a discard reboot was confirmed, so the readback is the saved configuration")
+                    env.out.out("commit: no answer from the node, but it restarted afterwards; the readback below is what the node saved")
                 case nil:
                     break
                 }

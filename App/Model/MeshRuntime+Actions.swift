@@ -269,6 +269,9 @@ extension MeshRuntime {
     // MARK: Texts
 
     func send(text: String) async -> SendResult {
+        guard DraftText.isSendable(text) else {
+            return .failed(Explanation(title: "Nothing to send", detail: "The message is empty.", advice: ["Type a message first"]))
+        }
         guard let engine = context?.engine else {
             let missing = context == nil ? PacketSendError.notReady : PacketSendError.notConfiguredForCrew
             return .failed(FailureExplainer.explain(missing))

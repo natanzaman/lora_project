@@ -37,6 +37,12 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertTrue(text?.contains("Restart the node") == true)
     }
 
+    func testPairedNodeWarningPointsAtTheRestartButton() {
+        let text = MarksWarning.text(marked: [5], unknown: false, pairedNodeNum: 5, runActive: false)!
+        XCTAssertTrue(text.contains("\"Restart the node and set it up\" below"), text)
+        XCTAssertFalse(text.contains("power-cycle"), text)
+    }
+
     func testNoWarningDuringARunOrWhenNothingIsMarked() {
         XCTAssertNil(MarksWarning.text(marked: [5], unknown: true, pairedNodeNum: 5, runActive: true))
         XCTAssertNil(MarksWarning.text(marked: [], unknown: false, pairedNodeNum: 5, runActive: false))

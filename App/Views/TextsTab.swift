@@ -7,6 +7,7 @@ struct TextsTab: View {
     @State private var draft = ""
     @State private var sendProblem: Explanation?
     @State private var sending = false
+    @FocusState private var composerFocused: Bool
 
     private var byteCount: Int { draft.utf8.count }
     private var overLimit: Bool { byteCount > AppModel.maxTextBytes }
@@ -43,6 +44,7 @@ struct TextsTab: View {
                     }
                     .padding()
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: items.count) { _, count in
                     if count > 0 { withAnimation { proxy.scrollTo(count - 1, anchor: .bottom) } }
                 }
@@ -60,13 +62,20 @@ struct TextsTab: View {
                 TextField("Message to the crew", text: $draft, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
+                    .focused($composerFocused)
+                    .toolbar {
+                        ToolbarItemGroup(placement: .keyboard) {
+                            Spacer()
+                            Button("Done") { composerFocused = false }
+                        }
+                    }
                 Button {
                     send()
                 } label: {
                     Image(systemName: "paperplane.fill").padding(8)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(sending || draft.isEmpty || overLimit)
+                .disabled(sending || !DraftText.isSendable(draft) || overLimit)
                 .accessibilityLabel("Send")
             }
             HStack(spacing: 4) {

@@ -146,7 +146,7 @@ final class CLIConfigureNodeDiscardTests: XCTestCase {
     func testUnknownCommitConfirmedByRebootSaysSoAndShowsWhatStillDiffers() async throws {
         let r = try await run(then: .answer(restartAfterMs: 2000), failAt: Self.commitIndex, fault: .silent)
         XCTAssertEqual(r.status, 1, r.stderr)
-        XCTAssertTrue(r.stdout.contains("commit: no answer from the node; a discard reboot was confirmed"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("commit: no answer from the node, but it restarted afterwards; the readback below is what the node saved"), r.stdout)
         XCTAssertTrue(r.stdout.contains("readback: still differs:"), r.stdout)
         XCTAssertFalse(r.stdout.contains("readback: configured"), r.stdout)
         XCTAssertEqual(nodeConfigAdminNames(r.faults.sent).suffix(2), ["commit", "reboot 2"])

@@ -25,7 +25,7 @@ public enum SetupCheckOutcome: Sendable, Equatable {
 
 /// The persistent "restart the node before setup" card. Pure text selection.
 public enum MarksWarning {
-    public static let restartAdvice = "power-cycle it (switch it off and on), then set it up again."
+    public static let restartAdvice = "use \"Restart the node and set it up\" below, or switch it off and on yourself, then set it up again."
 
     /// nil while a run is active (an open transaction marks the node on purpose) or nothing is marked.
     /// `unknown` is the mark file being unreadable: every node counts as marked then.
@@ -34,7 +34,7 @@ public enum MarksWarning {
     ) -> String? {
         if runActive { return nil }
         if unknown {
-            return "The list of nodes that may hold an unsaved change could not be read, so every node counts as one. Restart the node before you set it up: \(restartAdvice)"
+            return "The list of nodes that may hold an unsaved change could not be read, so every node counts as one. Before you set up, \(restartAdvice)"
         }
         if marked.isEmpty { return nil }
         guard let paired = pairedNodeNum else {
@@ -43,7 +43,7 @@ public enum MarksWarning {
         if marked.contains(paired) {
             return "This node may hold an unsaved change: \(restartAdvice)"
         }
-        return "Another node may hold an unsaved change: \(restartAdvice) Your paired node is not affected."
+        return "Another node may hold an unsaved change: switch it off and on, then set it up again. Your paired node is not affected."
     }
 }
 

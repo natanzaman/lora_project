@@ -13,7 +13,7 @@ struct CrewTab: View {
                         Section {
                             WarningCard(systemImage: "bolt.trianglebadge.exclamationmark.fill", tint: .red) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("This node may hold an unsaved change: power-cycle it")
+                                    Text("This node may hold an unsaved change: restart it")
                                         .font(.headline)
                                     Text(warning).font(.subheadline)
                                 }

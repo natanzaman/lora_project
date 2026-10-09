@@ -116,8 +116,14 @@ struct SetupSection: View {
         model.crewMatch == true && (model.setup == .done || model.setup == .differences([]))
     }
 
+    /// The restart warning below contradicts a "set up for your crew" row.
+    private var setupNeedsRestart: Bool {
+        if case .needsRestart = model.setup { return true }
+        return false
+    }
+
     @ViewBuilder private var matchRow: some View {
-        if let match = model.crewMatch, !setupRowSaysMatch {
+        if let match = model.crewMatch, !setupRowSaysMatch, !setupNeedsRestart {
             Label(
                 match ? "This node is set up for your crew" : "This node is not set up for your crew",
                 systemImage: match ? "checkmark.circle" : "exclamationmark.circle")
