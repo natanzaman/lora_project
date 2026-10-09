@@ -65,7 +65,7 @@ struct MapTab: View {
                     .font(.footnote)
             } else {
                 Label(
-                    "No position fix yet. The node needs a GPS fix outdoors, or allow the phone's location when no node is paired.",
+                    MapPositionText.noFix(nodePaired: model.pairedNodeName != nil, phoneDenied: model.locationDenied),
                     systemImage: "location.slash")
                     .font(.footnote)
             }

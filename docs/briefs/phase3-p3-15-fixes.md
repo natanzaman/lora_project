@@ -4,7 +4,7 @@ Read first: `decisions.md` P3-15 (items 1, 3 to 7; item 2 was removed and item 8
 
 **Do not touch** `App/Views/TextsTab.swift`, `Sources/MeshKit/AppSupport/ConversationTimeline.swift`, `PresentationFormat.swift`, or anything about message rows and timestamps: the chat UI update plan (another chat) owns them. If a fix needs one of them, stop and report.
 
-Files you may create or edit: `App/Views/Crew/*` (InviteReveal, CrewSection, CrewTab, NodeSection, SetupSection), `App/Views/BannerView.swift`, `App/Views/MapTab.swift`, `App/Model/*` (not the chat/conversation code), `Sources/MeshKit/AppSupport/FailureExplainer.swift`, `SetupFlow.swift`, `PermissionPresentation.swift`, new pure helpers in `Sources/MeshKit/AppSupport/`, and the tests that pin changed strings or cover new helpers.
+Files you may create or edit: `App/Views/Crew/*` (InviteReveal, CrewSection, CrewTab, NodeSection, SetupSection), `App/Views/BannerView.swift`, `App/Views/MapTab.swift`, `App/Model/*` (not the chat/conversation code), in the folder `Sources/MeshKit/AppSupport`: the files FailureExplainer.swift, SetupFlow.swift and PermissionPresentation.swift, and new pure helpers, and the tests that pin changed strings or cover new helpers.
 
 ## Fixes
 

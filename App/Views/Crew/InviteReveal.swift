@@ -14,6 +14,9 @@ struct InviteReveal: View {
     @State private var holding = false
     @State private var unavailable = false
     @State private var copied = false
+    /// The text the open share sheet carries; nil when no sheet is open. Never logged.
+    @State private var shareText: String?
+    @State private var hideWhenShareEnds = false
     @State private var task: Task<Void, Never>?
 
     private let autoHideSeconds: UInt64 = 30
@@ -30,7 +33,9 @@ struct InviteReveal: View {
                 HStack {
                     Button(copied ? "Copied" : "Copy link") { copy(invite) }
                         .buttonStyle(.bordered)
-                    ShareLink(item: invite) { Label("Share", systemImage: "square.and.arrow.up") }
+                    // `ShareLink` highlighted but never opened a sheet on the phone (P3-15), so the
+                    // activity sheet is presented through UIKit. UNVERIFIED on a device.
+                    Button { shareText = invite } label: { Label("Share", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.bordered)
                 }
                 Text(InvitePasteboardPolicy.footnote)
@@ -67,7 +72,21 @@ struct InviteReveal: View {
                     .accessibilityAction { reveal(sticky: true) }
             }
         }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { hide() } }
+        .onChange(of: scenePhase) { _, phase in
+            // AirDrop and other targets can make the scene inactive while the sheet is open.
+            if InviteHidePolicy.shouldHide(
+                isActive: phase == .active, isBackground: phase == .background, sharing: shareText != nil)
+            { hide() }
+        }
+        .sheet(isPresented: Binding(get: { shareText != nil }, set: { if !$0 { shareText = nil } }), onDismiss: {
+            if hideWhenShareEnds || InviteHidePolicy.shouldHideAfterShare(isActive: scenePhase == .active) { hide() }
+        }) {
+            if let text = shareText {
+                ActivitySheet(items: [text]) { shareText = nil }
+                    .presentationDetents([.medium, .large])
+                    .ignoresSafeArea()
+            }
+        }
         .onDisappear { hide() }
     }
 
@@ -81,7 +100,9 @@ struct InviteReveal: View {
             unavailable = text == nil
             if wantsSticky {
                 try? await Task.sleep(nanoseconds: autoHideSeconds * 1_000_000_000)
-                if !Task.isCancelled { hide() }
+                guard !Task.isCancelled else { return }
+                // The sheet closing the invite under the user would lose the share; hide after it.
+                if shareText == nil { hide() } else { hideWhenShareEnds = true }
             }
         }
     }
@@ -101,8 +122,25 @@ struct InviteReveal: View {
         task?.cancel()
         task = nil
         invite = nil
+        shareText = nil
+        hideWhenShareEnds = false
         sticky = false
         holding = false
         unavailable = false
     }
+}
+
+/// `UIActivityViewController` for a string. `onFinish` runs when the sheet is done (shared or
+/// cancelled), so the caller can close it.
+private struct ActivitySheet: UIViewControllerRepresentable {
+    let items: [Any]
+    let onFinish: () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in onFinish() }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

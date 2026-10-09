@@ -103,7 +103,10 @@ final class AppModel {
     var setupRequested = false
     var joinRequested = false
     var nodeNeedsSetup = false
-    var unsavedTransactionWarning: String?
+    var unsavedTransactionWarning: MarksCard?
+    /// The paired node holds an unsaved change (or the marks are unreadable): the setup section
+    /// offers "Restart the node and set it up" at once.
+    var pairedNodeMarked = false
     var members: [MemberInfo] = []
     var myLocation: MyLocationInfo?
     var locationSource = "none"
@@ -116,6 +119,8 @@ final class AppModel {
     var storageSummary: [StorageItem] = []
     var messages: [Banner] = []
 
+    /// The "Phone location is off" banner was closed: stays closed until the permission changes.
+    @ObservationIgnored var locationBannerDismissal = LocationBannerDismissal()
     @ObservationIgnored private(set) var runtime: MeshRuntime?
     @ObservationIgnored private var ble: BLENodeDiscovery?
     @ObservationIgnored private var started = false
@@ -243,7 +248,10 @@ final class AppModel {
     func perform(_ action: Banner.Action) async { await runtime?.perform(action) }
 
     func dismissBanner(_ id: String) {
-        messages.removeAll { $0.id == id && !$0.isPersistent }
+        if messages.contains(where: { $0.id == id && $0.isClosable }), id == "location.denied" {
+            locationBannerDismissal.dismiss()
+        }
+        messages.removeAll { $0.id == id && (!$0.isPersistent || $0.isClosable) }
     }
 
     // MARK: Written by the runtime

@@ -30,6 +30,10 @@ final class RuntimeContext {
     var nodes: [UInt32: MeshNode] = [:]
     var executorStatus = NodeConfigStatus()
     var applyRunning = false
+    /// Since when the link has been down (P3-15): set when a lost link starts to reconnect, cleared
+    /// when the node is ready again or the context ends.
+    var linkDownSinceMs: Int64?
+    var lastReconnectAttempt = 1
 
     var governor = AirtimeGovernor()
     /// The own node is re-published on every update: only a new reading reaches the governor.
@@ -123,6 +127,9 @@ final class MeshRuntime {
 
     var saveTail: Task<Void, Never>?
     var bluetoothTask: Task<Void, Never>?
+    /// When the phone's Bluetooth last turned on (P3-15), and the timer that re-checks the link error.
+    var bluetoothOnSinceMs: Int64?
+    var linkErrorTask: Task<Void, Never>?
 
     init(model: AppModel, services: Services) {
         self.model = model
@@ -433,6 +440,7 @@ final class MeshRuntime {
     }
 
     func stopContext(_ ctx: RuntimeContext) async {
+        if context === ctx || context == nil { linkErrorTask?.cancel(); linkErrorTask = nil }
         for task in ctx.tasks + ctx.crewTasks { task.cancel() }
         ctx.tasks.removeAll()
         ctx.crewTasks.removeAll()
@@ -449,6 +457,11 @@ final class MeshRuntime {
         bluetoothTask = Task { [weak self] in
             for await state in states {
                 guard let self, !Task.isCancelled else { return }
+                // The link needs a moment after Bluetooth returns: no error for a while (P3-15).
+                if state == .poweredOn, self.model.bluetoothState != .poweredOn {
+                    self.bluetoothOnSinceMs = self.clock.nowMs()
+                    if let ctx = self.context { self.updateLinkProblem(ctx) }
+                }
                 self.model.bluetoothState = state
                 if let problem = self.model.bluetoothProblem {
                     self.model.setBanner(Banner(
@@ -617,7 +630,9 @@ final class MeshRuntime {
             let status = ctx.executorStatus
             runActive = ctx.applyRunning || status.busy || status.transactionOpen || status.nodeRestarting
         }
-        model.unsavedTransactionWarning = MarksWarning.text(
+        model.unsavedTransactionWarning = MarksWarning.card(
+            marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairedNodeNum, runActive: runActive)
+        model.pairedNodeMarked = MarksWarning.pairedNodeMarked(
             marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairedNodeNum, runActive: runActive)
     }
 

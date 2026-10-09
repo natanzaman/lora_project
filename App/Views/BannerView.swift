@@ -1,6 +1,8 @@
+import MeshKit
 import SwiftUI
 
-/// The messages from `AppModel.messages`, above the tabs. Persistent ones have no dismiss button.
+/// The messages from `AppModel.messages`, above the tabs. Persistent ones have no dismiss button
+/// unless they are closable (the location banner).
 struct BannerStack: View {
     let model: AppModel
     @State private var expanded = false
@@ -35,8 +37,12 @@ struct BannerView: View {
         WarningCard(systemImage: icon, tint: tint) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top) {
-                    ExplanationView(explanation: banner.explanation)
-                    if !banner.isPersistent {
+                    if banner.isClosable {
+                        CompactExplanationView(explanation: banner.explanation)
+                    } else {
+                        ExplanationView(explanation: banner.explanation)
+                    }
+                    if !banner.isPersistent || banner.isClosable {
                         Button {
                             model.dismissBanner(banner.id)
                         } label: {
@@ -86,5 +92,23 @@ struct BannerView: View {
         case .retryRemoval: "Retry removal"
         case .joinAgain: "Join again"
         }
+    }
+}
+
+/// Title in the usual headline size, then the detail and advice as short separate lines in a
+/// smaller style, without bullets (the location banner, P3-15).
+private struct CompactExplanationView: View {
+    let explanation: Explanation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(explanation.title).font(.headline)
+            Text(explanation.detail).font(.footnote)
+            ForEach(Array(explanation.advice.enumerated()), id: \.offset) { _, line in
+                Text(line).font(.footnote)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

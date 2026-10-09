@@ -17,12 +17,13 @@ extension MeshRuntime {
                 await failPairing(ctx)
                 return
             }
-            if case .waitingToReconnect = state {
-                // A lost link during an apply is expected: the node restarts after the commit.
-                model.linkProblem = ctx.applyRunning || ctx.executorStatus.nodeRestarting
-                    ? SetupText.restartingLink : failureExplanation(ctx)
+            if case .waitingToReconnect(let attempt) = state {
+                if ctx.linkDownSinceMs == nil { ctx.linkDownSinceMs = clock.nowMs() }
+                ctx.lastReconnectAttempt = max(1, attempt)
             }
-            if case .ready = state { model.linkProblem = nil }
+            if case .ready = state { ctx.linkDownSinceMs = nil }
+            if case .stopped = state { ctx.linkDownSinceMs = nil }
+            updateLinkProblem(ctx)
             publishLink(ctx)
             await refreshStatus()
         case .handshakeComplete(let summary):
@@ -59,11 +60,42 @@ extension MeshRuntime {
         }
     }
 
+    /// What the node card says about a lost link (P3-15). The setup-restart text only while an apply
+    /// or restart-and-set-up is running (the node restarts after the commit, on purpose). Any other
+    /// lost link is an ordinary reconnect: no error until the link has been down for
+    /// `LinkErrorGate.errorAfterMs` and not just after Bluetooth turned on.
+    func updateLinkProblem(_ ctx: RuntimeContext) {
+        guard context === ctx else { return }
+        linkErrorTask?.cancel()
+        linkErrorTask = nil
+        guard let down = ctx.linkDownSinceMs else {
+            model.linkProblem = nil
+            return
+        }
+        if ctx.applyRunning {
+            model.linkProblem = SetupText.restartingLink
+            return
+        }
+        let wait = LinkErrorGate.msUntilDue(
+            nowMs: clock.nowMs(), linkDownSinceMs: down, bluetoothOnSinceMs: bluetoothOnSinceMs) ?? 0
+        if wait == 0 {
+            model.linkProblem = failureExplanation(ctx)
+            return
+        }
+        model.linkProblem = nil
+        linkErrorTask = Task { [weak self] in
+            try? await self?.clock.sleep(forMs: wait)
+            guard let self, !Task.isCancelled else { return }
+            self.updateLinkProblem(ctx)
+        }
+    }
+
     func publishLink(_ ctx: RuntimeContext) {
         switch ctx.sessionState {
         case .stopped: model.link = .notPaired
-        case .connecting: model.link = .connecting
-        case .handshaking: model.link = .handshaking
+        // A retry after a lost link is still "reconnecting" to the user (P3-15).
+        case .connecting: model.link = ctx.linkDownSinceMs == nil ? .connecting : .reconnecting(attempt: ctx.lastReconnectAttempt)
+        case .handshaking: model.link = ctx.linkDownSinceMs == nil ? .handshaking : .reconnecting(attempt: ctx.lastReconnectAttempt)
         case .ready: model.link = .ready
         case .waitingToReconnect(let attempt): model.link = .reconnecting(attempt: max(1, attempt))
         }
@@ -342,11 +374,13 @@ extension MeshRuntime {
         model.locationDenied = denied
         model.locationSource = source
         model.status?.locationSource = source
-        if denied {
+        // Shown whenever refused, unless the user closed it since the permission last changed.
+        if model.locationBannerDismissal.shows(denied: denied) {
             let explanation = FailureExplainer.locationDenied(
                 nodePaired: appState.pairedPeripheralId != nil, nodeFeeding: feeding)
             model.setBanner(Banner(
-                id: "location.denied", kind: .warning, explanation: explanation, isPersistent: true))
+                id: "location.denied", kind: .warning, explanation: explanation, isPersistent: true,
+                isClosable: true))
         } else {
             model.removeBanner(id: "location.denied")
         }

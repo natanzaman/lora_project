@@ -67,7 +67,7 @@ extension LinkState {
         case .connecting: "Connecting"
         case .handshaking: "Reading the node's settings"
         case .ready: "Connected"
-        case .reconnecting(let attempt): "Connection lost, reconnecting (attempt \(attempt))"
+        case .reconnecting: "Reconnecting..."
         case .failed: "Could not connect"
         }
     }

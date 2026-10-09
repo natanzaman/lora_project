@@ -23,9 +23,48 @@ public enum SetupCheckOutcome: Sendable, Equatable {
     }
 }
 
+/// A short title and one body line (the same sentence is never said twice).
+public struct MarksCard: Sendable, Equatable {
+    public var title: String
+    public var body: String
+}
+
 /// The persistent "restart the node before setup" card. Pure text selection.
 public enum MarksWarning {
     public static let restartAdvice = "use \"Restart the node and set it up\" below, or switch it off and on yourself, then set it up again."
+
+    /// The card for the same cases as `text`, as title and body.
+    public static func card(
+        marked: Set<UInt32>, unknown: Bool, pairedNodeNum: UInt32?, runActive: Bool
+    ) -> MarksCard? {
+        if runActive { return nil }
+        let advice = restartAdvice.prefix(1).uppercased() + restartAdvice.dropFirst()
+        if unknown {
+            return MarksCard(
+                title: "Some nodes may hold an unsaved change",
+                body: "The list of nodes that may hold an unsaved change could not be read, so every node counts as one. Before you set up, \(restartAdvice)")
+        }
+        if marked.isEmpty { return nil }
+        guard let paired = pairedNodeNum else {
+            return MarksCard(title: "A node may hold an unsaved change", body: advice)
+        }
+        if marked.contains(paired) {
+            return MarksCard(title: "This node may hold an unsaved change", body: advice)
+        }
+        return MarksCard(
+            title: "Another node may hold an unsaved change",
+            body: "Switch it off and on, then set it up again. Your paired node is not affected.")
+    }
+
+    /// Whether the paired node counts as marked (the card offers its restart button at once).
+    public static func pairedNodeMarked(
+        marked: Set<UInt32>, unknown: Bool, pairedNodeNum: UInt32?, runActive: Bool
+    ) -> Bool {
+        if runActive { return false }
+        if unknown { return true }
+        guard let paired = pairedNodeNum else { return false }
+        return marked.contains(paired)
+    }
 
     /// nil while a run is active (an open transaction marks the node on purpose) or nothing is marked.
     /// `unknown` is the mark file being unreadable: every node counts as marked then.

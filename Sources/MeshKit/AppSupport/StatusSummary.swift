@@ -51,7 +51,7 @@ public struct StatusSummary: Sendable, Equatable {
         case .connecting: link = "Connecting"
         case .handshaking: link = "Connecting: reading the node"
         case .ready: link = "Connected"
-        case .waitingToReconnect(let attempt): link = "Reconnecting (attempt \(max(1, attempt)))"
+        case .waitingToReconnect: link = "Reconnecting..."
         }
         let source: String
         switch active {

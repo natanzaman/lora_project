@@ -54,24 +54,24 @@ public enum FailureExplainer {
         title: "Bluetooth is off on this phone", detail: "Turn it on in Control Center or Settings.")
     public static let bluetoothUnauthorized = Explanation(
         title: "Bluetooth is not allowed for this app", detail: "Allow Bluetooth for this app in Settings.")
-    /// Location permission refused or restricted (P3-12). The node can still supply the position.
-    public static let locationDenied = Explanation(
-        title: "Location is off for this app", detail: "Turn it on in Settings > Privacy.")
-
-    /// Same refusal, said with what the node does meanwhile: the node's own GPS keeps sharing the
-    /// crew position whatever the phone's permission is. `nodeFeeding`: the node is also what the
-    /// user's own map dot shows.
+    /// Location permission refused or restricted (P3-12, P3-15). The first line is the banner's
+    /// title, `detail` and the one `advice` line follow as separate short lines. The app never
+    /// sends the phone's GPS to the crew, so none of this says "sharing". `nodeFeeding`: the node
+    /// is what the user's own map dot shows.
     public static func locationDenied(nodePaired: Bool, nodeFeeding: Bool) -> Explanation {
-        guard nodePaired else { return locationDenied }
-        let shares = "Your node still shares your position with the crew whenever it has a GPS fix."
-        let turnOn = "Turn on the phone's location in Settings > Privacy to use it instead."
+        let title = "Phone location is off"
+        guard nodePaired else {
+            return Explanation(
+                title: title, detail: "Your position can't be shown on the map.",
+                advice: ["Turn on location in Settings to use your phone's GPS."])
+        }
         return nodeFeeding
             ? Explanation(
-                title: "Phone location is off",
-                detail: "Your map position comes from your node. \(shares) \(turnOn)")
+                title: title, detail: "Your map position is still shown from your node.",
+                advice: ["Turn on location in Settings to use your phone's GPS instead."])
             : Explanation(
-                title: "Phone location is off",
-                detail: "\(shares) Turn on the phone's location in Settings > Privacy to see yourself on the map without the node.")
+                title: title, detail: "Your node has no position yet.",
+                advice: ["Turn on location in Settings to see yourself on the map without it."])
     }
 
     /// What to tell the user about the phone's Bluetooth right now; nil while it works or is just

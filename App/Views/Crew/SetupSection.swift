@@ -31,6 +31,7 @@ struct SetupSection: View {
             } else {
                 pinRows
                 matchRow
+                restartAtOnce
                 setupRows
             }
         } header: {
@@ -123,12 +124,50 @@ struct SetupSection: View {
     }
 
     @ViewBuilder private var matchRow: some View {
-        if let match = model.crewMatch, !setupRowSaysMatch, !setupNeedsRestart {
+        // A node mark contradicts "set up for your crew" (the red card above says it may hold an unsaved change).
+        if let match = model.crewMatch, !setupRowSaysMatch, !setupNeedsRestart, !model.pairedNodeMarked {
             Label(
                 match ? "This node is set up for your crew" : "This node is not set up for your crew",
                 systemImage: match ? "checkmark.circle" : "exclamationmark.circle")
                 .font(.subheadline)
         }
+    }
+
+    /// A node mark exists: the restart button shows at once, without "Check node" first. The check's
+    /// own `.needsRestart` card and a shown list of differences (whose Apply also starts with the
+    /// discard reboot) already have their own buttons.
+    private var restartAtOnceShown: Bool {
+        guard model.pairedNodeMarked, !busy else { return false }
+        switch model.setup {
+        case .needsRestart: return false
+        case .differences(let ids): return ids.isEmpty
+        default: return true
+        }
+    }
+
+    @ViewBuilder private var restartAtOnce: some View {
+        if restartAtOnceShown {
+            restartButton
+            if !model.pinSaved { pinFirstCaption }
+        }
+    }
+
+    private var pinFirstCaption: some View {
+        Text("Save the node's Bluetooth PIN first.").font(.footnote).foregroundStyle(.secondary)
+    }
+
+    private var restartButton: some View {
+        Button("Restart the node and set it up") { confirmRestart = true }
+            .buttonStyle(.borderedProminent)
+            .disabled(!model.pinSaved)
+            .confirmationDialog(
+                "Restart \(model.pairedNodeName ?? "the node") and set it up?",
+                isPresented: $confirmRestart, titleVisibility: .visible
+            ) {
+                Button("Restart and set up") { Task { await model.applyUnconfirmedNode() } }
+            } message: {
+                Text("The node restarts, which takes about a minute. Keep the phone close.")
+            }
     }
 
     @ViewBuilder private var setupRows: some View {
@@ -174,16 +213,8 @@ struct SetupSection: View {
             ExplanationView(explanation: explanation)
             Text("\(model.pairedNodeName ?? "This node") may hold an unsaved change. Setting it up restarts it first.")
                 .font(.footnote)
-            Button("Restart the node and set it up") { confirmRestart = true }
-                .buttonStyle(.borderedProminent)
-                .confirmationDialog(
-                    "Restart \(model.pairedNodeName ?? "the node") and set it up?",
-                    isPresented: $confirmRestart, titleVisibility: .visible
-                ) {
-                    Button("Restart and set up") { Task { await model.applyUnconfirmedNode() } }
-                } message: {
-                    Text("The node restarts, which takes about a minute. Keep the phone close.")
-                }
+            restartButton
+            if !model.pinSaved { pinFirstCaption }
             Button("Cancel") { model.resetSetup() }
         }
         if let note = model.setupNote, model.setup != .restarting {
@@ -192,12 +223,16 @@ struct SetupSection: View {
     }
 
     private var checkButton: some View {
-        Button {
-            Task { await model.checkNode() }
-        } label: {
-            Label("Check node", systemImage: "checklist")
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                Task { await model.checkNode() }
+            } label: {
+                Label("Check node", systemImage: "checklist")
+            }
+            .disabled(!model.pinSaved)
+            // Say why it is greyed (P3-15).
+            if !model.pinSaved { pinFirstCaption }
         }
-        .disabled(!model.pinSaved)
     }
 
     private func progress(_ text: String) -> some View {

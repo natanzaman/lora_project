@@ -9,13 +9,12 @@ struct CrewTab: View {
         NavigationStack {
             ScrollViewReader { proxy in
                 List {
-                    if let warning = model.unsavedTransactionWarning {
+                    if let card = model.unsavedTransactionWarning {
                         Section {
                             WarningCard(systemImage: "bolt.trianglebadge.exclamationmark.fill", tint: .red) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("This node may hold an unsaved change: restart it")
-                                        .font(.headline)
-                                    Text(warning).font(.subheadline)
+                                    Text(card.title).font(.headline)
+                                    Text(card.body).font(.subheadline)
                                 }
                             }
                         }

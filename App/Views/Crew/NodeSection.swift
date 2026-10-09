@@ -94,18 +94,35 @@ private struct PairedNode: View {
     let model: AppModel
     @State private var confirmUnpair = false
 
+    /// The link dropped and the app retries by itself; no Bluetooth problem is the cause.
+    private var isReconnecting: Bool {
+        if case .reconnecting = model.link { return model.bluetoothProblem == nil }
+        return false
+    }
+
     var body: some View {
         Section("Node") {
             HStack {
                 Image(systemName: model.link.systemImage).accessibilityHidden(true)
                 VStack(alignment: .leading) {
                     Text(model.pairedNodeName ?? "Node").font(.headline)
-                    if model.bluetoothProblem == nil {
+                    if model.bluetoothProblem == nil, !isReconnecting {
                         Text(model.link.summary).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
             }
             .accessibilityElement(children: .combine)
+            if isReconnecting {
+                // A clear state, not a small caption (P3-15); the error comes only if it stays down.
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(LinkLostText.headline).font(.title3.bold())
+                }
+                .accessibilityElement(children: .combine)
+                if model.linkProblem == nil {
+                    Text(LinkLostText.detail).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             if let problem = model.bluetoothProblem {
                 // The phone's radio is the cause: do not talk about the node, USB or the PIN (P3-12).
                 ExplanationView(explanation: problem)

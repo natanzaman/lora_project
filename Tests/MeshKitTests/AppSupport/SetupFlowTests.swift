@@ -43,6 +43,26 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertFalse(text.contains("power-cycle"), text)
     }
 
+    func testCardHasAShortTitleAndABodyThatDoesNotRepeatIt() {
+        let card = MarksWarning.card(marked: [5], unknown: false, pairedNodeNum: 5, runActive: false)!
+        XCTAssertEqual(card.title, "This node may hold an unsaved change")
+        XCTAssertFalse(card.body.contains(card.title))
+        XCTAssertTrue(card.body.hasPrefix("Use \"Restart the node and set it up\" below"), card.body)
+        XCTAssertNil(MarksWarning.card(marked: [5], unknown: true, pairedNodeNum: 5, runActive: true))
+        XCTAssertNil(MarksWarning.card(marked: [], unknown: false, pairedNodeNum: 5, runActive: false))
+        let other = MarksWarning.card(marked: [6], unknown: false, pairedNodeNum: 5, runActive: false)!
+        XCTAssertTrue(other.title.hasPrefix("Another node"))
+        XCTAssertFalse(other.body.contains(other.title))
+    }
+
+    func testPairedNodeMarkedShowsTheRestartButtonAtOnce() {
+        XCTAssertTrue(MarksWarning.pairedNodeMarked(marked: [5], unknown: false, pairedNodeNum: 5, runActive: false))
+        XCTAssertTrue(MarksWarning.pairedNodeMarked(marked: [], unknown: true, pairedNodeNum: 5, runActive: false))
+        XCTAssertFalse(MarksWarning.pairedNodeMarked(marked: [6], unknown: false, pairedNodeNum: 5, runActive: false))
+        XCTAssertFalse(MarksWarning.pairedNodeMarked(marked: [5], unknown: false, pairedNodeNum: 5, runActive: true))
+        XCTAssertFalse(MarksWarning.pairedNodeMarked(marked: [], unknown: false, pairedNodeNum: 5, runActive: false))
+    }
+
     func testNoWarningDuringARunOrWhenNothingIsMarked() {
         XCTAssertNil(MarksWarning.text(marked: [5], unknown: true, pairedNodeNum: 5, runActive: true))
         XCTAssertNil(MarksWarning.text(marked: [], unknown: false, pairedNodeNum: 5, runActive: false))

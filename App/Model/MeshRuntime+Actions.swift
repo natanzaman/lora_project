@@ -212,7 +212,9 @@ extension MeshRuntime {
     /// apply (its discard reboot comes first). Only from `.needsRestart`; `applyNode(confirmed:)`
     /// keeps its own guard on the differences the user was shown.
     func applyUnconfirmedNode() async {
-        guard let ctx = context, let invite, case .needsRestart = model.setup else { return }
+        guard let ctx = context, let invite else { return }
+        // From the check's answer, or at once when a node mark exists (P3-15).
+        if case .needsRestart = model.setup {} else if !model.pairedNodeMarked { return }
         await runApply(ctx, invite)
     }
 
@@ -229,6 +231,7 @@ extension MeshRuntime {
             // `developmentKeepNodePin` stays false: the node always gets the PIN the user set.
             let report = try await ctx.executor.apply(crewKey: invite.crewKey, options: NodeConfigOptions(blePin: pin))
             ctx.applyRunning = false
+            updateLinkProblem(ctx)
             guard context === ctx else { return }
             if report.isConfigured {
                 model.setup = .done
@@ -240,6 +243,7 @@ extension MeshRuntime {
             }
         } catch {
             ctx.applyRunning = false
+            updateLinkProblem(ctx)
             guard context === ctx else { return }
             model.setup = .failed(FailureExplainer.explain(error))
             model.setupNote = nil

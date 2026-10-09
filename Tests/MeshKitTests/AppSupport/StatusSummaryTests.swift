@@ -25,7 +25,7 @@ final class StatusSummaryTests: XCTestCase {
     func testLinkTextForEveryState() {
         let states: [SessionState] = [.stopped, .connecting, .handshaking, .ready(myNodeNum: 1), .waitingToReconnect(attempt: 3)]
         let texts = states.map { make(session: $0, me: nil).link }
-        XCTAssertEqual(texts, ["Not connected", "Connecting", "Connecting: reading the node", "Connected", "Reconnecting (attempt 3)"])
+        XCTAssertEqual(texts, ["Not connected", "Connecting", "Connecting: reading the node", "Connected", "Reconnecting..."])
     }
 
     func testLocationSource() {

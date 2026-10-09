@@ -98,22 +98,27 @@ final class FailureExplainerTests: XCTestCase {
         }
     }
 
-    func testLocationDeniedWording() {
-        let e = FailureExplainer.locationDenied
-        XCTAssertEqual(e.title + ". " + e.detail, "Location is off for this app. Turn it on in Settings > Privacy.")
+    func testLocationDeniedWordingPerNodeState() {
+        func lines(_ e: Explanation) -> [String] { [e.title, e.detail] + e.advice }
+        XCTAssertEqual(lines(FailureExplainer.locationDenied(nodePaired: true, nodeFeeding: true)), [
+            "Phone location is off", "Your map position is still shown from your node.",
+            "Turn on location in Settings to use your phone's GPS instead."])
+        XCTAssertEqual(lines(FailureExplainer.locationDenied(nodePaired: true, nodeFeeding: false)), [
+            "Phone location is off", "Your node has no position yet.",
+            "Turn on location in Settings to see yourself on the map without it."])
+        XCTAssertEqual(lines(FailureExplainer.locationDenied(nodePaired: false, nodeFeeding: false)), [
+            "Phone location is off", "Your position can't be shown on the map.",
+            "Turn on location in Settings to use your phone's GPS."])
     }
 
-    func testLocationDeniedSaysTheNodeStillSharesWhenOneIsPaired() {
-        let none = FailureExplainer.locationDenied(nodePaired: false, nodeFeeding: false)
-        XCTAssertEqual(none.title, FailureExplainer.locationDenied.title)
-        XCTAssertFalse(none.detail.contains("node"))
-        for feeding in [true, false] {
-            let e = FailureExplainer.locationDenied(nodePaired: true, nodeFeeding: feeding)
-            XCTAssertEqual(e.title, "Phone location is off")
-            XCTAssertTrue(e.detail.contains("Your node still shares your position with the crew"))
-            XCTAssertTrue(e.detail.contains("Settings > Privacy"))
+    func testLocationDeniedNeverSaysSharing() {
+        for paired in [true, false] {
+            for feeding in [true, false] {
+                let e = FailureExplainer.locationDenied(nodePaired: paired, nodeFeeding: feeding)
+                XCTAssertFalse(everything(e).lowercased().contains("sharing"))
+                XCTAssertFalse(everything(e).contains("Privacy"))
+            }
         }
-        XCTAssertTrue(FailureExplainer.locationDenied(nodePaired: true, nodeFeeding: true).detail.contains("comes from your node"))
     }
 
     func testSendRefusalsUseThePlannedWording() {

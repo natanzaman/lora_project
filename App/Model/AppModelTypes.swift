@@ -170,6 +170,9 @@ struct Banner: Identifiable, Equatable {
     var actions: [Action] = []
     /// A persistent banner has no dismiss button: it goes away when its cause does.
     var isPersistent: Bool = false
+    /// A close button although persistent; the model remembers the close (memory only) until the
+    /// cause changes. Drawn in the compact layout: title, then short smaller lines.
+    var isClosable: Bool = false
 }
 
 /// "node restarting, about a minute" and the PIN hint, shown while a setup run waits for the reboot.
