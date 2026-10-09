@@ -54,6 +54,8 @@ struct StatusCardView: View {
     var onButton: (() -> Void)?
     var onClose: (() -> Void)?
     @State private var expansion: CardExpansion
+    /// The natural height of the divider and bullets, measured so the block can slide open.
+    @State private var detailsHeight: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(card: StatusCard, buttonDisabled: Bool = false, startExpanded: Bool = false,
@@ -72,7 +74,7 @@ struct StatusCardView: View {
     private var tint: Color { isNote ? .secondary : palette.accent }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             VStack(spacing: 6) {
                 topRow
                 Text(card.title)
@@ -92,26 +94,16 @@ struct StatusCardView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(isNote ? .accentColor : CardPalette.button)
                 .disabled(buttonDisabled)
+                .padding(.top, 8)
             }
-            if expansion.isExpanded {
-                Rectangle().fill(isNote ? Color.secondary.opacity(0.3) : palette.divider).frame(height: 1)
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(card.bullets.enumerated()), id: \.offset) { _, line in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("\u{2022}")
-                            if card.singleLineBullets && !typeSize.isAccessibilitySize {
-                                Text(line).font(.footnote).lineLimit(1).minimumScaleFactor(0.8)
-                            } else {
-                                Text(line).font(.footnote).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                }
-                .foregroundStyle(isNote ? Color.primary : palette.bulletText)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            details
+                .frame(height: expansion.isExpanded ? detailsHeight : 0, alignment: .top)
+                .clipped()
+                .opacity(expansion.isExpanded ? 1 : 0)
                 .accessibilityHidden(true)
-            }
         }
+        .onPreferenceChange(DetailsHeightKey.self) { detailsHeight = $0 }
+        .animation(.easeInOut(duration: 0.22), value: expansion.isExpanded)
         .padding(12)
         .frame(maxWidth: .infinity)
         .background(isNote ? Color.secondary.opacity(0.12) : palette.background, in: RoundedRectangle(cornerRadius: 10))
@@ -120,11 +112,38 @@ struct StatusCardView: View {
         .onTapGesture { toggle() }
     }
 
+    /// The divider and bullets, always in the tree at their natural height; the caller clips them to
+    /// the animated height. The 8 pt gap above is inside, so a collapsed card has no stray space.
+    private var details: some View {
+        VStack(spacing: 8) {
+            Rectangle().fill(isNote ? Color.secondary.opacity(0.3) : palette.divider).frame(height: 1)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(card.bullets.enumerated()), id: \.offset) { _, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\u{2022}")
+                        if card.singleLineBullets && !typeSize.isAccessibilitySize {
+                            Text(line).font(.footnote).lineLimit(1).minimumScaleFactor(0.8)
+                        } else {
+                            Text(line).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .foregroundStyle(isNote ? Color.primary : palette.bulletText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, 8)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(GeometryReader { Color.clear.preference(key: DetailsHeightKey.self, value: $0.size.height) })
+    }
+
     @ViewBuilder private var topRow: some View {
         let icon = Image(systemName: card.symbol).foregroundStyle(tint).accessibilityHidden(true)
         let hint = Text(expansion.hint)
             .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
             .fixedSize(horizontal: false, vertical: true)
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
         if typeSize.isAccessibilitySize {
             // Large text: the hint wraps under the icon instead of squeezing the row.
             VStack(spacing: 2) {
@@ -159,7 +178,12 @@ struct StatusCardView: View {
         expansion.isExpanded ? ([card.title] + card.bullets).joined(separator: ". ") : card.title
     }
 
-    private func toggle() { withAnimation(.easeInOut(duration: 0.2)) { expansion.toggle() } }
+    private func toggle() { expansion.toggle() }
+}
+
+private struct DetailsHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 /// Colors of the red (error) and orange (warning) cards, in one place. System colors adapt to the

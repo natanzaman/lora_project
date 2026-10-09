@@ -11,6 +11,8 @@ struct SetupSection: View {
     @State private var shownPIN: String?
     @State private var hideTask: Task<Void, Never>?
     @State private var confirmApply = false
+    @State private var showGeneratedNotice = false
+    @State private var noticeTask: Task<Void, Never>?
 
     private let pinShownSeconds: UInt64 = 10
 
@@ -38,7 +40,24 @@ struct SetupSection: View {
             Text("Setup changes only the crew's radio settings on the node. Values are never shown, only which settings differ.")
         }
         .onChange(of: scenePhase) { _, phase in if phase != .active { hidePIN() } }
-        .onDisappear { hidePIN() }
+        .onDisappear { hidePIN(); clearGeneratedNotice() }
+        .onChange(of: model.setup) { _, state in if state != .notStarted { clearGeneratedNotice() } }
+    }
+
+    private func clearGeneratedNotice() {
+        noticeTask?.cancel()
+        noticeTask = nil
+        showGeneratedNotice = false
+    }
+
+    /// Memory only; never contains the PIN.
+    private func showNotice() {
+        noticeTask?.cancel()
+        showGeneratedNotice = true
+        noticeTask = Task {
+            try? await Task.sleep(nanoseconds: GeneratedPinNotice.seconds * 1_000_000_000)
+            if !Task.isCancelled { showGeneratedNotice = false }
+        }
     }
 
     // MARK: PIN
@@ -55,6 +74,7 @@ struct SetupSection: View {
                 }
             HStack {
                 Button("Save PIN") {
+                    clearGeneratedNotice()
                     let digits = pinInput
                     Task {
                         pinProblem = await model.savePIN(digits)
@@ -66,10 +86,14 @@ struct SetupSection: View {
                     Task {
                         pinProblem = await model.generatePIN()
                         pinInput = ""
+                        if pinProblem == nil { showNotice() } else { clearGeneratedNotice() }
                     }
                 }
             }
             .buttonStyle(.bordered)
+            if showGeneratedNotice {
+                Text(GeneratedPinNotice.text).font(.footnote).foregroundStyle(.secondary)
+            }
             if let pinProblem {
                 StatusCardView(card: StatusCards.card(for: pinProblem, tone: .error, symbol: "xmark.octagon.fill"))
             }
@@ -133,10 +157,6 @@ struct SetupSection: View {
         }
     }
 
-    private var pinFirstCaption: some View {
-        Text("Save the node's Bluetooth PIN first.").font(.footnote).foregroundStyle(.secondary)
-    }
-
     @ViewBuilder private var setupRows: some View {
         switch model.setup {
         case .notStarted:
@@ -186,16 +206,23 @@ struct SetupSection: View {
         }
     }
 
+    private var gate: (enabled: Bool, caption: SetupCheckGate.Caption?) {
+        SetupCheckGate.evaluate(marked: model.pairedNodeMarked, busy: busy, pinSaved: model.pinSaved)
+    }
+
     private var checkButton: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
+                clearGeneratedNotice()
                 Task { await model.checkNode() }
             } label: {
                 Label("Check node", systemImage: "checklist")
             }
-            .disabled(!model.pinSaved)
-            // Say why it is greyed (P3-15).
-            if !model.pinSaved { pinFirstCaption }
+            .disabled(!gate.enabled)
+            // Say why it is greyed (P3-15): one line only.
+            if let caption = gate.caption {
+                Text(caption.text).font(.footnote).foregroundStyle(.secondary)
+            }
         }
     }
 

@@ -266,6 +266,32 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertNotEqual(StatusCard.Tone.warning, .error)
     }
 
+    func testCheckGate() {
+        var r = SetupCheckGate.evaluate(marked: false, busy: false, pinSaved: true)
+        XCTAssertTrue(r.enabled)
+        XCTAssertNil(r.caption)
+        r = SetupCheckGate.evaluate(marked: true, busy: false, pinSaved: true)
+        XCTAssertFalse(r.enabled)
+        XCTAssertEqual(r.caption, .restartFirst)
+        XCTAssertEqual(r.caption?.text, "Restart the node first (card above), then check.")
+        // No PIN: the PIN caption only, never two lines.
+        r = SetupCheckGate.evaluate(marked: true, busy: false, pinSaved: false)
+        XCTAssertFalse(r.enabled)
+        XCTAssertEqual(r.caption, .savePinFirst)
+        XCTAssertEqual(r.caption?.text, "Save the node's Bluetooth PIN first.")
+        // A busy run is not blocked by the mark rule.
+        r = SetupCheckGate.evaluate(marked: true, busy: true, pinSaved: true)
+        XCTAssertTrue(r.enabled)
+        XCTAssertNil(r.caption)
+    }
+
+    func testGeneratedPinNotice() {
+        XCTAssertEqual(
+            GeneratedPinNotice.text,
+            "New PIN generated. Use \"Check node\" (below) to check and apply the new changes.")
+        XCTAssertEqual(GeneratedPinNotice.seconds, 20)
+    }
+
     func testOnlyTheUnsavedCardHasAButton() {
         XCTAssertNil(StatusCards.cantReachNode.buttonTitle)
         XCTAssertNil(StatusCards.nodeRestarting.buttonTitle)

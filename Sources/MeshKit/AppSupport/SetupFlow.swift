@@ -137,6 +137,34 @@ public struct CardExpansion: Sendable, Equatable {
     public var hint: String { isExpanded ? "Tap to hide" : "Tap for details" }
 }
 
+/// Whether the Setup section's "Check node" button is enabled, and the one grey line under it.
+public enum SetupCheckGate {
+    public enum Caption: Sendable, Equatable {
+        case savePinFirst
+        case restartFirst
+
+        public var text: String {
+            switch self {
+            case .savePinFirst: "Save the node's Bluetooth PIN first."
+            case .restartFirst: "Restart the node first (card above), then check."
+            }
+        }
+    }
+
+    /// No PIN saved wins (one line only); then an unsaved-change mark with no setup run busy.
+    public static func evaluate(marked: Bool, busy: Bool, pinSaved: Bool) -> (enabled: Bool, caption: Caption?) {
+        if !pinSaved { return (false, .savePinFirst) }
+        if marked && !busy { return (false, .restartFirst) }
+        return (true, nil)
+    }
+}
+
+/// How long the "New PIN generated" line stays, at most.
+public enum GeneratedPinNotice {
+    public static let text = "New PIN generated. Use \"Check node\" (below) to check and apply the new changes."
+    public static let seconds: UInt64 = 20
+}
+
 public enum StatusCards {
     public static let restartButton = "Restart and set up"
     /// The setting id the node check lists when the saved PIN is not the node's.

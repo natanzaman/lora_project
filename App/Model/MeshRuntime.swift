@@ -153,6 +153,7 @@ final class MeshRuntime {
         }
         watchBluetooth()
         await loadState()
+        await refreshPinState()  // a stored node's PIN state is known at once, not at the handshake
         await loadInvite()
         await loadMarks()
         await loadStoredQueue()
