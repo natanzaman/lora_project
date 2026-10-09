@@ -14,6 +14,10 @@ Conductor: Claude; the user held the phone and did every physical action. Checkl
 | 1.5 | Swipe-left timestamps | Hidden until swiped. Received text: "Sent 9:07 PM / Received 9:07 PM". Sent text: "Sent 8:50 PM" (B heard it at 20:50:24). Minute resolution only | VERIFIED; F-minute-resolution, F-swipe-anywhere |
 | (text) | A to B (phone text, B as crew peer) | B heard 2 packets from A at 20:50:24 and 20:50:48; text shows Delivered | VERIFIED |
 | (text) | B to phone "retest-1 from B" | B: queued 21:07:55, handedToNode 21:07:55, attempt 2 at 21:08:15, heardOnMesh 21:08:32, delivered 21:08:33 (38 s). Phone: received within 21:07 ("pretty quick", user) | VERIFIED; the 38 s to B's "delivered" is the phone's receipt, not the text |
+| 1.9 | Bluetooth off (Control Center) | Banner at top and node card both: "Bluetooth is off on this phone / Turn it on in Control Center or Settings." No node/USB/PIN text | VERIFIED |
+| 1.10 | Bluetooth on | Reconnect fast the first time (user: "fixed pretty fast"); longer the second time (60 s off). In between the card showed a red "Could not connect to the node. The connection did not come up" with the USB and PIN advice, then Connected | VERIFIED (reconnect); F-transient-connect-error |
+| (text) | B to phone while phone Bluetooth off, "btoff-1 from B" | B: queued 21:25:21, attempt 2 at 21:25:47, delivered 21:25:55; text appeared on the phone (user) | VERIFIED |
+| (text) | Same with 60 s off, "btoff-2 from B" | B: queued 21:27:41, attempts at 21:28:04 and 21:28:54, delivered 21:29:08 (14 s after attempt 3; user turned Bluetooth on about 21:28:40, reconnect took longer). Nothing lost; no relaunch needed | VERIFIED |
 
 ## Findings
 
@@ -22,3 +26,4 @@ Conductor: Claude; the user held the phone and did every physical action. Checkl
 - **F-minute-resolution** (app, minor): DECIDED by the user: no seconds, keep minute resolution. Finer timing for P3-13 comes from the Mac-side logs and from P3-14 (logs). Sent texts still have no delivered time (delivery store keeps sent and updated times only).
 - **Message updates** (user, 2026-10-08): the user wants some changes to the messages, to be specified after the Part 1 to 3 tests; not started.
 - **F-swipe-anywhere** (app, UX, user): the user wants iMessage-style reveal: drag left anywhere on the chat screen to show every message's time at once, not a per-message swipe.
+- **F-transient-connect-error** (app, UX, user): after Bluetooth comes back the card flashes "Could not connect to the node: the connection did not come up" with USB/PIN advice, then recovers by itself. It is misleading (the node is fine). The user also finds "attempting to reconnect" too small and the "could not reconnect" wording alarming. Fix for the app chat: no error card while a reconnect is still being retried or Bluetooth is just starting; show a clear, larger "Reconnecting..." state; show an error only if the link stays down after a set time, with wording that does not blame the node.
