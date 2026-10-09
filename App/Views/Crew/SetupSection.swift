@@ -147,9 +147,18 @@ struct SetupSection: View {
         return false
     }
 
+    /// A check just found differences: the match row would contradict the result.
+    private var setupFoundDifferences: Bool {
+        if case .differences(let ids) = model.setup { return !ids.isEmpty }
+        return false
+    }
+
     @ViewBuilder private var matchRow: some View {
         // A node mark contradicts "set up for your crew" (the red card above says it may hold an unsaved change).
-        if let match = model.crewMatch, !setupRowSaysMatch, !setupNeedsRestart, !model.pairedNodeMarked {
+        if let match = model.crewMatch, MatchRow.isVisible(
+            crewMatch: model.crewMatch, setupSaysMatch: setupRowSaysMatch, needsRestart: setupNeedsRestart,
+            marked: model.pairedNodeMarked, differencesListed: setupFoundDifferences,
+            generatedPinNotApplied: model.generatedPinNotApplied) {
             Label(
                 match ? "This node is set up for your crew" : "This node is not set up for your crew",
                 systemImage: match ? "checkmark.circle" : "exclamationmark.circle")
@@ -218,6 +227,7 @@ struct SetupSection: View {
             } label: {
                 Label("Check node", systemImage: "checklist")
             }
+            .buttonStyle(.bordered)
             .disabled(!gate.enabled)
             // Say why it is greyed (P3-15): one line only.
             if let caption = gate.caption {

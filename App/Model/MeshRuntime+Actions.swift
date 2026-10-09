@@ -83,6 +83,7 @@ extension MeshRuntime {
         persistState()
         model.removeBanner(id: "crew.keyLost")
         await refreshPinState()
+        model.generatedPinNotApplied = false
         model.setup = .notStarted
         model.nodeNeedsSetup = false
         model.removeBanner(id: "node.notConfigured")
@@ -117,9 +118,11 @@ extension MeshRuntime {
     func refreshPinState() async {
         guard let node = pinNode else {
             model.pinSaved = false
+            model.generatedPinNotApplied = false
             return
         }
         model.pinSaved = ((try? await secrets.loadPIN(forNode: node)) ?? nil) != nil
+        if !model.pinSaved { model.generatedPinNotApplied = false }
     }
 
     /// Six digits typed by the user.
@@ -128,7 +131,7 @@ extension MeshRuntime {
         guard digits.count == 6, digits.allSatisfy(\.isASCII), let pin = Int(digits) else {
             return FailureExplainer.explain(NodeConfigError.badPin)
         }
-        return await store(pin: pin, node: node)
+        return await store(pin: pin, node: node, generated: false)
     }
 
     /// Six random digits from the system generator, never the factory 123456.
@@ -137,13 +140,14 @@ extension MeshRuntime {
         var rng = SystemRandomNumberGenerator()
         var pin = Int.random(in: 100_000...999_999, using: &rng)
         while pin == 123_456 { pin = Int.random(in: 100_000...999_999, using: &rng) }
-        return await store(pin: pin, node: node)
+        return await store(pin: pin, node: node, generated: true)
     }
 
-    private func store(pin: Int, node: UInt32) async -> Explanation? {
+    private func store(pin: Int, node: UInt32, generated: Bool) async -> Explanation? {
         do {
             try await secrets.savePIN(pin, forNode: node)
             model.pinSaved = true
+            model.generatedPinNotApplied = generated
             return nil
         } catch {
             return FailureExplainer.explain(error)
@@ -165,6 +169,7 @@ extension MeshRuntime {
 
     /// Check-only: compares and writes nothing. Publishes setting ids, never values.
     func checkNode() async {
+        defer { model.generatedPinNotApplied = false }
         guard let ctx = context, let invite else {
             model.setup = .failed(Explanation(
                 title: "Nothing to check",
@@ -219,6 +224,7 @@ extension MeshRuntime {
     }
 
     private func runApply(_ ctx: RuntimeContext, _ invite: CrewInvite) async {
+        model.generatedPinNotApplied = false
         guard let pin = await currentPIN() else {
             model.setup = .failed(FailureExplainer.explain(NodeConfigError.missingPin))
             return

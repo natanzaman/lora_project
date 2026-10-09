@@ -15,13 +15,17 @@ struct CrewTab: View {
         return nil
     }
 
+    private var restartGate: (enabled: Bool, caption: String?) {
+        RestartButtonGate.evaluate(linkReady: model.link == .ready, pinSaved: model.pinSaved, busy: model.setupBusy)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 List {
                     if let card = unsavedCard {
                         Section {
-                            StatusCardView(card: card, buttonDisabled: !model.pinSaved || model.setupBusy, onButton: {
+                            StatusCardView(card: card, buttonDisabled: !restartGate.enabled, onButton: {
                                 // Never acts at once: the dialog below is the only way to the restart.
                                 confirmRestart = true
                             })
@@ -33,8 +37,8 @@ struct CrewTab: View {
                             } message: {
                                 Text("The node restarts, which takes about a minute. Keep the phone close.")
                             }
-                            if !model.pinSaved, card.buttonTitle != nil {
-                                Text("Save the node's Bluetooth PIN first.").font(.footnote).foregroundStyle(.secondary)
+                            if card.buttonTitle != nil, let caption = restartGate.caption {
+                                Text(caption).font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                     }

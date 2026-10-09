@@ -208,6 +208,50 @@ final class SetupFlowTests: XCTestCase {
         ])
     }
 
+    private func matchRowVisible(
+        crewMatch: Bool? = true, setupSaysMatch: Bool = false, needsRestart: Bool = false, marked: Bool = false,
+        differences: Bool = false, generated: Bool = false
+    ) -> Bool {
+        MatchRow.isVisible(
+            crewMatch: crewMatch, setupSaysMatch: setupSaysMatch, needsRestart: needsRestart, marked: marked,
+            differencesListed: differences, generatedPinNotApplied: generated)
+    }
+
+    func testMatchRowShowsWhenNothingContradictsIt() {
+        XCTAssertTrue(matchRowVisible())
+        XCTAssertTrue(matchRowVisible(crewMatch: false))
+        XCTAssertFalse(matchRowVisible(crewMatch: nil))
+    }
+
+    func testMatchRowHidesAfterGeneratingAPin() {
+        XCTAssertFalse(matchRowVisible(generated: true))
+    }
+
+    func testMatchRowHidesWhenDifferencesListedOrMarked() {
+        XCTAssertFalse(matchRowVisible(differences: true))
+        XCTAssertFalse(matchRowVisible(marked: true))
+        XCTAssertFalse(matchRowVisible(needsRestart: true))
+        XCTAssertFalse(matchRowVisible(setupSaysMatch: true))
+    }
+
+    func testRestartButtonGate() {
+        let notReady = RestartButtonGate.evaluate(linkReady: false, pinSaved: false, busy: false)
+        XCTAssertFalse(notReady.enabled)
+        XCTAssertNil(notReady.caption)
+        let notReadyWithPin = RestartButtonGate.evaluate(linkReady: false, pinSaved: true, busy: false)
+        XCTAssertFalse(notReadyWithPin.enabled)
+        XCTAssertNil(notReadyWithPin.caption)
+        let noPin = RestartButtonGate.evaluate(linkReady: true, pinSaved: false, busy: false)
+        XCTAssertFalse(noPin.enabled)
+        XCTAssertEqual(noPin.caption, "Save the node's Bluetooth PIN first.")
+        let ok = RestartButtonGate.evaluate(linkReady: true, pinSaved: true, busy: false)
+        XCTAssertTrue(ok.enabled)
+        XCTAssertNil(ok.caption)
+        let busy = RestartButtonGate.evaluate(linkReady: true, pinSaved: true, busy: true)
+        XCTAssertFalse(busy.enabled)
+        XCTAssertNil(busy.caption)
+    }
+
     func testNodeTagIsLastFourHexDigitsLowercaseZeroPadded() {
         XCTAssertEqual(StatusCards.nodeTag(0xf1b1_cefe), "cefe")
         XCTAssertEqual(StatusCards.nodeTag(0xABCD), "abcd")
@@ -231,7 +275,7 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertFalse(StatusCards.cantReachNode.isClosable)
         XCTAssertFalse(StatusCards.cantReachNode.singleLineBullets)
         XCTAssertFalse(StatusCards.nodeRestarting.singleLineBullets)
-        XCTAssertFalse(StatusCards.savedPinDiffers(differences: [StatusCards.pinSettingId])!.singleLineBullets)
+        XCTAssertTrue(StatusCards.savedPinDiffers(differences: [StatusCards.pinSettingId])!.singleLineBullets)
     }
 
     func testEveryUnsavedBulletFitsOneLine() {
@@ -321,7 +365,7 @@ final class SetupFlowTests: XCTestCase {
         XCTAssertEqual(card?.title, "Saved PIN differs from the node")
         XCTAssertEqual(card?.tone, .note)
         XCTAssertEqual(card?.bullets, [
-            "The PIN saved on this phone isn't the one on the node yet",
+            "The PIN saved on this phone isn't on the node",
             "Tap Apply to write the saved PIN to the node",
             "Or enter the node's current PIN and tap Save PIN",
         ])

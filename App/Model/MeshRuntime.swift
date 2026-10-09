@@ -502,6 +502,7 @@ final class MeshRuntime {
         model.textsHeldReason = nil
         model.airtime = AirtimeInfo(isRaised: false, pingMinIntervalSecs: 30, line: nil)
         model.pinSaved = false
+        model.generatedPinNotApplied = false
         model.linkNotice = .none
         model.removeBanners(prefix: "node.")
         model.removeBanners(prefix: "guard.")

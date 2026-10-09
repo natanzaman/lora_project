@@ -159,6 +159,31 @@ public enum SetupCheckGate {
     }
 }
 
+/// Whether the "This node is (not) set up for your crew" row shows. Any sign that the node's state
+/// is in doubt or already reported elsewhere hides it, and so does a freshly generated PIN that no
+/// Check or Apply has dealt with yet.
+public enum MatchRow {
+    public static func isVisible(
+        crewMatch: Bool?, setupSaysMatch: Bool, needsRestart: Bool, marked: Bool,
+        differencesListed: Bool, generatedPinNotApplied: Bool
+    ) -> Bool {
+        crewMatch != nil && !setupSaysMatch && !needsRestart && !marked && !differencesListed
+            && !generatedPinNotApplied
+    }
+}
+
+/// Whether the unsaved-change card's Restart button is pressable, and the one grey line under it.
+/// Nothing is pressable or said while the link is not ready; the PIN line only when it is ready.
+public enum RestartButtonGate {
+    public static let savePinCaption = "Save the node's Bluetooth PIN first."
+
+    public static func evaluate(linkReady: Bool, pinSaved: Bool, busy: Bool) -> (enabled: Bool, caption: String?) {
+        if !linkReady { return (false, nil) }
+        if !pinSaved { return (false, savePinCaption) }
+        return (!busy, nil)
+    }
+}
+
 /// How long the "New PIN generated" line stays, at most.
 public enum GeneratedPinNotice {
     public static let text = "New PIN generated. Use \"Check node\" (below) to check and apply the new changes."
@@ -262,11 +287,11 @@ public enum StatusCards {
         return StatusCard(
             title: "Saved PIN differs from the node",
             bullets: [
-                "The PIN saved on this phone isn't the one on the node yet",
+                "The PIN saved on this phone isn't on the node",
                 "Tap Apply to write the saved PIN to the node",
                 "Or enter the node's current PIN and tap Save PIN",
             ],
-            symbol: "key.fill", tone: .note)
+            symbol: "key.fill", tone: .note, singleLineBullets: true)
     }
 
     /// Any other failure or result as a card: the title, then the detail and each advice line as

@@ -1,4 +1,5 @@
 #if DEBUG
+import MeshKit
 import SwiftUI
 
 /// Buttons for the simulated node's hooks. Only drawn in a simulated run of a Debug build.
@@ -17,6 +18,18 @@ struct DebugPanel: View {
             Text("Debug (simulated)")
         } footer: {
             Text("These talk to the simulated node only.")
+        }
+        Section("Status cards") {
+            StatusCardView(card: StatusCards.thisNodeUnsaved, onButton: {})
+            StatusCardView(card: StatusCards.cantReachNode)
+            StatusCardView(card: StatusCards.nodeRestarting)
+            if let card = StatusCards.savedPinDiffers(differences: [StatusCards.pinSettingId]) {
+                StatusCardView(card: card)
+            }
+            if let problem = FailureExplainer.bluetoothProblem(.poweredOff) {
+                StatusCardView(card: StatusCards.bluetoothProblem(problem, isClosable: true), onClose: {})
+                StatusCardView(card: StatusCards.card(for: problem, tone: .error, symbol: "xmark.octagon.fill"))
+            }
         }
     }
 

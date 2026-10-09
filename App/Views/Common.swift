@@ -54,8 +54,6 @@ struct StatusCardView: View {
     var onButton: (() -> Void)?
     var onClose: (() -> Void)?
     @State private var expansion: CardExpansion
-    /// The natural height of the divider and bullets, measured so the block can slide open.
-    @State private var detailsHeight: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(card: StatusCard, buttonDisabled: Bool = false, startExpanded: Bool = false,
@@ -74,36 +72,36 @@ struct StatusCardView: View {
     private var tint: Color { isNote ? .secondary : palette.accent }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 6) {
-                topRow
-                Text(card.title)
-                    .font(.headline)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(headerLabel)
-            .accessibilityHint("Shows or hides details")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { toggle() }
-            if let title = card.buttonTitle {
-                Button { onButton?() } label: {
-                    Text(title).frame(maxWidth: .infinity)
+        CollapsibleLayout(progress: expansion.isExpanded ? 1 : 0) {
+            VStack(spacing: 0) {
+                VStack(spacing: 6) {
+                    topRow
+                    Text(card.title)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(isNote ? .accentColor : CardPalette.button)
-                .disabled(buttonDisabled)
-                .padding(.top, 8)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(headerLabel)
+                .accessibilityHint("Shows or hides details")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { toggle() }
+                if let title = card.buttonTitle {
+                    Button { onButton?() } label: {
+                        Text(title).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isNote ? .accentColor : CardPalette.button)
+                    .disabled(buttonDisabled)
+                    .padding(.top, 8)
+                }
             }
             details
-                .frame(height: expansion.isExpanded ? detailsHeight : 0, alignment: .top)
-                .clipped()
                 .opacity(expansion.isExpanded ? 1 : 0)
                 .accessibilityHidden(true)
         }
-        .onPreferenceChange(DetailsHeightKey.self) { detailsHeight = $0 }
-        .animation(.easeInOut(duration: 0.22), value: expansion.isExpanded)
+        .clipped()
+        .animation(.easeInOut(duration: 0.32), value: expansion.isExpanded)
         .padding(12)
         .frame(maxWidth: .infinity)
         .background(isNote ? Color.secondary.opacity(0.12) : palette.background, in: RoundedRectangle(cornerRadius: 10))
@@ -112,8 +110,8 @@ struct StatusCardView: View {
         .onTapGesture { toggle() }
     }
 
-    /// The divider and bullets, always in the tree at their natural height; the caller clips them to
-    /// the animated height. The 8 pt gap above is inside, so a collapsed card has no stray space.
+    /// The divider and bullets, always in the tree at their natural height; the layout reveals them
+    /// by `progress` and the container clips. The 8 pt gap above is inside, so a collapsed card has no stray space.
     private var details: some View {
         VStack(spacing: 8) {
             Rectangle().fill(isNote ? Color.secondary.opacity(0.3) : palette.divider).frame(height: 1)
@@ -134,7 +132,6 @@ struct StatusCardView: View {
         }
         .padding(.top, 8)
         .fixedSize(horizontal: false, vertical: true)
-        .background(GeometryReader { Color.clear.preference(key: DetailsHeightKey.self, value: $0.size.height) })
     }
 
     @ViewBuilder private var topRow: some View {
@@ -181,9 +178,34 @@ struct StatusCardView: View {
     private func toggle() { expansion.toggle() }
 }
 
-private struct DetailsHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+/// Two subviews: the header and the details. Its height is the header plus `progress` (0 collapsed,
+/// 1 expanded) times the details' natural height. The details sit below the header; the owner clips.
+private struct CollapsibleLayout: Layout {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let width = ProposedViewSize(width: proposal.width, height: nil)
+        let header = subviews[0].sizeThatFits(width)
+        let details = subviews[1].sizeThatFits(width)
+        return CGSize(
+            width: proposal.width ?? max(header.width, details.width),
+            height: header.height + max(0, min(1, progress)) * details.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let width = ProposedViewSize(width: bounds.width, height: nil)
+        let header = subviews[0].sizeThatFits(width)
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: width)
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + header.height), anchor: .topLeading, proposal: width)
+    }
 }
 
 /// Colors of the red (error) and orange (warning) cards, in one place. System colors adapt to the

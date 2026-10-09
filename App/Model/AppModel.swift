@@ -99,6 +99,9 @@ final class AppModel {
     var crew: CrewSummary?
     var crewMatch: Bool?
     var pinSaved = false
+    /// A PIN was just generated and no Check or Apply has run since: the node cannot have it yet.
+    /// Memory only; never the PIN.
+    var generatedPinNotApplied = false
     var setup: SetupState = .notStarted
     var setupNote: String?
     var setupRequested = false
