@@ -31,6 +31,9 @@ Cards (title; bullets; button):
 
 **Confirm popup.** The card's Restart button opens the existing confirmation dialog ("Restart <node name> and set it up?", message "The node restarts, which takes about a minute. Keep the phone close.", buttons "Restart and set up" and Cancel). Cancel does nothing. The restart-and-set-up action must be reachable only through that confirmation: add a test or a code-level guarantee (one entry point) and say which.
 
+## 2b. Location banner: keep the crew-sharing line (decided by the user, 2026-10-09)
+The closable "Phone location is off" banner (done in P3-15, keep its layout) gets a third short line in the two variants where a node is paired (node feeding the dot, and node not feeding): "Your node still shares your position with the crew." (drop the earlier "whenever it has a GPS fix" tail to keep it short; the exact line is in `FailureExplainer`). Not in the no-node variant. Update the tests that pin the banner text.
+
 ## 3. Report (for R5 on the phone)
 Say in the report whether the Restart button is now visible without "Check node" after a mark, and whether the "set up for your crew" row is hidden.
 
