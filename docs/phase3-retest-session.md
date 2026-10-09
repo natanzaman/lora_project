@@ -1,0 +1,23 @@
+# Phase 3 retest session (build a382ae0, 2026-10-08)
+
+Conductor: Claude; the user held the phone and did every physical action. Checklist: `docs/phase3-retest-checklist.md`. Raw logs: `~/lora_hw_private/phase3b/` (B on USB `/dev/cu.usbmodem1301`, A with the phone). Statuses: VERIFIED / FAILED / UNVERIFIED. Times are Mac wall time unless stated. Crew `fm2bf661da` (throwaway), joined from a Mac-shown QR (deleted after).
+
+## Part 1 so far
+
+| # | Step | Observed | Status |
+| --- | --- | --- | --- |
+| 1.1 | Leave old crew, join `fm2bf661da` by QR | joined | VERIFIED |
+| (setup) | Node card | "This node is set up for your crew", but "Check node" greyed: no saved PIN on the phone (lost on the first run's leave). Generated a new PIN: 1 difference, restart, back to Done. No iOS PIN prompt and no notice after the PIN change (again) | VERIFIED; F-check-disabled-no-reason |
+| 1.2 | Share | Button highlights like pressed; no share sheet, nothing opens, invite stays visible | FAILED; F-share-nothing |
+| 1.3 | Copy link, paste on phone | pasted within 60 s; nothing after 70 s | VERIFIED |
+| 1.4 | Paste on the Mac after Copy | did not paste (local-only) | VERIFIED |
+| 1.5 | Swipe-left timestamps | Hidden until swiped. Received text: "Sent 9:07 PM / Received 9:07 PM". Sent text: "Sent 8:50 PM" (B heard it at 20:50:24). Minute resolution only | VERIFIED; F-minute-resolution, F-swipe-anywhere |
+| (text) | A to B (phone text, B as crew peer) | B heard 2 packets from A at 20:50:24 and 20:50:48; text shows Delivered | VERIFIED |
+| (text) | B to phone "retest-1 from B" | B: queued 21:07:55, handedToNode 21:07:55, attempt 2 at 21:08:15, heardOnMesh 21:08:32, delivered 21:08:33 (38 s). Phone: received within 21:07 ("pretty quick", user) | VERIFIED; the 38 s to B's "delivered" is the phone's receipt, not the text |
+
+## Findings
+
+- **F-share-nothing** (app, bug): `ShareLink` in `InviteReveal` does nothing on the phone (not a hide-on-inactive problem). Fix: present `UIActivityViewController` through UIKit; try in the Simulator first.
+- **F-check-disabled-no-reason** (app, minor): "Check node" is disabled with no saved PIN and says nothing about why.
+- **F-minute-resolution** (app, minor): timestamps need seconds for P3-13 (and sent texts have no delivered time; delivery store keeps sent and updated times only).
+- **F-swipe-anywhere** (app, UX, user): the user wants iMessage-style reveal: drag left anywhere on the chat screen to show every message's time at once, not a per-message swipe.
