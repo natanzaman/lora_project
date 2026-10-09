@@ -292,6 +292,7 @@ extension MeshRuntime {
             model.status = StatusSummary.make(
                 session: .stopped, me: nil, myNode: nil, active: activeSource, crewMatch: nil, nowMs: now)
             model.crewMatch = nil
+            applyLocationPermission(nil)
             return
         }
         let match = await ctx.session.crewMatchHolds()
@@ -300,7 +301,7 @@ extension MeshRuntime {
         model.status = StatusSummary.make(
             session: ctx.sessionState, me: me, myNode: ctx.myNode, active: activeSource, crewMatch: match, nowMs: now)
         model.crewMatch = match
-        model.locationSource = model.status?.locationSource ?? "none"
+        applyLocationPermission(ctx)
         if match == true {
             model.nodeNeedsSetup = false
             model.removeBanner(id: "node.notConfigured")
@@ -328,6 +329,33 @@ extension MeshRuntime {
         refreshMyLocationAge()
     }
 
+    /// P3-12: with the phone's location refused, "Source in use" must not say "phone", and a banner
+    /// points to Settings while the phone's position would be the one wanted (the node is not
+    /// feeding the dot). Run on every status refresh, so coming back from Settings clears it.
+    func applyLocationPermission(_ ctx: RuntimeContext?) {
+        let denied = !services.mode.isSimulated && LocationPermission.isDenied()
+        var nodeReady = false
+        if let ctx, case .ready = ctx.sessionState { nodeReady = true }
+        // With the phone refused, the node feeds the dot whatever the preference says.
+        let feeding = nodeReady && (appState.locationPreference == .node || denied)
+        let source = LocationSourceText.sourceInUse(active: activeSource, phoneDenied: denied, nodeFeeding: feeding)
+        model.locationDenied = denied
+        model.locationSource = source
+        model.status?.locationSource = source
+        if denied {
+            let explanation = FailureExplainer.locationDenied(
+                nodePaired: appState.pairedPeripheralId != nil, nodeFeeding: feeding)
+            model.setBanner(Banner(
+                id: "location.denied", kind: .warning, explanation: explanation, isPersistent: true))
+        } else {
+            model.removeBanner(id: "location.denied")
+        }
+        // The choice (or return) of the phone's permission changes which source can work: rebuild.
+        if denied != selectorBuiltDenied, appState.locationPreference == .phone, ctx != nil {
+            Task { await restartLocation() }
+        }
+    }
+
     /// Re-derives everything that shows a relative time. Cheap; the views call it every few seconds.
     func refresh() async {
         rebuildConversation()
@@ -338,7 +366,10 @@ extension MeshRuntime {
 
     func makeSelector(session: Session?) async -> LocationSourceSelector {
         let phone = PhoneLocationSource(provider: services.phone)
-        if let session, appState.locationPreference == .node {
+        let denied = !services.mode.isSimulated && LocationPermission.isDenied()
+        selectorBuiltDenied = denied
+        // Phone chosen but refused: use the node's position for the dot (P3-12 fallback).
+        if let session, appState.locationPreference == .node || denied {
             let node = NodeLocationSource(
                 positions: { await session.positions() }, myNodeNum: { await session.myNode()?.nodeNum })
             return LocationSourceSelector(

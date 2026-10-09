@@ -100,11 +100,16 @@ private struct PairedNode: View {
                 Image(systemName: model.link.systemImage).accessibilityHidden(true)
                 VStack(alignment: .leading) {
                     Text(model.pairedNodeName ?? "Node").font(.headline)
-                    Text(model.link.summary).font(.subheadline).foregroundStyle(.secondary)
+                    if model.bluetoothProblem == nil {
+                        Text(model.link.summary).font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
             }
             .accessibilityElement(children: .combine)
-            if case .failed(let explanation) = model.link {
+            if let problem = model.bluetoothProblem {
+                // The phone's radio is the cause: do not talk about the node, USB or the PIN (P3-12).
+                ExplanationView(explanation: problem)
+            } else if case .failed(let explanation) = model.link {
                 ExplanationView(explanation: explanation)
             } else if let problem = model.linkProblem {
                 ExplanationView(explanation: problem)

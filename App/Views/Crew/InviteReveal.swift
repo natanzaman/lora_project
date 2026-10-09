@@ -1,4 +1,7 @@
+import MeshKit
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 /// "Show invite": the invite link is a secret, so it is hidden until the user asks. It shows while
 /// the "Hold to show" button is held, or for 30 s after a tap, and hides when the app goes
@@ -10,6 +13,7 @@ struct InviteReveal: View {
     @State private var sticky = false
     @State private var holding = false
     @State private var unavailable = false
+    @State private var copied = false
     @State private var task: Task<Void, Never>?
 
     private let autoHideSeconds: UInt64 = 30
@@ -23,6 +27,15 @@ struct InviteReveal: View {
                 Text(invite)
                     .font(.caption.monospaced())
                     .privacySensitive()
+                HStack {
+                    Button(copied ? "Copied" : "Copy link") { copy(invite) }
+                        .buttonStyle(.bordered)
+                    ShareLink(item: invite) { Label("Share", systemImage: "square.and.arrow.up") }
+                        .buttonStyle(.bordered)
+                }
+                Text(InvitePasteboardPolicy.footnote)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 Text("Hides by itself after 30 seconds.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -73,7 +86,18 @@ struct InviteReveal: View {
         }
     }
 
+    /// Local-only and expiring (P3-10): no Universal Clipboard, gone after a minute. The link is
+    /// handed to the pasteboard and nowhere else; it is never logged.
+    private func copy(_ text: String) {
+        let policy = InvitePasteboardPolicy(now: Date())
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: text]],
+            options: [.localOnly: policy.localOnly, .expirationDate: policy.expirationDate])
+        copied = true
+    }
+
     private func hide() {
+        copied = false
         task?.cancel()
         task = nil
         invite = nil

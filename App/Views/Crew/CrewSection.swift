@@ -69,7 +69,7 @@ struct CrewSection: View {
         .confirmationDialog("Leave this crew?", isPresented: $confirmLeave, titleVisibility: .visible) {
             Button("Leave crew", role: .destructive) { Task { await model.leaveCrew() } }
         } message: {
-            Text("This removes the invite, the saved Bluetooth PIN and the crew's texts from this phone.")
+            Text("This removes the invite and the crew's texts from this phone. The saved Bluetooth PIN stays on the phone, and the node keeps its PIN.")
         }
         .sheet(isPresented: $showScanner) {
             ScannerSheet(note: scannerNote) { code in

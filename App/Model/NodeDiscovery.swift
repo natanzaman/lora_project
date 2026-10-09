@@ -11,6 +11,9 @@ struct DiscoveredNode: Sendable, Equatable {
 /// How the runtime finds and reaches nodes. One implementation talks CoreBluetooth, the other a
 /// `SimulatedNode`, so the model above is identical in both worlds.
 protocol NodeDiscovery: AnyObject, Sendable {
+    /// The phone's Bluetooth state, the current one first, then every change. nil when there is no
+    /// radio to watch (a simulated run).
+    func bluetoothStates() -> AsyncStream<BLECentralState>?
     /// Waits until Bluetooth is usable. Throws `BLEError.unavailable` when it is off or not allowed.
     func waitUntilReady() async throws
     /// Advertisements until the consumer stops iterating; repeats report signal changes.
@@ -29,6 +32,7 @@ protocol NodeDiscovery: AnyObject, Sendable {
 }
 
 extension NodeDiscovery {
+    func bluetoothStates() -> AsyncStream<BLECentralState>? { nil }
     func crewChanged(id: String, crew: CrewKey?) {}
 }
 
@@ -72,6 +76,8 @@ final class BLENodeDiscovery: NodeDiscovery, @unchecked Sendable {
     init() {
         central = CoreBluetoothCentral(restoreIdentifier: Self.restoreIdentifier)
     }
+
+    func bluetoothStates() -> AsyncStream<BLECentralState>? { central.stateUpdates() }
 
     func waitUntilReady() async throws {
         try await central.waitUntilPoweredOn(timeoutMs: 30_000)

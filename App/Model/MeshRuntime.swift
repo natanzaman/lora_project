@@ -116,10 +116,13 @@ final class MeshRuntime {
     var selector: LocationSourceSelector?
     var locationTasks: [Task<Void, Never>] = []
     var locationGeneration = 0
+    /// Whether the phone's location was refused when the selector was built (P3-12 fallback to the node).
+    var selectorBuiltDenied = false
     var activeSource: LocationSourceSelector.Active = .none
     var lastFix: LocationFix?
 
     var saveTail: Task<Void, Never>?
+    var bluetoothTask: Task<Void, Never>?
 
     init(model: AppModel, services: Services) {
         self.model = model
@@ -141,6 +144,7 @@ final class MeshRuntime {
         } catch {
             model.report(error, id: "storage.prepare", kind: .error, persistent: true)
         }
+        watchBluetooth()
         await loadState()
         await loadInvite()
         await loadMarks()
@@ -438,8 +442,28 @@ final class MeshRuntime {
         services.discovery.release(id: ctx.nodeID)
     }
 
+    /// Mirrors the phone's Bluetooth state into the model, and into one banner while it is off or
+    /// not allowed (P3-12). A simulated run has no radio to watch.
+    func watchBluetooth() {
+        guard bluetoothTask == nil, let states = services.discovery.bluetoothStates() else { return }
+        bluetoothTask = Task { [weak self] in
+            for await state in states {
+                guard let self, !Task.isCancelled else { return }
+                self.model.bluetoothState = state
+                if let problem = self.model.bluetoothProblem {
+                    self.model.setBanner(Banner(
+                        id: "bluetooth.state", kind: .warning, explanation: problem, isPersistent: true), first: true)
+                } else {
+                    self.model.removeBanner(id: "bluetooth.state")
+                }
+            }
+        }
+    }
+
     /// Stops everything (app teardown, tests of the model).
     func stop() async {
+        bluetoothTask?.cancel()
+        bluetoothTask = nil
         stopScan()
         if let ctx = context {
             context = nil
@@ -604,7 +628,7 @@ final class MeshRuntime {
             StorageItem(
                 title: "Crew invite and node PIN",
                 location: "iOS Keychain, this device only" + place,
-                detail: "Never in a file or a log, not synced to iCloud and not restored to another device. Shown only when you ask."),
+                detail: "Never in a file or a log, not synced to iCloud and not restored to another device. Shown only when you ask. Leaving the crew removes the invite; the node PIN stays."),
             StorageItem(
                 title: "Crew name, paired node, received texts",
                 location: "app-state.json in the app's private storage" + place,

@@ -49,19 +49,48 @@ public enum FailureExplainer {
 
     // MARK: Bluetooth
 
+    /// P3-12: said the same way on the node card, the banner and the scan list.
+    public static let bluetoothOff = Explanation(
+        title: "Bluetooth is off on this phone", detail: "Turn it on in Control Center or Settings.")
+    public static let bluetoothUnauthorized = Explanation(
+        title: "Bluetooth is not allowed for this app", detail: "Allow Bluetooth for this app in Settings.")
+    /// Location permission refused or restricted (P3-12). The node can still supply the position.
+    public static let locationDenied = Explanation(
+        title: "Location is off for this app", detail: "Turn it on in Settings > Privacy.")
+
+    /// Same refusal, said with what the node does meanwhile: the node's own GPS keeps sharing the
+    /// crew position whatever the phone's permission is. `nodeFeeding`: the node is also what the
+    /// user's own map dot shows.
+    public static func locationDenied(nodePaired: Bool, nodeFeeding: Bool) -> Explanation {
+        guard nodePaired else { return locationDenied }
+        let shares = "Your node still shares your position with the crew whenever it has a GPS fix."
+        let turnOn = "Turn on the phone's location in Settings > Privacy to use it instead."
+        return nodeFeeding
+            ? Explanation(
+                title: "Phone location is off",
+                detail: "Your map position comes from your node. \(shares) \(turnOn)")
+            : Explanation(
+                title: "Phone location is off",
+                detail: "\(shares) Turn on the phone's location in Settings > Privacy to see yourself on the map without the node.")
+    }
+
+    /// What to tell the user about the phone's Bluetooth right now; nil while it works or is just
+    /// starting (`unknown`, `resetting`), so a normal launch shows no warning.
+    public static func bluetoothProblem(_ state: BLECentralState) -> Explanation? {
+        switch state {
+        case .poweredOff, .unauthorized, .unsupported: explain(BLEError.unavailable(state))
+        case .poweredOn, .unknown, .resetting: nil
+        }
+    }
+
     public static func explain(_ error: BLEError) -> Explanation {
         switch error {
         case .unavailable(let state):
             switch state {
             case .unauthorized:
-                return Explanation(
-                    title: "Bluetooth is not allowed for this app",
-                    detail: "The app needs Bluetooth to talk to your node.",
-                    advice: ["Open Settings, then Privacy and Security, then Bluetooth, and allow this app"])
+                return bluetoothUnauthorized
             case .poweredOff:
-                return Explanation(
-                    title: "Bluetooth is off", detail: "The app needs Bluetooth to talk to your node.",
-                    advice: ["Turn Bluetooth on in Control Center or Settings"])
+                return bluetoothOff
             case .unsupported:
                 return Explanation(
                     title: "Bluetooth is not available on this device",

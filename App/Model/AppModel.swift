@@ -18,6 +18,10 @@ import Observation
 //   link, linkProblem                  `.notPaired/.connecting/.handshaking/.ready/.reconnecting(attempt)/
 //                                      .failed(Explanation)`. `linkProblem` explains why a reconnect keeps
 //                                      failing (Bluetooth off, pairing, PIN).
+//   bluetoothState, bluetoothProblem   The phone's Bluetooth radio; `bluetoothProblem` is non-nil (and says
+//                                      "Bluetooth is off on this phone ..." or "Allow Bluetooth ...") while it is
+//                                      off, not allowed or unsupported: show it instead of node/USB/PIN text.
+//   locationDenied                     The phone's location permission is refused or restricted.
 //   pairedNodeName, pairedNodeNum      The remembered node (survives relaunch).
 //   crew                               nil, or name + key id (8 hex digits) + `keyLost` ("crew key lost,
 //                                      join again": the Keychain no longer has the invite).
@@ -56,7 +60,8 @@ import Observation
 //   createCrew(name:confirmLeaving:) / joinCrew(link:confirmLeaving:)
 //                                              -> `.done`, `.needsConfirmation(unfinishedTexts)` (ask, then
 //                                                 call again with `confirmLeaving: true`) or `.failed`.
-//   leaveCrew()                                Removes invite, PINs and the crew's texts from the phone.
+//   leaveCrew()                                Removes the invite and the crew's texts from the phone. Saved node
+//                                              PINs stay (the node keeps its PIN, P3-11).
 //   revealInvite() -> String?                  The invite link, for the moment the user asks. Never keep it.
 //   checkNode() / applyNode(confirming:)       Check first; apply only with the ids the model is showing.
 //   applyUnconfirmedNode()                     Only from `.needsRestart`: restarts the node and sets it up.
@@ -86,6 +91,8 @@ final class AppModel {
     var scanList: [NodeListing] = []
     var link: LinkState = .notPaired
     var linkProblem: Explanation?
+    var bluetoothState: BLECentralState = .unknown
+    var locationDenied = false
     var pairedNodeName: String?
     var pairedNodeNum: UInt32?
     var crew: CrewSummary?
@@ -128,6 +135,9 @@ final class AppModel {
         if !launch.simulated { model.ble = BLENodeDiscovery() }
         return model
     }()
+
+    /// Why the phone cannot use Bluetooth, nil while it can (or is still starting).
+    var bluetoothProblem: Explanation? { FailureExplainer.bluetoothProblem(bluetoothState) }
 
     var isSimulated: Bool { mode.isSimulated }
     var modeBanner: String? { isSimulated ? "SIMULATED NODE" : nil }
@@ -238,9 +248,12 @@ final class AppModel {
 
     // MARK: Written by the runtime
 
-    func setBanner(_ banner: Banner) {
+    /// `first`: a new banner goes on top, so the collapsed stack shows it (the radio being off).
+    func setBanner(_ banner: Banner, first: Bool = false) {
         if let i = messages.firstIndex(where: { $0.id == banner.id }) {
             messages[i] = banner
+        } else if first {
+            messages.insert(banner, at: 0)
         } else {
             messages.append(banner)
         }

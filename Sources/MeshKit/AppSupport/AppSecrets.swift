@@ -77,6 +77,12 @@ public struct AppSecrets: Sendable, CustomStringConvertible, CustomDebugStringCo
         try await store.set(Data(Self.encodeIndex(try await pinNodes().subtracting([node])).utf8), for: Self.indexAccount)
     }
 
+    /// Leaving a crew (P3-11): only the invite goes. The node keeps its PIN when the app leaves, and
+    /// after a forgotten Bluetooth bond a fresh pairing needs it, so the saved PINs stay.
+    public func removeInvite() async throws {
+        try await store.remove(Self.inviteAccount)
+    }
+
     /// The invite and every PIN saved through this type (the store has no listing, so an index of
     /// node numbers, which are not secret, is kept next to them).
     public func removeAll() async throws {

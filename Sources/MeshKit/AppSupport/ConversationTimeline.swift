@@ -96,10 +96,13 @@ public struct ConversationItem: Sendable, Equatable {
     public var hopsAway: Int?
     /// Outbound rows only.
     public var delivery: DeliveryPresentation?
+    /// Inbound rows only: when this phone got it (`sentAtMs` is the sender's clock).
+    public var receivedAtMs: Int64?
 
     public init(
         direction: ConversationDirection, node: UInt32?, senderName: String?, msgId: UInt64, text: String,
-        sentAtMs: Int64, hopsAway: Int? = nil, delivery: DeliveryPresentation? = nil
+        sentAtMs: Int64, hopsAway: Int? = nil, delivery: DeliveryPresentation? = nil,
+        receivedAtMs: Int64? = nil
     ) {
         self.direction = direction
         self.node = node
@@ -109,6 +112,19 @@ public struct ConversationItem: Sendable, Equatable {
         self.sentAtMs = sentAtMs
         self.hopsAway = hopsAway
         self.delivery = delivery
+        self.receivedAtMs = receivedAtMs
+    }
+
+    /// The lines shown when the row is swiped left (P3-10): "Sent 14:05", and for a received text
+    /// also "Received 14:07". Local time in the phone's clock style. The delivery store keeps no
+    /// time per state, so an outbound row has the sent time only.
+    public func timeLines(nowMs: Int64, timeZone: TimeZone = .current, locale: Locale = .current) -> [String] {
+        var lines = ["Sent " + PresentationFormat.messageTime(ms: sentAtMs, nowMs: nowMs, timeZone: timeZone, locale: locale)]
+        if let receivedAtMs {
+            lines.append("Received " + PresentationFormat.messageTime(
+                ms: receivedAtMs, nowMs: nowMs, timeZone: timeZone, locale: locale))
+        }
+        return lines
     }
 }
 
@@ -137,7 +153,8 @@ public enum ConversationTimeline {
             rows.append(ConversationItem(
                 direction: .inbound, node: t.fromNode,
                 senderName: nameFor(t.fromNode) ?? PresentationFormat.nodeId(t.fromNode),
-                msgId: t.msgId, text: t.text, sentAtMs: t.sentAtMs, hopsAway: t.hopsAway))
+                msgId: t.msgId, text: t.text, sentAtMs: t.sentAtMs, hopsAway: t.hopsAway,
+                receivedAtMs: t.receivedAtMs))
         }
         return rows.sorted { a, b in
             if a.sentAtMs != b.sentAtMs { return a.sentAtMs < b.sentAtMs }

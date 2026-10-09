@@ -62,6 +62,26 @@ final class AppSecretsTests: XCTestCase {
         XCTAssertNil(invite)
     }
 
+    /// P3-11: leaving a crew drops the invite only; the node keeps its PIN, so the phone does too.
+    func testRemoveInviteKeepsEveryPIN() async throws {
+        let store = InMemorySecretStore()
+        let secrets = AppSecrets(store: store)
+        try await secrets.saveInvite(invite())
+        try await secrets.savePIN(digits, forNode: 1)
+        try await secrets.savePIN(digits + 1, forNode: 2)
+        try await secrets.removeInvite()
+        let invite = try await secrets.loadInvite()
+        XCTAssertNil(invite)
+        let a = try await secrets.loadPIN(forNode: 1)
+        let b = try await secrets.loadPIN(forNode: 2)
+        XCTAssertEqual(a, digits)
+        XCTAssertEqual(b, digits + 1)
+        // The index survives too, so a later removeAll still finds the PINs.
+        try await secrets.removeAll()
+        let accounts = await store.accounts()
+        XCTAssertTrue(accounts.isEmpty, "\(accounts)")
+    }
+
     func testCorruptStoredValuesThrowCorrupt() async throws {
         let store = InMemorySecretStore()
         let secrets = AppSecrets(store: store)

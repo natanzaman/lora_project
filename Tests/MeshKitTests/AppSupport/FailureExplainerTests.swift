@@ -78,6 +78,44 @@ final class FailureExplainerTests: XCTestCase {
         XCTAssertTrue(everything(FailureExplainer.explain(BLEError.unavailable(.unauthorized))).contains("Settings"))
     }
 
+    func testBluetoothOffAndDeniedWording() {
+        let off = FailureExplainer.explain(BLEError.unavailable(.poweredOff))
+        XCTAssertEqual(off.title + ". " + off.detail, "Bluetooth is off on this phone. Turn it on in Control Center or Settings.")
+        XCTAssertTrue(off.advice.isEmpty)
+        let denied = FailureExplainer.explain(BLEError.unavailable(.unauthorized))
+        XCTAssertEqual(denied.detail, "Allow Bluetooth for this app in Settings.")
+        for text in [everything(off), everything(denied)] {
+            for word in ["USB", "PIN", "node"] { XCTAssertFalse(text.contains(word), text) }
+        }
+    }
+
+    func testBluetoothProblemOnlyForStatesTheUserCanFix() {
+        XCTAssertEqual(FailureExplainer.bluetoothProblem(.poweredOff), FailureExplainer.bluetoothOff)
+        XCTAssertEqual(FailureExplainer.bluetoothProblem(.unauthorized), FailureExplainer.bluetoothUnauthorized)
+        XCTAssertNotNil(FailureExplainer.bluetoothProblem(.unsupported))
+        for ok: BLECentralState in [.poweredOn, .unknown, .resetting] {
+            XCTAssertNil(FailureExplainer.bluetoothProblem(ok))
+        }
+    }
+
+    func testLocationDeniedWording() {
+        let e = FailureExplainer.locationDenied
+        XCTAssertEqual(e.title + ". " + e.detail, "Location is off for this app. Turn it on in Settings > Privacy.")
+    }
+
+    func testLocationDeniedSaysTheNodeStillSharesWhenOneIsPaired() {
+        let none = FailureExplainer.locationDenied(nodePaired: false, nodeFeeding: false)
+        XCTAssertEqual(none.title, FailureExplainer.locationDenied.title)
+        XCTAssertFalse(none.detail.contains("node"))
+        for feeding in [true, false] {
+            let e = FailureExplainer.locationDenied(nodePaired: true, nodeFeeding: feeding)
+            XCTAssertEqual(e.title, "Phone location is off")
+            XCTAssertTrue(e.detail.contains("Your node still shares your position with the crew"))
+            XCTAssertTrue(e.detail.contains("Settings > Privacy"))
+        }
+        XCTAssertTrue(FailureExplainer.locationDenied(nodePaired: true, nodeFeeding: true).detail.contains("comes from your node"))
+    }
+
     func testSendRefusalsUseThePlannedWording() {
         let crew = FailureExplainer.explain(PacketSendError.notConfiguredForCrew)
         XCTAssertTrue(crew.detail.contains("This node is not set up for your crew yet: join the crew to configure it"))

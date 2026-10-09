@@ -92,6 +92,8 @@ final class ConversationTimelineTests: XCTestCase {
         XCTAssertEqual(items.map(\.text), ["m10", "hi", "other node same id", "m20", "tie", "m30"])
         XCTAssertEqual(items[1].senderName, "Ann")
         XCTAssertEqual(items[1].hopsAway, 2)
+        XCTAssertEqual(items[1].receivedAtMs, 1_600)
+        XCTAssertNil(items[0].receivedAtMs)
         XCTAssertEqual(items[2].senderName, "!0000000b")
         XCTAssertEqual(items[0].direction, .outbound)
         XCTAssertEqual(items[0].node, 0xF)

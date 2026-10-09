@@ -71,7 +71,8 @@ extension MeshRuntime {
         // Before the files go: stopping the engine saves its queue. The link stays up.
         if let ctx = context { await detachCrew(from: ctx) }
         do {
-            try await secrets.removeAll()
+            // P3-11: the node keeps its PIN when the app leaves, so the saved PINs stay on the phone.
+            try await secrets.removeInvite()
         } catch {
             model.report(error, id: "crew.leave", kind: .error, persistent: false)
         }
@@ -81,7 +82,7 @@ extension MeshRuntime {
         appState = Self.state(appState, crewName: nil, keyId: nil, clearIncoming: true)
         persistState()
         model.removeBanner(id: "crew.keyLost")
-        model.pinSaved = false
+        await refreshPinState()
         model.setup = .notStarted
         model.nodeNeedsSetup = false
         model.removeBanner(id: "node.notConfigured")

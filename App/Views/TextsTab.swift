@@ -110,10 +110,40 @@ struct TextsTab: View {
 private struct BubbleRow: View {
     let item: ConversationItem
     let heldReason: String?
+    /// How far the row is dragged left; the time shows behind it (P3-10). Hidden otherwise.
+    @State private var drag: CGFloat = 0
+    private let revealWidth: CGFloat = 104
 
     private var outbound: Bool { item.direction == .outbound }
 
+    private var timeText: String {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        return item.timeLines(nowMs: now).joined(separator: "\n")
+    }
+
     var body: some View {
+        ZStack(alignment: .trailing) {
+            Text(timeText)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .opacity(Double(min(1, -drag / revealWidth)))
+                .accessibilityHidden(true)
+            row.offset(x: drag)
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16)
+                .onChanged { value in
+                    // Mostly sideways and to the left; anything else is the list scrolling.
+                    let sideways = abs(value.translation.width) > abs(value.translation.height) * 1.5
+                    drag = sideways && value.translation.width < 0 ? max(value.translation.width, -revealWidth) : 0
+                }
+                .onEnded { _ in withAnimation(.spring(duration: 0.25)) { drag = 0 } }
+        )
+        .accessibilityValue(timeText.replacingOccurrences(of: "\n", with: ", "))
+    }
+
+    private var row: some View {
         HStack {
             if outbound { Spacer(minLength: 40) }
             VStack(alignment: outbound ? .trailing : .leading, spacing: 4) {

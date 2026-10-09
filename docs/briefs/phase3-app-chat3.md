@@ -1,0 +1,18 @@
+# Brief: Phase 3 app chat 3 (implementer, Sonnet, effort medium)
+
+Context: decisions P3-10, P3-11, P3-12 in `decisions.md` (read them first). Standing rules (secrets, SOS never confirmed, no festy_app edits, everything on the phone and offline-capable) are in `CLAUDE.md` and `docs/hardware.md`; do not touch `spec/`, `Package.swift`, `proto/`, `decisions.md`, `plan.md`. Do not commit. Use build folder `.build-impl-1`. Do not run the full gate; run `swift build` and targeted tests (`tools/check.sh --quick <Filter>`), and the orchestrator runs the gate and compiles `App/` (you must also try `xcodebuild` for the demo app scheme if it works headless; report if not).
+
+Files you may create or edit: `App/Views/Crew/CrewSection.swift`, `App/Views/Crew/InviteReveal.swift`, `App/Views/TextsTab.swift`, `App/Views/BannerView.swift`, `App/Views/Crew/NodeSection.swift`, `App/Model/*`, `Sources/MeshKit/AppSupport/*` (new pure helpers), `Sources/MeshKit/Transport/BLE/CoreBluetoothCentral.swift` and `BLECentral.swift` (Bluetooth state signal only), tests for each new helper, and the existing tests that pin changed strings.
+
+## Work
+
+1. **Invite copy/share (P3-10).** In the invite reveal: add "Copy link" (UIPasteboard item, `localOnly: true`, `expirationDate` now + 60 s) and a `ShareLink` for the invite link. The QR stays for camera scanning; the link text itself stays unselectable. Footnote under the buttons, short: "Copy works on this phone only and clears after a minute. To send it to your Mac, use Share (AirDrop)." Pure helper for the pasteboard options so it is unit tested (60 s, local-only). Never log the link.
+2. **Message timestamps (P3-10, F-timestamps).** Hidden by default; swiping a message row left reveals its time (sent, and for sent texts the time of each delivery state if the receipts store has it; otherwise just the sent/received time). Format via `PresentationFormat` (new pure function, tested; local time, 24 h or system setting). If the swipe cannot be done on the existing list without restructuring, report and stop that item.
+3. **Leave dialog (P3-11).** Reword the "Leave this crew?" dialog message to say: the saved node PIN stays on the phone, and the node keeps its PIN. Do NOT change what leaving deletes (invite, delivery file, received texts stay as P3-2). Change nothing that leaving does; verify with the existing leave tests that the PIN is no longer deleted on leave, so the code change is: leaving must NOT remove node PINs. Add/adjust a test that pins this. Report if removing the PIN deletion touches more than `leaveCrew` and the secret store.
+4. **Bluetooth off and location denied wording (P3-12).** Expose a Bluetooth state (`poweredOn`/off/unauthorized/unsupported) from `CoreBluetoothCentral` to the app model; when off or unauthorized the node card and banner say "Bluetooth is off on this phone. Turn it on in Control Center or Settings." (unauthorized: "Allow Bluetooth for this app in Settings."), not the node/USB/PIN text. With location denied: the banner says "Location is off for this app. Turn it on in Settings > Privacy." and the "Source in use" row switches to "node" (or "none") instead of staying on "phone". Wording goes through `FailureExplainer` with tests.
+
+## Not in scope
+P3-13 (slow read after kill, late text): do not change behavior; only make sure the new timestamps do not alter delivery code. Do not add network or cloud features.
+
+## Done when
+`swift build` 0 warnings, targeted tests pass, and you report: files changed, tests added, what you could not do, any question for the orchestrator. Do not decide questions yourself.
