@@ -49,3 +49,16 @@ Conductor: Claude; the user held the phone and did every physical action. Checkl
 - **F-restart-button-hidden** (app, UX bug): after a force-quit during Apply the red card says to use "Restart the node and set it up" below, but the button only appears after the user taps "Check node", and the row above it still says "This node is set up for your crew" (contradicts the card; the F-stale-status fix only hid it in the needs-restart state). Fix: when a node mark exists, show the Restart button at once and hide the "set up" row. The red card's title and body also repeat the same sentence.
 - **F-slow-read-after-kill (P3-13):** not reproduced (1 attempt, force-quit about 5 s into Apply, reopen after about 10 s: quick reconnect, no stall). Stays open: the first run's stall may need a longer kill window or a node that is still mid-restart; no node-side log (a node booted with USB attached cannot do BLE).
 - **F-no-reprompt (again):** a PIN change followed by restart never made iOS ask for the new PIN (2 setups + 1 restart-and-set-up this session).
+
+## Retest of ed940fb (P3-15 fixes), 2026-10-08/09
+
+| # | Step | Observed | Status |
+| --- | --- | --- | --- |
+| R1 | Share (text and AirDrop) | Share sheet opens, invite stays; AirDrop to the Mac works. The Mac then reports no application set to open the `festymesh://join` URL (expected: only the phone has the app; for the Mac side the link is saved to a file for `meshctl --crew-file`) | VERIFIED (F-share-nothing fixed) |
+| R2 | Location banner | Compact (title + short lines), closable. Off, on and back to the app, then off again and back to the app: banner returns. Off then on then off without returning to the app: stays closed (user: acceptable) | VERIFIED |
+| R3 | Bluetooth off, then on | Bluetooth banner shows; after turning it on the card says "Reconnecting...", then Connected | VERIFIED |
+| R4 | Node A switched off | "Reconnecting..." at 10 s; at 45 s or more the error block ("Could not connect to the node / The connection did not come up" + advice) appears BELOW the still-visible "Reconnecting..." and is not red; after power-on the whole block is replaced by "Connected" | PARTIAL; F-error-and-reconnecting-together |
+| R5 | Generate PIN, Check node, Apply, force-quit at about 5 s, reopen | Red card "This node may hold an unsaved change" with a title and one other line; whether the Restart button was visible before Check node: not yet reported | PARTIAL |
+
+- **F-error-and-reconnecting-together** (app, UX, user): while the error is due, "Reconnecting..." must disappear and the error block must stand alone, outlined in red. "Reconnecting..." comes back only when the app really starts connecting (handshake), then "Connected". Proposed rule (to confirm): in the error state, ordinary retry attempts do not bring "Reconnecting..." back; a handshake in progress does.
+- **F-card-formatting** (app, UX, user): the text cards (red unsaved-change card, error blocks, setup notes) could be shorter and nicer to read (fewer lines; unclear whether fewer words or smaller text). The user wants to see options, either as Simulator screenshots or mockups, before choosing.
