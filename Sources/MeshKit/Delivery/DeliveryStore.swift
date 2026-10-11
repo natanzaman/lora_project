@@ -8,12 +8,32 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
     public var firstArrivedAtMs: Int64
     /// Latest arrival (duplicates refresh it); drives the debounce.
     public var lastArrivedAtMs: Int64
+    /// Goes out as a `reads` entry (the user has read the text) instead of a `receipts` entry.
+    public var read: Bool
 
-    public init(fromNode: UInt32, msgId: UInt64, firstArrivedAtMs: Int64, lastArrivedAtMs: Int64? = nil) {
+    public init(
+        fromNode: UInt32, msgId: UInt64, firstArrivedAtMs: Int64, lastArrivedAtMs: Int64? = nil,
+        read: Bool = false
+    ) {
         self.fromNode = fromNode
         self.msgId = msgId
         self.firstArrivedAtMs = firstArrivedAtMs
         self.lastArrivedAtMs = lastArrivedAtMs ?? firstArrivedAtMs
+        self.read = read
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fromNode, msgId, firstArrivedAtMs, lastArrivedAtMs, read
+    }
+
+    /// Files from before read receipts have no `read`: a plain receipt.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fromNode = try c.decode(UInt32.self, forKey: .fromNode)
+        msgId = try c.decode(UInt64.self, forKey: .msgId)
+        firstArrivedAtMs = try c.decode(Int64.self, forKey: .firstArrivedAtMs)
+        lastArrivedAtMs = try c.decode(Int64.self, forKey: .lastArrivedAtMs)
+        read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
     }
 }
 
@@ -26,21 +46,26 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
     public var outbound: [OutboundMessage]
     public var pendingReceipts: [PendingReceipt]
     public var replayWindow: ReplayWindow
+    /// Texts a read entry was already sent for, newest last, at most `maxPendingReceipts` (500):
+    /// the "at most one read entry per text" rule must survive a restart (spec 11).
+    public var readPairs: [Receipt]
 
     public init(
         version: Int = DeliverySnapshot.currentVersion,
         outbound: [OutboundMessage] = [],
         pendingReceipts: [PendingReceipt] = [],
-        replayWindow: ReplayWindow = ReplayWindow()
+        replayWindow: ReplayWindow = ReplayWindow(),
+        readPairs: [Receipt] = []
     ) {
         self.version = version
         self.outbound = outbound
         self.pendingReceipts = pendingReceipts
         self.replayWindow = replayWindow
+        self.readPairs = readPairs
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, outbound, pendingReceipts, replayWindow
+        case version, outbound, pendingReceipts, replayWindow, readPairs
     }
 
     /// Stored timestamps must lie in `0..<maxStoredMs` (2^53: exact in a double, far past
@@ -58,6 +83,7 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
         outbound = try c.decode([OutboundMessage].self, forKey: .outbound)
         pendingReceipts = try c.decode([PendingReceipt].self, forKey: .pendingReceipts)
         replayWindow = (try? c.decode(ReplayWindow.self, forKey: .replayWindow)) ?? ReplayWindow()
+        readPairs = try c.decodeIfPresent([Receipt].self, forKey: .readPairs) ?? []
 
         func ms(_ v: Int64) -> Bool { v >= 0 && v < Self.maxStoredMs }
         func count(_ v: Int) -> Bool { v >= 0 && v <= Self.maxStoredCount }

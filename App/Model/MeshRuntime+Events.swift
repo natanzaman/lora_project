@@ -278,14 +278,20 @@ extension MeshRuntime {
         return user.shortName.isEmpty ? nil : user.shortName
     }
 
+    /// The other crew members the phone knows (the Status tab's rows).
+    func crewRows(nowMs: Int64) -> [CrewMemberRow] {
+        guard let ctx = context else { return [] }
+        return CrewMemberRow.rows(
+            nodes: Array(ctx.nodes.values), myNodeNum: ctx.myNum, nowMs: nowMs, nameFor: { self.nameFor($0) })
+    }
+
     func refreshMembers() {
         guard let ctx = context else {
             model.members = []
             return
         }
         let now = clock.nowMs()
-        let rows = CrewMemberRow.rows(
-            nodes: Array(ctx.nodes.values), myNodeNum: ctx.myNum, nowMs: now, nameFor: { self.nameFor($0) })
+        let rows = crewRows(nowMs: now)
         model.members = rows.map { row in
             MemberInfo(
                 nodeNum: row.nodeNum, name: row.name, shortName: row.shortName, lat: row.lat, lng: row.lng,
@@ -311,6 +317,15 @@ extension MeshRuntime {
         ConversationTimeline.items(
             outbound: Array(outbound.values), incoming: appState.incoming,
             myNodeNum: appState.pairedNodeNum, nowMs: nowMs,
+            retryLimits: context?.retryLimits ?? DeliveryRetryLimits(),
+            crewNodes: Set(crewRows(nowMs: nowMs).map(\.nodeNum)), nameFor: { self.nameFor($0) })
+    }
+
+    /// The Message info page for one row as of `nowMs`; nil when its record is gone.
+    func info(for item: ConversationItem, nowMs: Int64) -> MessageInfo? {
+        ConversationTimeline.info(
+            for: item, outbound: Array(outbound.values), incoming: appState.incoming,
+            crew: crewRows(nowMs: nowMs), myNodeNum: appState.pairedNodeNum, nowMs: nowMs,
             retryLimits: context?.retryLimits ?? DeliveryRetryLimits(), nameFor: { self.nameFor($0) })
     }
 

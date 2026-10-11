@@ -119,4 +119,38 @@ final class PayloadLimitTests: XCTestCase {
         await engine.stop()
         await rig.stop()
     }
+
+    func testMaxReplySealsTo212AndTheEngineCapsItAt144() async throws {
+        let rig = await SessionRig.make()
+        await rig.startAndWaitReady()
+        let ref = Receipt(fromNode: 0xFFFF_FFF0, msgId: UInt64.max - 1)
+        let envelope = try cipher.seal(
+            .text(TextMessage(sentAtMs: maxSentAt, text: String(repeating: "a", count: 144), replyTo: ref)), fromNode: rig.ownNum)
+        XCTAssertEqual(envelope.count, 212)
+        for to in [MeshKit.broadcastNode, UInt32(0x77)] {
+            _ = try await rig.session.send(OutgoingPacket(payload: envelope, to: to, wantAck: true))
+        }
+        XCTAssertEqual(rig.sentPackets.map(payloadOf), [envelope, envelope])
+        await rig.stop()
+
+        let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me))
+        await h.startEngine()
+        do {
+            _ = try await h.engine.send(text: String(repeating: "a", count: 145), replyTo: ref)
+            XCTFail("expected invalidText")
+        } catch {
+            XCTAssertEqual(error as? DeliveryError, .invalidText(.invalidBody))
+        }
+        // 145 bytes is fine when it is not a reply.
+        let plain = try await h.engine.send(text: String(repeating: "a", count: 145))
+        let reply = try await h.engine.send(text: String(repeating: "b", count: 144), replyTo: ref)
+        XCTAssertEqual(reply.replyTo, ref)
+        XCTAssertNil(plain.replyTo)
+        let wrote = await h.waitSent(2)
+        XCTAssertTrue(wrote)
+        let texts = await h.sentTexts()
+        XCTAssertEqual(texts.first { $0.msgId == reply.msgId }?.body.replyTo, ref)
+        XCTAssertNil(texts.first { $0.msgId == plain.msgId }?.body.replyTo)
+        await h.engine.stop()
+    }
 }

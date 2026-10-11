@@ -21,6 +21,8 @@ public struct CrewCipher: Sendable {
     public static let maxEnvelopeBytes = min(MeshKit.maxBroadcastPayloadBytes, MeshKit.maxDirectPayloadBytes)
     /// `MAX_TEXT_BYTES` (spec 5): the largest text whose envelope stays at 212 bytes.
     public static let maxTextBytes = 160
+    /// `MAX_REPLY_TEXT_BYTES` (spec 5): a `reply_to` costs up to 16 bytes, so a reply keeps 212.
+    public static let maxReplyTextBytes = 144
     public static let maxReceipts = 10
     public static let maxUidBytes = 64
     public static let maxDisplayNameBytes = 32
@@ -167,16 +169,13 @@ public struct CrewCipher: Sendable {
                 var m = FestyMesh_TextBody()
                 m.sentAtMs = b.sentAtMs
                 m.text = b.text
+                if let reply = b.replyTo { m.replyTo = protoReceipt(reply) }
                 return try m.serializedData()
             case .receipts(let b):
                 var m = FestyMesh_ReceiptsBody()
                 m.sentAtMs = b.sentAtMs
-                m.receipts = b.receipts.map {
-                    var r = FestyMesh_Receipt()
-                    r.fromNode = $0.fromNode
-                    r.msgID = $0.msgId
-                    return r
-                }
+                m.receipts = b.receipts.map(protoReceipt)
+                m.reads = b.reads.map(protoReceipt)
                 return try m.serializedData()
             case .rosterAnnounce(let b):
                 var m = FestyMesh_RosterAnnounceBody()
@@ -189,6 +188,13 @@ public struct CrewCipher: Sendable {
         } catch {
             throw EnvelopeError.invalidBody
         }
+    }
+
+    private static func protoReceipt(_ receipt: Receipt) -> FestyMesh_Receipt {
+        var r = FestyMesh_Receipt()
+        r.fromNode = receipt.fromNode
+        r.msgID = receipt.msgId
+        return r
     }
 
     /// Spec 3.2 via `WireReader`, never SwiftProtobuf's lenient decoder. Every
@@ -204,7 +210,9 @@ public struct CrewCipher: Sendable {
                 switch (f.number, f.value) {
                 case (1, .varint(let v)): b.sentAtMs = Int64(bitPattern: v)
                 case (2, .bytes(let s)): b.text = try WireReader.utf8String(s)
-                case (1, _), (2, _): throw WireViolation(.wireTypeMismatch)
+                // Every occurrence is parsed; the last replaces the earlier ones entirely (3.2 rules 7, 11).
+                case (3, .bytes(let s)): b.replyTo = try parseReceipt(s)
+                case (1, _), (2, _), (3, _): throw WireViolation(.wireTypeMismatch)
                 default: break
                 }
             }
@@ -216,7 +224,8 @@ public struct CrewCipher: Sendable {
                 case (1, .varint(let v)): b.sentAtMs = Int64(bitPattern: v)
                 // Every entry in wire order, duplicates kept (spec 5).
                 case (2, .bytes(let s)): b.receipts.append(try parseReceipt(s))
-                case (1, _), (2, _): throw WireViolation(.wireTypeMismatch)
+                case (3, .bytes(let s)): b.reads.append(try parseReceipt(s))
+                case (1, _), (2, _), (3, _): throw WireViolation(.wireTypeMismatch)
                 default: break
                 }
             }

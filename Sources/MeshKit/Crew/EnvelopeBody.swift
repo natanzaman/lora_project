@@ -28,20 +28,28 @@ public struct Receipt: Sendable, Equatable, Codable {
 public struct TextMessage: Sendable, Equatable, Codable {
     public var sentAtMs: Int64
     public var text: String
+    /// The text this one answers (spec 5). `nil` is "not a reply"; a zero `Receipt` is a present
+    /// (if meaningless) reference, so the type keeps the two apart.
+    public var replyTo: Receipt?
 
-    public init(sentAtMs: Int64 = 0, text: String = "") {
+    public init(sentAtMs: Int64 = 0, text: String = "", replyTo: Receipt? = nil) {
         self.sentAtMs = sentAtMs
         self.text = text
+        self.replyTo = replyTo
     }
 }
 
 public struct ReceiptBatch: Sendable, Equatable, Codable {
     public var sentAtMs: Int64
+    /// Texts this member received.
     public var receipts: [Receipt]
+    /// Texts this member has read (each also means delivered). Spec 5: 1 to 10 entries in total.
+    public var reads: [Receipt]
 
-    public init(sentAtMs: Int64 = 0, receipts: [Receipt] = []) {
+    public init(sentAtMs: Int64 = 0, receipts: [Receipt] = [], reads: [Receipt] = []) {
         self.sentAtMs = sentAtMs
         self.receipts = receipts
+        self.reads = reads
     }
 }
 
@@ -82,9 +90,11 @@ public enum EnvelopeBody: Sendable, Equatable, Codable {
         guard sentAtMs >= 0, sentAtMs < Self.sentAtMsLimit else { throw EnvelopeError.invalidBody }
         switch self {
         case .text(let b):
-            try Self.require(length: b.text.utf8.count, in: 1...CrewCipher.maxTextBytes)
+            // A reply carries a reference, so its text is capped lower (spec 5, 6.2).
+            let cap = b.replyTo == nil ? CrewCipher.maxTextBytes : CrewCipher.maxReplyTextBytes
+            try Self.require(length: b.text.utf8.count, in: 1...cap)
         case .receipts(let b):
-            try Self.require(length: b.receipts.count, in: 1...CrewCipher.maxReceipts)
+            try Self.require(length: b.receipts.count + b.reads.count, in: 1...CrewCipher.maxReceipts)
         case .rosterAnnounce(let b):
             try Self.require(length: b.uid.utf8.count, in: 1...CrewCipher.maxUidBytes)
             try Self.require(length: b.displayName.utf8.count, in: 1...CrewCipher.maxDisplayNameBytes)

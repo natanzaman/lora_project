@@ -137,12 +137,20 @@ final class VectorTests: XCTestCase {
         let sentAt = try int(b, "sent_at_ms")
         switch type {
         case "text":
-            return .text(TextMessage(sentAtMs: sentAt, text: try str(b, "text")))
-        case "receipts":
-            let rs = try array(b, "receipts").map {
-                Receipt(fromNode: try u32($0, "from_node"), msgId: try msgId($0, "msg_id"))
+            // An absent "reply_to" is not a reply; a present one (zeros included) is.
+            var reply: Receipt?
+            if let r = b["reply_to"] {
+                guard let o = r as? [String: Any] else { throw VectorError("reply_to is not an object") }
+                reply = Receipt(fromNode: try u32(o, "from_node"), msgId: try msgId(o, "msg_id"))
             }
-            return .receipts(ReceiptBatch(sentAtMs: sentAt, receipts: rs))
+            return .text(TextMessage(sentAtMs: sentAt, text: try str(b, "text"), replyTo: reply))
+        case "receipts":
+            func entries(_ key: String) throws -> [Receipt] {
+                try array(b, key).map { Receipt(fromNode: try u32($0, "from_node"), msgId: try msgId($0, "msg_id")) }
+            }
+            // "receipts" is always present; "reads" only when the case has read entries (or "[]").
+            let reads = b["reads"] == nil ? [] : try entries("reads")
+            return .receipts(ReceiptBatch(sentAtMs: sentAt, receipts: try entries("receipts"), reads: reads))
         case "roster_announce":
             return .rosterAnnounce(RosterAnnounce(
                 sentAtMs: sentAt, uid: try str(b, "uid"), displayName: try str(b, "display_name"),
@@ -199,10 +207,10 @@ final class VectorTests: XCTestCase {
         let openOk = try Self.array(file, "open_ok")
         let openErrors = try Self.array(file, "open_errors")
         let sealErrors = try Self.array(file, "seal_errors")
-        requireAtLeast(35, sealOpen, "envelope.seal_open")
-        requireAtLeast(53, openOk, "envelope.open_ok")
-        requireAtLeast(153, openErrors, "envelope.open_errors")
-        requireAtLeast(28, sealErrors, "envelope.seal_errors")
+        requireAtLeast(42, sealOpen, "envelope.seal_open")
+        requireAtLeast(68, openOk, "envelope.open_ok")
+        requireAtLeast(173, openErrors, "envelope.open_errors")
+        requireAtLeast(37, sealErrors, "envelope.seal_errors")
         for c in sealOpen { try checkSealOpen(c) }
         for c in openOk { try checkOpenOk(c) }
         for c in openErrors { try checkOpenError(c) }

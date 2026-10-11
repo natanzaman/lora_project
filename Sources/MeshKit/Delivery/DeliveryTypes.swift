@@ -41,6 +41,20 @@ public enum DeliveryFailure: String, Sendable, Codable, Equatable {
     case notCrewChannel
 }
 
+/// What one crew member did with one of our texts, in our clock (spec 11, "Sender side").
+/// A read also means delivered, so `readAtMs != nil` implies `deliveredAtMs != nil`.
+public struct RecipientStatus: Sendable, Codable, Equatable {
+    public var node: UInt32
+    public var deliveredAtMs: Int64?
+    public var readAtMs: Int64?
+
+    public init(node: UInt32, deliveredAtMs: Int64? = nil, readAtMs: Int64? = nil) {
+        self.node = node
+        self.deliveredAtMs = deliveredAtMs
+        self.readAtMs = readAtMs
+    }
+}
+
 /// One text we sent, with its tracked delivery state. Persisted verbatim.
 public struct OutboundMessage: Sendable, Codable, Equatable {
     public var msgId: UInt64
@@ -53,9 +67,18 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
     /// When the next retry (or, after the last attempt, the `noReceipt` verdict) is due.
     public var nextAttemptAtMs: Int64?
     public var failure: DeliveryFailure?
-    /// Distinct crew nodes whose receipt we saw.
+    /// Distinct crew nodes whose receipt we saw. Kept in step with `recipients`.
     public var deliveredTo: [UInt32]
     public var updatedAtMs: Int64
+    /// The text this one answers; fixed with the text (a retry re-sends the same bytes).
+    public var replyTo: Receipt?
+    /// Per member delivered and read times (our clock). A node in `deliveredTo` from an older
+    /// file has no entry here.
+    public var recipients: [RecipientStatus]
+    /// The first time the node accepted it (the "Sent" time). Set once, never cleared.
+    public var handedAtMs: Int64?
+    /// The first time it was heard on the mesh. Set once, never cleared.
+    public var heardAtMs: Int64?
 
     // Persisted internals the engine needs to resume.
     /// The 12-byte envelope nonce; `msgId` is its first 8 bytes.
@@ -68,7 +91,9 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         msgId: UInt64, text: String, sentAtMs: Int64, state: DeliveryState = .queued,
         attempts: Int = 0, nextAttemptAtMs: Int64? = nil, failure: DeliveryFailure? = nil,
         deliveredTo: [UInt32] = [], updatedAtMs: Int64 = 0,
-        nonce: Data = Data(), sealedFromNode: UInt32? = nil, rejectCount: Int = 0
+        nonce: Data = Data(), sealedFromNode: UInt32? = nil, rejectCount: Int = 0,
+        replyTo: Receipt? = nil, recipients: [RecipientStatus] = [],
+        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil
     ) {
         self.msgId = msgId
         self.text = text
@@ -82,6 +107,37 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         self.nonce = nonce
         self.sealedFromNode = sealedFromNode
         self.rejectCount = rejectCount
+        self.replyTo = replyTo
+        self.recipients = recipients
+        self.handedAtMs = handedAtMs
+        self.heardAtMs = heardAtMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case msgId, text, sentAtMs, state, attempts, nextAttemptAtMs, failure, deliveredTo, updatedAtMs
+        case nonce, sealedFromNode, rejectCount, replyTo, recipients, handedAtMs, heardAtMs
+    }
+
+    /// Files written before replies and read receipts have none of the new keys (and, as
+    /// synthesized Codable did, omit nil optionals): they decode with the defaults.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        msgId = try c.decode(UInt64.self, forKey: .msgId)
+        text = try c.decode(String.self, forKey: .text)
+        sentAtMs = try c.decode(Int64.self, forKey: .sentAtMs)
+        state = try c.decode(DeliveryState.self, forKey: .state)
+        attempts = try c.decode(Int.self, forKey: .attempts)
+        nextAttemptAtMs = try c.decodeIfPresent(Int64.self, forKey: .nextAttemptAtMs)
+        failure = try c.decodeIfPresent(DeliveryFailure.self, forKey: .failure)
+        deliveredTo = try c.decode([UInt32].self, forKey: .deliveredTo)
+        updatedAtMs = try c.decode(Int64.self, forKey: .updatedAtMs)
+        nonce = try c.decode(Data.self, forKey: .nonce)
+        sealedFromNode = try c.decodeIfPresent(UInt32.self, forKey: .sealedFromNode)
+        rejectCount = try c.decode(Int.self, forKey: .rejectCount)
+        replyTo = try c.decodeIfPresent(Receipt.self, forKey: .replyTo)
+        recipients = try c.decodeIfPresent([RecipientStatus].self, forKey: .recipients) ?? []
+        handedAtMs = try c.decodeIfPresent(Int64.self, forKey: .handedAtMs)
+        heardAtMs = try c.decodeIfPresent(Int64.self, forKey: .heardAtMs)
     }
 }
 
@@ -93,10 +149,12 @@ public struct IncomingText: Sendable, Equatable {
     public var sentAtMs: Int64
     public var receivedAtMs: Int64
     public var hopsAway: Int?
+    /// The text this one answers, when it is a reply (not checked against anything we hold).
+    public var replyTo: Receipt?
 
     public init(
         fromNode: UInt32, msgId: UInt64, text: String, sentAtMs: Int64,
-        receivedAtMs: Int64, hopsAway: Int? = nil
+        receivedAtMs: Int64, hopsAway: Int? = nil, replyTo: Receipt? = nil
     ) {
         self.fromNode = fromNode
         self.msgId = msgId
@@ -104,6 +162,7 @@ public struct IncomingText: Sendable, Equatable {
         self.sentAtMs = sentAtMs
         self.receivedAtMs = receivedAtMs
         self.hopsAway = hopsAway
+        self.replyTo = replyTo
     }
 }
 

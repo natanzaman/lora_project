@@ -14,9 +14,14 @@ public struct StoredIncomingText: Sendable, Codable, Equatable {
     public var sentAtMs: Int64
     public var receivedAtMs: Int64
     public var hopsAway: Int?
+    /// The text this one answers, when it is a reply. Files from before replies have none.
+    public var replyTo: Receipt?
+    /// When the user saw it (phone clock); nil while unread, and in files from before read receipts.
+    public var readAtMs: Int64?
 
     public init(
-        fromNode: UInt32, msgId: UInt64, text: String, sentAtMs: Int64, receivedAtMs: Int64, hopsAway: Int? = nil
+        fromNode: UInt32, msgId: UInt64, text: String, sentAtMs: Int64, receivedAtMs: Int64, hopsAway: Int? = nil,
+        replyTo: Receipt? = nil, readAtMs: Int64? = nil
     ) {
         self.fromNode = fromNode
         self.msgId = msgId
@@ -24,12 +29,14 @@ public struct StoredIncomingText: Sendable, Codable, Equatable {
         self.sentAtMs = sentAtMs
         self.receivedAtMs = receivedAtMs
         self.hopsAway = hopsAway
+        self.replyTo = replyTo
+        self.readAtMs = readAtMs
     }
 
     public init(_ text: IncomingText) {
         self.init(
             fromNode: text.fromNode, msgId: text.msgId, text: text.text, sentAtMs: text.sentAtMs,
-            receivedAtMs: text.receivedAtMs, hopsAway: text.hopsAway)
+            receivedAtMs: text.receivedAtMs, hopsAway: text.hopsAway, replyTo: text.replyTo)
     }
 }
 
@@ -102,7 +109,8 @@ public struct AppState: Sendable, Codable, Equatable {
         locationPreference = try c.decodeIfPresent(LocationPreference.self, forKey: .locationPreference) ?? .node
         let stored = try c.decodeIfPresent([StoredIncomingText].self, forKey: .incoming) ?? []
         for t in stored where !(0..<DeliverySnapshot.maxStoredMs).contains(t.sentAtMs)
-            || !(0..<DeliverySnapshot.maxStoredMs).contains(t.receivedAtMs) {
+            || !(0..<DeliverySnapshot.maxStoredMs).contains(t.receivedAtMs)
+            || !(t.readAtMs.map { (0..<DeliverySnapshot.maxStoredMs).contains($0) } ?? true) {
             throw DecodingError.dataCorruptedError(
                 forKey: .incoming, in: c, debugDescription: "incoming text out of range")
         }
@@ -119,6 +127,16 @@ public struct AppState: Sendable, Codable, Equatable {
         }
         incoming.append(StoredIncomingText(text))
         if incoming.count > Self.maxIncoming { incoming.removeFirst(incoming.count - Self.maxIncoming) }
+        return true
+    }
+
+    /// Marks a received text read at `atMs`. False when it is unknown or already read, so the caller
+    /// sends a read entry only once.
+    @discardableResult
+    public mutating func markRead(fromNode: UInt32, msgId: UInt64, atMs: Int64) -> Bool {
+        guard let index = incoming.firstIndex(where: { $0.fromNode == fromNode && $0.msgId == msgId }),
+              incoming[index].readAtMs == nil else { return false }
+        incoming[index].readAtMs = atMs
         return true
     }
 }

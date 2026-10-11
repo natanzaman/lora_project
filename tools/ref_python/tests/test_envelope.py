@@ -608,8 +608,10 @@ class BodyDecodingRuleTests(unittest.TestCase):
                     self.assertEqual(body_of(base + tag(field, wt) + bytes(8), t), "malformedBody", (t, field, wt))
 
     def test_known_fields_are_per_message(self) -> None:
-        # in TextBody, fields 3 and 4 are unknown: any wire type, content not inspected
-        self.assertEqual(body_of(fld(2, b"x") + fld(3, b"\xff") + fvar(4, 1)), {"sent_at_ms": 0, "text": "x"})
+        # in TextBody, field 4 is unknown (skipped); field 3 is reply_to and must be a Receipt
+        self.assertEqual(body_of(fld(2, b"x") + fvar(4, 1) + fld(5, b"\xff")), {"sent_at_ms": 0, "text": "x"})
+        self.assertEqual(body_of(fld(2, b"x") + fld(3, b"\xff")), "malformedBody")
+        self.assertEqual(body_of(fld(2, b"x") + fvar(3, 1)), "malformedBody")
         # in RosterAnnounceBody they are known
         roster = fld(2, b"u") + fld(3, b"n") + f32(4, 1)
         self.assertEqual(body_of(roster + fld(3, b"\xff"), 3), "malformedBody")
@@ -717,6 +719,74 @@ class ReceiptDuplicateTests(unittest.TestCase):
         self.assertEqual(code(lambda: seal(KEY, NODE, "receipts", {"sent_at_ms": SENT, "receipts": [self.A] * 10})), "OK")
         self.assertEqual(code(lambda: seal(KEY, NODE, "receipts", {"sent_at_ms": SENT, "receipts": [self.A] * 11})),
                          "invalidBody")
+
+
+class ReplyAndReadsTests(unittest.TestCase):
+    REF = {"from_node": 0x0A0B0C0D, "msg_id": 0x0102030405060708}
+    ZERO = {"from_node": 0, "msg_id": 0}
+
+    @staticmethod
+    def entry(field: int, r: dict) -> bytes:
+        c = (f32(1, r["from_node"]) if r["from_node"] else b"") + (f64(2, r["msg_id"]) if r["msg_id"] else b"")
+        return fld(field, c)
+
+    def test_reply_encoding_and_roundtrip(self) -> None:
+        body = {"sent_at_ms": SENT, "text": "hi", "reply_to": self.REF}
+        pt = E.encode_body("text", body)
+        self.assertEqual(pt, fvar(1, SENT) + fld(2, b"hi") + self.entry(3, self.REF))
+        self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "text", body))[2], body)
+
+    def test_zero_reply_is_present(self) -> None:
+        body = {"sent_at_ms": 0, "text": "hi", "reply_to": self.ZERO}
+        self.assertEqual(E.encode_body("text", body), fld(2, b"hi") + b"\x1a\x00")
+        self.assertEqual(body_of(fld(2, b"hi") + b"\x1a\x00"), body)
+
+    def test_reply_text_cap(self) -> None:
+        ok = {"sent_at_ms": SENT, "text": "a" * 144, "reply_to": self.REF}
+        self.assertEqual(len(seal(KEY, NODE, "text", ok)), 212)
+        for t in ("a" * 145, "a" * 143 + "\u00e9", ""):
+            self.assertEqual(code(lambda: seal(KEY, NODE, "text", dict(ok, text=t))), "invalidBody")
+        self.assertEqual(code(lambda: seal(KEY, NODE, "text", {"sent_at_ms": SENT, "text": "a" * 160})), "OK")
+        self.assertEqual(body_of(fld(2, b"a" * 145) + self.entry(3, self.REF)), "invalidBody")
+
+    def test_reply_last_wins_not_merged_and_replaced_validated(self) -> None:
+        full = self.entry(3, self.REF)
+        only_node = self.entry(3, {"from_node": 7, "msg_id": 0})
+        self.assertEqual(body_of(fld(2, b"x") + full + only_node)["reply_to"], {"from_node": 7, "msg_id": 0})
+        self.assertEqual(body_of(fld(2, b"x") + full + b"\x1a\x00")["reply_to"], self.ZERO)
+        bad = fld(3, fvar(1, 1))  # wrong wire type for from_node inside the replaced occurrence
+        self.assertEqual(body_of(fld(2, b"x") + bad + full), "malformedBody")
+
+    def test_reads_encoding_order_and_roundtrip(self) -> None:
+        a = {"from_node": 1, "msg_id": 2}
+        body = {"sent_at_ms": SENT, "receipts": [a], "reads": [self.REF, a]}
+        pt = E.encode_body("receipts", body)
+        self.assertEqual(pt, fvar(1, SENT) + self.entry(2, a) + self.entry(3, self.REF) + self.entry(3, a))
+        self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "receipts", body))[2], body)
+
+    def test_reads_only_and_empty_reads(self) -> None:
+        self.assertEqual(body_of(self.entry(3, self.REF), 2), {"sent_at_ms": 0, "receipts": [], "reads": [self.REF]})
+        e = E.encode_body("receipts", {"sent_at_ms": 0, "receipts": [], "reads": [self.REF]})
+        self.assertEqual(e, self.entry(3, self.REF))
+        self.assertEqual(E.encode_body("receipts", {"sent_at_ms": 0, "receipts": [self.REF], "reads": []}),
+                         self.entry(2, self.REF))
+        self.assertEqual(body_of(self.entry(2, self.REF), 2), {"sent_at_ms": 0, "receipts": [self.REF]})
+
+    def test_total_limit_across_lists(self) -> None:
+        for n in range(0, 11):
+            body = {"sent_at_ms": SENT, "receipts": [self.REF] * (10 - n if n < 10 else 0), "reads": [self.REF] * n}
+            self.assertEqual(code(lambda: seal(KEY, NODE, "receipts", body)), "OK", n)
+            self.assertLessEqual(len(seal(KEY, NODE, "receipts", body)), 212)
+        over = {"sent_at_ms": SENT, "receipts": [self.REF] * 5, "reads": [self.REF] * 6}
+        self.assertEqual(code(lambda: seal(KEY, NODE, "receipts", over)), "invalidBody")
+        self.assertEqual(code(lambda: seal(KEY, NODE, "receipts", {"sent_at_ms": SENT, "receipts": [], "reads": []})),
+                         "invalidBody")
+        wire = self.entry(2, self.REF) * 5 + self.entry(3, self.REF) * 6
+        self.assertEqual(body_of(wire, 2), "invalidBody")
+
+    def test_reads_bad_wire_type_and_entry(self) -> None:
+        self.assertEqual(body_of(self.entry(2, self.REF) + fvar(3, 1), 2), "malformedBody")
+        self.assertEqual(body_of(self.entry(2, self.REF) + fld(3, fvar(1, 1)), 2), "malformedBody")
 
 
 if __name__ == "__main__":

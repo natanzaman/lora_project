@@ -27,7 +27,7 @@ struct RootView: View {
                 MapTab(model: model)
                     .tabItem { Label("Map", systemImage: "map") }
                     .tag(Tab.map)
-                TextsTab(model: model)
+                TextsTab(model: model, selectedTab: selection)
                     .tabItem { Label("Texts", systemImage: "bubble.left.and.bubble.right") }
                     .tag(Tab.texts)
                 StatusTab(model: model)

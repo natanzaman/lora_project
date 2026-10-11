@@ -1,7 +1,8 @@
 import Foundation
 
-/// Small text helpers shared by the presentation types. English only, no locale lookups.
-enum PresentationFormat {
+/// Small text helpers shared by the presentation types. English only, no locale lookups, except
+/// the clock times, which follow the locale (the phone's 12/24 h setting).
+public enum PresentationFormat {
     /// "40 s", "3 min", "2 h": rounded UP so a countdown never reads 0 while time remains.
     static func duration(ms: Int64) -> String {
         let secs = max(0, (ms + 999) / 1000)
@@ -41,6 +42,70 @@ enum PresentationFormat {
         let sameDay = calendar.isDate(date, inSameDayAs: Date(timeIntervalSince1970: TimeInterval(nowMs) / 1000))
         formatter.dateStyle = sameDay ? .none : .short
         return formatter.string(from: date)
+    }
+
+    private static func calendar(_ timeZone: TimeZone, _ locale: Locale) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        calendar.locale = locale
+        return calendar
+    }
+
+    /// Hours and minutes only (never seconds) in the locale's 12/24 h style: "2:05 PM" or "14:05".
+    /// The time inside a chat bubble.
+    public static func bubbleTime(
+        ms: Int64, timeZone: TimeZone = .current, locale: Locale = .current
+    ) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+        let style = Date.FormatStyle(locale: locale, calendar: calendar(timeZone, locale), timeZone: timeZone)
+            .hour().minute()
+        return date.formatted(style)
+    }
+
+    /// The separator above a day's first bubble: "Today", "Yesterday", the weekday name for the
+    /// five days before that (so a weekday never means a week ago), else a medium date.
+    public static func dayLabel(
+        ms: Int64, nowMs: Int64, timeZone: TimeZone = .current, locale: Locale = .current
+    ) -> String {
+        let calendar = calendar(timeZone, locale)
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+        let now = Date(timeIntervalSince1970: TimeInterval(nowMs) / 1000)
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        switch days {
+        case 0: return "Today"
+        case 1: return "Yesterday"
+        case 2...6:
+            return date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone).weekday(.wide))
+        default:
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.timeZone = timeZone
+            formatter.locale = locale
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .none
+            return formatter.string(from: date)
+        }
+    }
+
+    /// Date and time for the Message info page, e.g. "6/14/26 11:25 AM" in a US locale. Always
+    /// both, so a time there is never ambiguous; `nowMs` is accepted for symmetry with
+    /// `dayLabel` and not used. The two parts are joined by a space (the combined style adds a comma).
+    public static func infoTime(
+        ms: Int64, nowMs: Int64 = 0, timeZone: TimeZone = .current, locale: Locale = .current
+    ) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+        let calendar = calendar(timeZone, locale)
+        func part(date dateStyle: DateFormatter.Style, time timeStyle: DateFormatter.Style) -> String {
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.timeZone = timeZone
+            formatter.locale = locale
+            formatter.dateStyle = dateStyle
+            formatter.timeStyle = timeStyle
+            return formatter.string(from: date)
+        }
+        return part(date: .short, time: .none) + " " + part(date: .none, time: .short)
     }
 
     static func percent(_ value: Float) -> String {

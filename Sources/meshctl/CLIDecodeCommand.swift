@@ -12,7 +12,8 @@ enum CLIDecodeCommand {
             env.out.err("error: cannot read a capture in \(directory.path): \(error)")
             return 1
         }
-        for entry in entries { env.out.out(CLIFormat.captureLine(entry)) }
+        let cipher = o.crew.map { CrewCipher(crewKey: $0.crewKey) }
+        for entry in entries { env.out.out(CLIFormat.captureLine(entry, cipher: cipher)) }
         return 0
     }
 }

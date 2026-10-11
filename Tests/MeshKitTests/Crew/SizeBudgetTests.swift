@@ -161,4 +161,58 @@ final class SizeBudgetTests: XCTestCase {
         var z = SplitMix64(seed: 0)
         XCTAssertEqual(z.next(), 0xE220_A839_7B1D_CDAF)
     }
+
+    // MARK: Draft 8: replies and reads
+
+    private let fullRef = Receipt(fromNode: 0xFFFF_FFF0, msgId: UInt64.max - 3)
+
+    func testReplyAndMixedReceiptSizesMatchSpecTable() throws {
+        XCTAssertEqual(CrewCipher.maxReplyTextBytes, 144)
+        let reply = try seal(.text(TextMessage(
+            sentAtMs: maxSentAt, text: String(repeating: "a", count: 144), replyTo: fullRef)))
+        XCTAssertEqual(reply.count, 212)
+        // Multi-byte text at the reply cap.
+        for s in [String(repeating: "\u{00E9}", count: 72), String(repeating: "\u{20AC}", count: 48),
+                  String(repeating: "\u{1F600}", count: 36)] {
+            XCTAssertEqual(s.utf8.count, 144)
+            XCTAssertEqual(try seal(.text(TextMessage(sentAtMs: maxSentAt, text: s, replyTo: fullRef))).count, 212)
+        }
+        // 10 entries in any split of the two lists: still 209.
+        for reads in 0...10 {
+            let r = (0..<(10 - reads)).map { Receipt(fromNode: 0xFFFF_FFF0 + UInt32($0), msgId: UInt64.max - UInt64($0)) }
+            let w = (0..<reads).map { Receipt(fromNode: 0xFFFF_FF00 + UInt32($0), msgId: UInt64.max - 50 - UInt64($0)) }
+            let sealed = try seal(.receipts(ReceiptBatch(sentAtMs: maxSentAt, receipts: r, reads: w)))
+            XCTAssertEqual(sealed.count, 209, "\(10 - reads) receipts + \(reads) reads")
+        }
+    }
+
+    /// One byte over the reply cap would give 213 (spec 6.2); the zero reference costs only 2 bytes
+    /// but the cap does not depend on it.
+    func testReplyOver144BytesIsRejectedWhateverTheReference() {
+        for ref in [fullRef, Receipt(), Receipt(fromNode: 1, msgId: 0)] {
+            for s in [String(repeating: "a", count: 145), String(repeating: "\u{00E9}", count: 72) + "a", String(repeating: "\u{1F600}", count: 37)] {
+                let body = EnvelopeBody.text(TextMessage(sentAtMs: 1, text: s, replyTo: ref))
+                XCTAssertThrowsError(try body.validate()) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+                XCTAssertThrowsError(try cipher.seal(body, fromNode: node)) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+            }
+        }
+    }
+
+    /// Every valid reply or mixed-receipt body, at every length and split, stays within 212 (P16).
+    func testEveryValidReplyLengthAndEverySplitStaysWithin212() throws {
+        let refs = [fullRef, Receipt(), Receipt(fromNode: 7, msgId: 0), Receipt(fromNode: 0, msgId: 0x0102_0304_0506_0708)]
+        for ref in refs {
+            for n in 1...144 {
+                let body = EnvelopeBody.text(TextMessage(sentAtMs: maxSentAt, text: String(repeating: "a", count: n), replyTo: ref))
+                XCTAssertLessThanOrEqual(try cipher.seal(body, fromNode: node).count, 212, "\(n) bytes, \(ref)")
+            }
+        }
+        for total in 1...10 {
+            for reads in 0...total {
+                let r = Array(repeating: fullRef, count: total - reads)
+                let body = EnvelopeBody.receipts(ReceiptBatch(sentAtMs: maxSentAt, receipts: r, reads: Array(repeating: fullRef, count: reads)))
+                XCTAssertLessThanOrEqual(try cipher.seal(body, fromNode: node).count, 209, "\(total - reads)+\(reads)")
+            }
+        }
+    }
 }

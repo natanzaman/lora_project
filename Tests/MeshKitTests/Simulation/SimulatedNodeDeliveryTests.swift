@@ -158,6 +158,113 @@ final class SimulatedNodeDeliveryTests: XCTestCase {
         await rig.stop()
     }
 
+    // MARK: Reads and replies (P3-17)
+
+    func testAutoReceiptsHaveTheFirstFriendReadItLaterAndTheOthersOnlyDeliver() async throws {
+        let rig = await makeRig()
+        rig.node.autoReceipts = true
+        rig.node.receiptDelayMs = 1_500
+        rig.node.readDelayMs = 3_000
+        XCTAssertEqual(SimulatedNode().readDelayMs, 8_000, "the default")
+        await rig.startAndWaitReady()
+        let engine = makeEngine(rig)
+        await engine.start()
+        let pump = pump(rig, into: engine)
+        let message = try await engine.send(text: "on my way")
+
+        // Both friends delivered at +1.5 s, and nobody has read yet.
+        let delivered = await rig.drive { await engine.message(msgId: message.msgId)?.deliveredTo.count == 2 }
+        XCTAssertTrue(delivered)
+        let early = await engine.message(msgId: message.msgId)
+        XCTAssertEqual(early?.recipients.compactMap(\.readAtMs), [])
+        XCTAssertEqual(early?.recipients.compactMap(\.deliveredAtMs).count, 2)
+
+        let read = await rig.drive { await engine.message(msgId: message.msgId)?.recipients.contains { $0.readAtMs != nil } == true }
+        XCTAssertTrue(read)
+        let record = await engine.message(msgId: message.msgId)
+        let alexRow = try XCTUnwrap(record?.recipients.first { $0.node == alex.nodeNum })
+        let boRow = try XCTUnwrap(record?.recipients.first { $0.node == bo.nodeNum })
+        XCTAssertNotNil(alexRow.readAtMs, "the first friend reads it")
+        XCTAssertNil(boRow.readAtMs, "the other only delivers")
+        // Receipt after 1.5 s, read 3 s after that.
+        XCTAssertGreaterThanOrEqual((alexRow.readAtMs ?? 0) - message.sentAtMs, 4_500)
+        XCTAssertGreaterThan(alexRow.readAtMs ?? 0, alexRow.deliveredAtMs ?? .max)
+        pump.cancel()
+        await engine.stop()
+        await rig.stop()
+    }
+
+    func testAFriendsReadEntryDeliversAndMarksTheTextRead() async throws {
+        let rig = await makeRig()
+        await rig.startAndWaitReady()
+        let engine = makeEngine(rig)
+        await engine.start()
+        let pump = pump(rig, into: engine)
+        let message = try await engine.send(text: "hello")
+        await sessionWaitFor { rig.node.packets(port: .privateApp).count == 1 }
+        rig.node.sendRead(from: bo.nodeNum, forMsgId: message.msgId)
+        let done = await settled(engine, message.msgId, .delivered)
+        XCTAssertTrue(done)
+        let record = await engine.message(msgId: message.msgId)
+        XCTAssertEqual(record?.deliveredTo, [bo.nodeNum])
+        XCTAssertNotNil(record?.recipients.first?.readAtMs)
+        pump.cancel()
+        await engine.stop()
+        await rig.stop()
+    }
+
+    func testAFriendsTextCanBeAReplyToTheRefItNames() async throws {
+        let rig = await makeRig()
+        await rig.startAndWaitReady()
+        let engine = makeEngine(rig)
+        let updates = SessionCollector(await engine.updates())
+        await engine.start()
+        let ref = Receipt(fromNode: SimulatedNode.ownNodeNum, msgId: 0x1234_5678_9ABC_DEF0)
+        let msgId = rig.node.receiveText(from: alex.nodeNum, text: "agreed", replyTo: ref)
+        XCTAssertNotNil(msgId)
+        await rig.received.wait { $0.contains { $0.portNum == MeshKit.privateAppPort } }
+        for packet in rig.received.items { await engine.handleInbound(packet) }
+        let texts = updates.items.compactMap { update -> IncomingText? in
+            if case .incomingText(let t) = update { return t } else { return nil }
+        }
+        XCTAssertEqual(texts.first?.replyTo, ref)
+        await engine.stop()
+        await rig.stop()
+    }
+
+    func testTheScriptedReplyAnswersThePhonesFirstTextOnceAndNeedsTheCrew() async throws {
+        let rig = await makeRig()
+        rig.node.replyToFirstText = "Same here"
+        rig.node.replyDelayMs = 2_000
+        await rig.startAndWaitReady()
+        let engine = makeEngine(rig)
+        let updates = SessionCollector(await engine.updates())
+        await engine.start()
+        let pump = pump(rig, into: engine)
+        let first = try await engine.send(text: "first")
+        let answered = await rig.drive {
+            updates.items.contains { if case .incomingText = $0 { return true } else { return false } }
+        }
+        XCTAssertTrue(answered)
+        let texts = updates.items.compactMap { update -> IncomingText? in
+            if case .incomingText(let t) = update { return t } else { return nil }
+        }
+        XCTAssertEqual(texts.count, 1)
+        XCTAssertEqual(texts.first?.text, "Same here")
+        XCTAssertEqual(texts.first?.fromNode, alex.nodeNum, "the first friend")
+        XCTAssertEqual(texts.first?.replyTo, Receipt(fromNode: SimulatedNode.ownNodeNum, msgId: first.msgId))
+
+        // Only the first text: a second one gets no answer.
+        _ = try await engine.send(text: "second")
+        await sessionWaitFor { rig.node.packets(port: .privateApp).count == 2 }
+        await rig.drive(stepMs: 500, maxSteps: 30) { false }  // 15 s of simulated time
+        let count = updates.items.filter { if case .incomingText = $0 { return true } else { return false } }.count
+        XCTAssertEqual(count, 1)
+        pump.cancel()
+        await engine.stop()
+        await rig.stop()
+    }
+
     // MARK: Position requests
 
     func testAPositionRequestIsAnsweredAfterADelayAndOncePerThreeMinutes() async throws {

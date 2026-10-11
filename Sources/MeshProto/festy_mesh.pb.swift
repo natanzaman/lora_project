@@ -102,12 +102,26 @@ public nonisolated struct FestyMesh_TextBody: Sendable {
   /// Sender's wall clock, ms since epoch. Used for replay freshness and ordering.
   public var sentAtMs: Int64 = 0
 
-  /// UTF-8, 1...160 bytes (spec section 6: the envelope stays at most 212 bytes).
+  /// UTF-8, 1...160 bytes, or 1...144 bytes when reply_to is present (spec
+  /// section 6: the envelope stays at most 212 bytes).
   public var text: String = String()
+
+  /// The text this one answers. Receipt is reused as a message reference
+  /// (from_node + msg_id), so no new message type is needed. Absent = not a reply.
+  public var replyTo: FestyMesh_Receipt {
+    get {_replyTo ?? FestyMesh_Receipt()}
+    set {_replyTo = newValue}
+  }
+  /// Returns true if `replyTo` has been explicitly set.
+  public var hasReplyTo: Bool {self._replyTo != nil}
+  /// Clears the value of `replyTo`. Subsequent reads from it will return its default value.
+  public mutating func clearReplyTo() {self._replyTo = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _replyTo: FestyMesh_Receipt? = nil
 }
 
 /// One acknowledged message: who sent it (Meshtastic node number) and its id.
@@ -132,8 +146,12 @@ public nonisolated struct FestyMesh_ReceiptsBody: Sendable {
 
   public var sentAtMs: Int64 = 0
 
-  /// 1...10 entries so the envelope stays at most 212 bytes (spec section 6).
+  /// 1...10 entries in total across receipts and reads, so the envelope stays
+  /// at most 212 bytes (spec section 6).
   public var receipts: [FestyMesh_Receipt] = []
+
+  /// Texts this member has read. A read entry also means delivered.
+  public var reads: [FestyMesh_Receipt] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -222,7 +240,7 @@ nonisolated extension FestyMesh_FestyEnvelope: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension FestyMesh_TextBody: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".TextBody"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}sent_at_ms\0\u{1}text\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}sent_at_ms\0\u{1}text\0\u{3}reply_to\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -232,24 +250,33 @@ nonisolated extension FestyMesh_TextBody: SwiftProtobuf.Message, SwiftProtobuf._
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularInt64Field(value: &self.sentAtMs) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._replyTo) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.sentAtMs != 0 {
       try visitor.visitSingularInt64Field(value: self.sentAtMs, fieldNumber: 1)
     }
     if !self.text.isEmpty {
       try visitor.visitSingularStringField(value: self.text, fieldNumber: 2)
     }
+    try { if let v = self._replyTo {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: FestyMesh_TextBody, rhs: FestyMesh_TextBody) -> Bool {
     if lhs.sentAtMs != rhs.sentAtMs {return false}
     if lhs.text != rhs.text {return false}
+    if lhs._replyTo != rhs._replyTo {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -292,7 +319,7 @@ nonisolated extension FestyMesh_Receipt: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension FestyMesh_ReceiptsBody: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ReceiptsBody"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}sent_at_ms\0\u{1}receipts\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}sent_at_ms\0\u{1}receipts\0\u{1}reads\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -302,6 +329,7 @@ nonisolated extension FestyMesh_ReceiptsBody: SwiftProtobuf.Message, SwiftProtob
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularInt64Field(value: &self.sentAtMs) }()
       case 2: try { try decoder.decodeRepeatedMessageField(value: &self.receipts) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.reads) }()
       default: break
       }
     }
@@ -314,12 +342,16 @@ nonisolated extension FestyMesh_ReceiptsBody: SwiftProtobuf.Message, SwiftProtob
     if !self.receipts.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.receipts, fieldNumber: 2)
     }
+    if !self.reads.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.reads, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: FestyMesh_ReceiptsBody, rhs: FestyMesh_ReceiptsBody) -> Bool {
     if lhs.sentAtMs != rhs.sentAtMs {return false}
     if lhs.receipts != rhs.receipts {return false}
+    if lhs.reads != rhs.reads {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

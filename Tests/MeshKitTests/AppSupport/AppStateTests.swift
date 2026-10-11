@@ -75,6 +75,60 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(s.incoming.last?.msgId, 250)
     }
 
+    // MARK: Replies and reads (P3-17)
+
+    func testMarkReadReturnsTrueOnceAndFalseForUnknownOrAlreadyRead() {
+        var s = AppState()
+        s.record(text(1, 7))
+        s.record(text(2, 7))
+        XCTAssertFalse(s.incoming[0].readAtMs != nil)
+        XCTAssertTrue(s.markRead(fromNode: 1, msgId: 7, atMs: 4_000))
+        XCTAssertEqual(s.incoming[0].readAtMs, 4_000)
+        XCTAssertNil(s.incoming[1].readAtMs, "the same msgId from another node is another text")
+        XCTAssertFalse(s.markRead(fromNode: 1, msgId: 7, atMs: 9_000), "already read")
+        XCTAssertEqual(s.incoming[0].readAtMs, 4_000, "the first read time stays")
+        XCTAssertFalse(s.markRead(fromNode: 3, msgId: 7, atMs: 1), "unknown")
+        XCTAssertFalse(s.markRead(fromNode: 1, msgId: 8, atMs: 1), "unknown")
+    }
+
+    func testRecordKeepsTheReplyReferenceAndReadTimeSurvivesAFileRoundTrip() throws {
+        var s = AppState()
+        let ref = Receipt(fromNode: 0xAB, msgId: UInt64.max)
+        s.record(IncomingText(
+            fromNode: 1, msgId: 2, text: "re", sentAtMs: 3, receivedAtMs: 4, hopsAway: 1, replyTo: ref))
+        s.markRead(fromNode: 1, msgId: 2, atMs: 5)
+        let back = try JSONDecoder().decode(AppState.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(back.incoming.first?.replyTo, ref)
+        XCTAssertEqual(back.incoming.first?.readAtMs, 5)
+        XCTAssertEqual(back, { var e = s; e.simulated = false; return e }())
+    }
+
+    func testAStateFileWrittenBeforeRepliesAndReadsStillLoadsAsUnread() throws {
+        // What the app wrote before: no replyTo and no readAtMs on a stored text.
+        let json = Data("""
+        {"version":1,"crewName":"Crew","crewKeyId":3735928559,"locationPreference":"node","incoming":[
+        {"fromNode":10,"msgId":18446744073709551615,"text":"hello","sentAtMs":1700000000000,"receivedAtMs":1700000001000,"hopsAway":2},
+        {"fromNode":11,"msgId":6,"text":"no hops","sentAtMs":1700000000500,"receivedAtMs":1700000001500}]}
+        """.utf8)
+        let s = try JSONDecoder().decode(AppState.self, from: json)
+        XCTAssertEqual(s.incoming.count, 2)
+        XCTAssertEqual(s.incoming[0].msgId, UInt64.max)
+        XCTAssertEqual(s.incoming[0].hopsAway, 2)
+        XCTAssertNil(s.incoming[0].replyTo)
+        XCTAssertNil(s.incoming[0].readAtMs)
+        XCTAssertNil(s.incoming[1].replyTo)
+        var mutable = s
+        XCTAssertTrue(mutable.markRead(fromNode: 10, msgId: UInt64.max, atMs: 5), "an old text can be read")
+    }
+
+    func testAReadTimeOutOfRangeMakesTheFileCorrupt() {
+        let json = Data("""
+        {"version":1,"locationPreference":"node","incoming":[
+        {"fromNode":1,"msgId":2,"text":"x","sentAtMs":1,"receivedAtMs":1,"readAtMs":-5}]}
+        """.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(AppState.self, from: json))
+    }
+
     // MARK: Stores
 
     func testInMemoryStoreRoundTrip() async throws {

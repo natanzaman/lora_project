@@ -21,6 +21,10 @@ actor DeliveryFakeSender: PacketSender {
     private var gate: PacketSendError?
     private var earlyOutcomes: [PacketOutcome] = []
     private var onSend: (@Sendable (OutgoingPacket) -> Void)?
+    private var holdWrites = false
+    private var heldWrites: [CheckedContinuation<Void, Never>] = []
+    /// Writes currently suspended by `setHold(true)`.
+    private(set) var heldCount = 0
 
     init(state: PacketSenderState = .unavailable) {
         self.state = state
@@ -48,6 +52,17 @@ actor DeliveryFakeSender: PacketSender {
 
     /// Outcomes emitted from inside `send`, before it returns the packet id.
     func setEarlyOutcomes(_ outcomes: [PacketOutcome]) { earlyOutcomes = outcomes }
+
+    /// While on, `send` records the packet and then suspends until `setHold(false)`: the envelope is
+    /// sealed and on its way, which is when a read must not convert an entry that is in it.
+    func setHold(_ on: Bool) {
+        holdWrites = on
+        if !on {
+            let waiting = heldWrites
+            heldWrites = []
+            for c in waiting { c.resume() }
+        }
+    }
 
     func setOnSend(_ handler: (@Sendable (OutgoingPacket) -> Void)?) { onSend = handler }
 
@@ -79,6 +94,11 @@ actor DeliveryFakeSender: PacketSender {
         ids.append(id)
         for outcome in earlyOutcomes { emit(outcome, packetId: id) }
         onSend?(packet)
+        if holdWrites {
+            heldCount += 1
+            await withCheckedContinuation { heldWrites.append($0) }
+            heldCount -= 1
+        }
         return id
     }
 }
@@ -253,9 +273,9 @@ final class DeliveryHarness: @unchecked Sendable {
             from: node, payload: payload, hopLimit: hopLimit, hopStart: hopStart)
     }
 
-    func receiptsPacket(from node: UInt32, _ receipts: [Receipt]) throws -> ReceivedPacket {
+    func receiptsPacket(from node: UInt32, _ receipts: [Receipt], reads: [Receipt] = []) throws -> ReceivedPacket {
         let payload = try cipher.seal(
-            .receipts(ReceiptBatch(sentAtMs: clock.nowMs(), receipts: receipts)), fromNode: node)
+            .receipts(ReceiptBatch(sentAtMs: clock.nowMs(), receipts: receipts, reads: reads)), fromNode: node)
         return ReceivedPacket(from: node, payload: payload)
     }
 

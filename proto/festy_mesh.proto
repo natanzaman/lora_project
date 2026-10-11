@@ -37,8 +37,12 @@ message FestyEnvelope {
 message TextBody {
   // Sender's wall clock, ms since epoch. Used for replay freshness and ordering.
   int64 sent_at_ms = 1;
-  // UTF-8, 1...160 bytes (spec section 6: the envelope stays at most 212 bytes).
+  // UTF-8, 1...160 bytes, or 1...144 bytes when reply_to is present (spec
+  // section 6: the envelope stays at most 212 bytes).
   string text = 2;
+  // The text this one answers. Receipt is reused as a message reference
+  // (from_node + msg_id), so no new message type is needed. Absent = not a reply.
+  Receipt reply_to = 3;
 }
 
 // One acknowledged message: who sent it (Meshtastic node number) and its id.
@@ -49,8 +53,11 @@ message Receipt {
 
 message ReceiptsBody {
   int64 sent_at_ms = 1;
-  // 1...10 entries so the envelope stays at most 212 bytes (spec section 6).
+  // 1...10 entries in total across receipts and reads, so the envelope stays
+  // at most 212 bytes (spec section 6).
   repeated Receipt receipts = 2;
+  // Texts this member has read. A read entry also means delivered.
+  repeated Receipt reads = 3;
 }
 
 // Maps a Meshtastic node number to a crew member.

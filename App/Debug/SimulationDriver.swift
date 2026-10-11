@@ -51,6 +51,8 @@ final class SimulationDriver {
 
     private func play(_ node: SimulatedNode) async {
         node.autoReceipts = true
+        // The first friend answers the phone's first text as a reply, so the quote shows (P3-17).
+        node.replyToFirstText = "Sounds good, see you there"
         node.answerPositionRequests = true
         node.setOwnPosition(lat: 37.7749, lng: -122.4194)
         startTelemetry(node)

@@ -279,7 +279,8 @@ extension MeshRuntime {
 
     // MARK: Texts
 
-    func send(text: String) async -> SendResult {
+    /// `replyTo` names the text this one answers; a reply has the lower length limit (spec 5).
+    func send(text: String, replyTo: Receipt? = nil) async -> SendResult {
         guard DraftText.isSendable(text) else {
             return .failed(Explanation(title: "Nothing to send", detail: "The message is empty.", advice: ["Type a message first"]))
         }
@@ -288,15 +289,30 @@ extension MeshRuntime {
             return .failed(FailureExplainer.explain(missing))
         }
         do {
-            _ = try await engine.send(text: text)
+            _ = try await engine.send(text: text, replyTo: replyTo)
             return .queued
         } catch {
             var explanation = FailureExplainer.explain(error)
             if case DeliveryError.invalidText = error {
-                explanation.detail += " (\(text.utf8.count) bytes; the limit is \(CrewCipher.maxTextBytes).)"
+                explanation.detail += " (\(text.utf8.count) bytes; the limit is \(DraftText.maxBytes(replying: replyTo != nil)).)"
             }
             return .failed(explanation)
         }
+    }
+
+    /// The user has seen an inbound text: remember it, and tell the sender once (spec 11). The
+    /// engine decides what goes on the air (a read older than 30 min is only recorded).
+    func markRead(fromNode: UInt32, msgId: UInt64) async {
+        guard let received = appState.incoming.first(where: { $0.fromNode == fromNode && $0.msgId == msgId })?.receivedAtMs
+        else { return }
+        // Without an engine the read could never be sent, so leave the text unread and try again later.
+        guard let engine = context?.engine else { return }
+        let now = clock.nowMs()
+        // Synchronous up to here, so two calls for one text cannot both pass.
+        guard appState.markRead(fromNode: fromNode, msgId: msgId, atMs: now) else { return }
+        persistState()
+        rebuildConversation()
+        await engine.markRead(fromNode: fromNode, msgId: msgId, receivedAtMs: received, now: now)
     }
 
     // MARK: Pings

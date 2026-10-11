@@ -153,7 +153,7 @@ public final class SimulatedNode: @unchecked Sendable {
 
     /// When on, the node acks every phone `PRIVATE_APP` packet that asks for it as heard on the
     /// mesh (a neighbour relayed it), and `receiptDelayMs` later every friend sends a receipt for
-    /// each phone text. Needs the crew.
+    /// each phone text; `readDelayMs` after that the first friend reads it. Needs the crew.
     public var autoReceipts: Bool {
         get { locked { state.autoReceipts } }
         set { locked { state.autoReceipts = newValue } }
@@ -162,6 +162,25 @@ public final class SimulatedNode: @unchecked Sendable {
     public var receiptDelayMs: Int64 {
         get { locked { state.receiptDelayMs } }
         set { locked { state.receiptDelayMs = newValue } }
+    }
+
+    /// With `autoReceipts`, the FIRST friend sends a read entry this long after the friends' receipts
+    /// (the others only deliver, so Message info shows both "read by" and "delivered to").
+    public var readDelayMs: Int64 {
+        get { locked { state.readDelayMs } }
+        set { locked { state.readDelayMs = newValue } }
+    }
+
+    /// When set, the first friend answers the phone's first text, once, with this text as a reply to
+    /// it, `replyDelayMs` after the node saw it (the demo's `-SimAutoScript` reply). Needs the crew.
+    public var replyToFirstText: String? {
+        get { locked { state.replyToFirstText } }
+        set { locked { state.replyToFirstText = newValue } }
+    }
+
+    public var replyDelayMs: Int64 {
+        get { locked { state.replyDelayMs } }
+        set { locked { state.replyDelayMs = newValue } }
     }
 
     /// When on, a phone `POSITION_APP` packet with `want_response` to a friend that has a position
@@ -215,10 +234,12 @@ public final class SimulatedNode: @unchecked Sendable {
     /// same envelope in new mesh packets). Returns its message id, or nil when it could not be
     /// sealed (no crew, or a bad text). Nothing is emitted while the link is down.
     @discardableResult
-    public func receiveText(from friend: UInt32, text: String, sentAtMs: Int64? = nil, copies: Int = 1) -> UInt64? {
+    public func receiveText(
+        from friend: UInt32, text: String, sentAtMs: Int64? = nil, copies: Int = 1, replyTo: Receipt? = nil
+    ) -> UInt64? {
         guard let crew = locked({ state.crew }) else { return nil }
         let cipher = CrewCipher(crewKey: crew)
-        let body = EnvelopeBody.text(TextMessage(sentAtMs: sentAtMs ?? clock.nowMs(), text: text))
+        let body = EnvelopeBody.text(TextMessage(sentAtMs: sentAtMs ?? clock.nowMs(), text: text, replyTo: replyTo))
         guard let envelope = try? cipher.seal(body, fromNode: friend),
               let opened = try? cipher.open(envelope, fromNode: friend)
         else { return nil }
@@ -232,6 +253,12 @@ public final class SimulatedNode: @unchecked Sendable {
     /// `DeliveryEngine`). Needs the crew.
     public func sendReceipt(from friend: UInt32, forMsgId msgId: UInt64) {
         guard let packet = receiptPacket(from: friend, msgIds: [msgId]) else { return }
+        emitIfLinked([.fromRadio(packet)])
+    }
+
+    /// A friend's read entry for one of the phone's texts (it also means delivered). Needs the crew.
+    public func sendRead(from friend: UInt32, forMsgId msgId: UInt64) {
+        guard let packet = receiptPacket(from: friend, msgIds: [], reads: [msgId]) else { return }
         emitIfLinked([.fromRadio(packet)])
     }
 
@@ -354,6 +381,10 @@ public final class SimulatedNode: @unchecked Sendable {
 
         var autoReceipts = false
         var receiptDelayMs: Int64 = 2_000
+        var readDelayMs: Int64 = 8_000
+        var replyToFirstText: String?
+        var replyDelayMs: Int64 = 4_000
+        var scriptedReplyDone = false
         var answerPositionRequests = false
         var positionReplyDelayMs: Int64 = 2_000
         var lastPositionReplyMs: [UInt32: Int64] = [:]

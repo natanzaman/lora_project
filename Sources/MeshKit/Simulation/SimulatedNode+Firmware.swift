@@ -127,23 +127,49 @@ extension SimulatedNode {
             let from = isBroadcast ? Self.relayNodeNum : p.to
             out.append(routingResult(requestId: p.id, error: .none, from: from, channel: p.channel))
         }
-        if s.autoReceipts, data.portnum.rawValue == MeshKit.privateAppPort, let crew = s.crew,
+        if data.portnum.rawValue == MeshKit.privateAppPort, let crew = s.crew,
            let opened = try? CrewCipher(crewKey: crew).open(data.payload, fromNode: Self.ownNodeNum),
            case .text = opened.body {
-            scheduleReceipts(forMsgId: opened.msgId, delayMs: s.receiptDelayMs)
+            if s.autoReceipts {
+                scheduleReceipts(forMsgId: opened.msgId, delayMs: s.receiptDelayMs, readDelayMs: s.readDelayMs)
+            }
+            scheduleScriptedReply(toMsgId: opened.msgId)
         }
         return out
     }
 
     // MARK: Friends' replies
 
-    private func scheduleReceipts(forMsgId msgId: UInt64, delayMs: Int64) {
+    /// Every friend receipts the text; then the first friend alone reads it `readDelayMs` later, so
+    /// Message info has both a "read by" and a "delivered to" row.
+    private func scheduleReceipts(forMsgId msgId: UInt64, delayMs: Int64, readDelayMs: Int64) {
         schedule(afterMs: delayMs) { node in
             let friends = node.locked { node.state.friends }
             for friend in friends {
                 guard let packet = node.receiptPacket(from: friend.nodeNum, msgIds: [msgId]) else { continue }
                 node.emitIfLinked([.fromRadio(packet)])
             }
+            guard let reader = friends.first else { return }
+            node.schedule(afterMs: readDelayMs) { node in
+                guard let packet = node.receiptPacket(from: reader.nodeNum, msgIds: [], reads: [msgId]) else { return }
+                node.emitIfLinked([.fromRadio(packet)])
+            }
+        }
+    }
+
+    /// The first friend answers the phone's FIRST text, once, as a reply to it (`replyToFirstText`).
+    private func scheduleScriptedReply(toMsgId msgId: UInt64) {
+        let plan = locked { () -> (text: String, friend: UInt32, delayMs: Int64)? in
+            guard !state.scriptedReplyDone, let text = state.replyToFirstText,
+                  let friend = state.friends.first?.nodeNum else { return nil }
+            state.scriptedReplyDone = true
+            return (text, friend, state.replyDelayMs)
+        }
+        guard let plan else { return }
+        schedule(afterMs: plan.delayMs) { node in
+            // The node sealed the phone's text under its own number, which is what a reply names.
+            node.receiveText(
+                from: plan.friend, text: plan.text, replyTo: Receipt(fromNode: Self.ownNodeNum, msgId: msgId))
         }
     }
 
@@ -332,10 +358,12 @@ extension SimulatedNode {
         meshPacket(from: friend, to: MeshKit.broadcastNode, port: .privateApp, payload: envelope)
     }
 
-    func receiptPacket(from friend: UInt32, msgIds: [UInt64]) -> FromRadio? {
-        guard let crew = locked({ state.crew }), !msgIds.isEmpty else { return nil }
+    func receiptPacket(from friend: UInt32, msgIds: [UInt64], reads: [UInt64] = []) -> FromRadio? {
+        guard let crew = locked({ state.crew }), !(msgIds.isEmpty && reads.isEmpty) else { return nil }
         let body = EnvelopeBody.receipts(ReceiptBatch(
-            sentAtMs: clock.nowMs(), receipts: msgIds.map { Receipt(fromNode: Self.ownNodeNum, msgId: $0) }))
+            sentAtMs: clock.nowMs(),
+            receipts: msgIds.map { Receipt(fromNode: Self.ownNodeNum, msgId: $0) },
+            reads: reads.map { Receipt(fromNode: Self.ownNodeNum, msgId: $0) }))
         guard let envelope = try? CrewCipher(crewKey: crew).seal(body, fromNode: friend) else { return nil }
         return envelopePacket(from: friend, envelope: envelope)
     }

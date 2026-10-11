@@ -307,6 +307,77 @@ final class CLIEndToEndTests: XCTestCase {
         XCTAssertEqual(record.deliveredTo, [Fixtures.friendNodeNum])
     }
 
+    func testCrewSendWithReplyToSealsTheReference() async throws {
+        let key = crewKey
+        let d = try makeDriver {
+            $0.ackPolicy = .ackAll
+            $0.useCrew(key)
+        }
+        d.setPeer(receiptPeer(cipher: CrewCipher(crewKey: key)))
+        let r = try await cliRun([
+            "send-text", "agreed", "--reply-to", "!22220002:00000000000000a1", "--crew-file", try crewFile(),
+            "--port", d.slavePath, "--state-dir", tempDirectory("crew-reply").path, "--wait", "15",
+        ])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        let packet = try XCTUnwrap(d.node.packetsReceived.first { $0.decoded.portnum == .privateApp })
+        let opened = try CrewCipher(crewKey: key).open(packet.decoded.payload, fromNode: Fixtures.ownNodeNum)
+        guard case .text(let body) = opened.body else { return XCTFail("\(opened.body)") }
+        XCTAssertEqual(body.text, "agreed")
+        XCTAssertEqual(body.replyTo, Receipt(fromNode: 0x2222_0002, msgId: 0xa1))
+    }
+
+    /// `watch --read-after 0` marks every accepted text read at once, so the pending receipt
+    /// becomes a read entry: one envelope with `reads` and no `receipts`. The reply and the
+    /// receipts of a friend are shown with their references, never with the text of the envelope.
+    func testWatchReadAfterSendsOneReadEntryAndShowsReferences() async throws {
+        let key = crewKey
+        let cipher = CrewCipher(crewKey: key)
+        let d = try makeDriver { $0.useCrew(key) }
+        let p = try start([
+            "watch", "--crew-file", try crewFile(), "--read-after", "0", "--port", d.slavePath,
+            "--state-dir", tempDirectory("crew-read").path, "--duration", "30",
+        ])
+        let up = await p.waitForOutput("state ready")
+        XCTAssertTrue(up, p.stdout + p.stderr)
+        let running = try await waitForStderr(p, "crew peer running")
+        XCTAssertTrue(running, p.stderr)
+
+        let friend = Fixtures.friendNodeNum
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let ref = Receipt(fromNode: Fixtures.ownNodeNum, msgId: 0x0000_0000_0000_00a1)
+        let reply = try cipher.seal(.text(TextMessage(sentAtMs: now, text: "see you", replyTo: ref)), fromNode: friend)
+        let replyId = try cipher.open(reply, fromNode: friend).msgId
+        let acks = try cipher.seal(.receipts(ReceiptBatch(
+            sentAtMs: now, receipts: [Receipt(fromNode: 0xAA, msgId: 0x10)], reads: [Receipt(fromNode: 0xBB, msgId: 0x20)])),
+            fromNode: friend)
+        await d.push([
+            Fixtures.privateAppPacket(from: friend, id: 0x0900_0001, payload: reply),
+            Fixtures.privateAppPacket(from: friend, id: 0x0900_0002, payload: acks),
+        ])
+        let readLine = String(format: "marked read 0x%016llx", replyId)
+        for fragment in [
+            "crew text from !22220002 msg " + String(format: "0x%016llx", replyId) + " reply_to !11110001:00000000000000a1",
+            "text from !22220002 (msg " + String(format: "0x%016llx", replyId) + ") \"see you\" reply_to !11110001:00000000000000a1",
+            "crew receipts from !22220002 receipt !000000aa:0000000000000010, read !000000bb:0000000000000020",
+            readLine,
+        ] {
+            let found = await p.waitForOutput(fragment)
+            XCTAssertTrue(found, "missing '\(fragment)' in:\n\(p.stdout)")
+        }
+
+        let sent = await d.waitFor(timeout: 12) { d.node.packetsReceived.contains { $0.decoded.portnum == .privateApp } }
+        XCTAssertTrue(sent, "no receipts envelope reached the node")
+        p.interrupt()
+        let exitStatus = await p.waitForExit(timeout: 10)
+        XCTAssertEqual(exitStatus, 0, p.stderr)
+        let envelopes = d.node.packetsReceived.filter { $0.decoded.portnum == .privateApp }
+        XCTAssertEqual(envelopes.count, 1)
+        let opened = try cipher.open(try XCTUnwrap(envelopes.first).decoded.payload, fromNode: Fixtures.ownNodeNum)
+        guard case .receipts(let batch) = opened.body else { return XCTFail("\(opened.body)") }
+        XCTAssertEqual(batch.receipts, [])
+        XCTAssertEqual(batch.reads, [Receipt(fromNode: friend, msgId: replyId)])
+    }
+
     /// Spec 13.5: a node whose channel 0 is not this crew's gets nothing from a crew send.
     func testCrewSendToANodeThatIsNotThisCrewsIsRefusedAndWritesNothing() async throws {
         let d = try makeDriver { $0.ackPolicy = .ackAll }  // channel 0 is called "crew", not fm<keyId>

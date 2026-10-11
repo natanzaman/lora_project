@@ -67,7 +67,10 @@ import Observation
 //   applyUnconfirmedNode()                     Only from the confirmation dialog (`.needsRestart` or a node mark): restarts the node and sets it up.
 //   setupBusy                                  A check/apply/restart runs: disable Unpair, Leave crew, Reconnect.
 //   resetSetup()
-//   send(text:) -> SendResult                  `.failed` carries the byte count for a bad length.
+//   send(text:replyTo:) -> SendResult          `.failed` carries the byte count for a bad length. `replyTo` is a
+//                                              row's `replyRef`; a reply may hold `maxReplyTextBytes`.
+//   markRead(_ item)                           The user has seen an inbound row: remembered and told to the sender once.
+//   messageInfo(for:nowMs:) -> MessageInfo?    The Message info page for a row (nil: the record is gone).
 //   ping(_ member) -> PingResult               "Asked", "wait N s", or the explained refusal.
 //   setLocationPreference(_)
 //   sendSOS()                                  ONLY after the UI's confirmation. Nothing else calls it.
@@ -79,6 +82,7 @@ import Observation
 /// Wrapper types for the views that need constants.
 extension AppModel {
     static let maxTextBytes = CrewCipher.maxTextBytes
+    static let maxReplyTextBytes = CrewCipher.maxReplyTextBytes
     static let sosText = SOS.text
 }
 
@@ -124,6 +128,8 @@ final class AppModel {
     var messages: [Banner] = []
 
     /// The "Phone location is off" banner was closed: stays closed until the permission changes.
+    /// Previews only: the Message info page per row id (a preview has no runtime to build it).
+    @ObservationIgnored var previewInfo: [String: MessageInfo] = [:]
     @ObservationIgnored var locationBannerDismissal = LocationBannerDismissal()
     @ObservationIgnored private(set) var runtime: MeshRuntime?
     @ObservationIgnored private var ble: BLENodeDiscovery?
@@ -227,7 +233,21 @@ final class AppModel {
 
     // MARK: Texts, pings, location, SOS
 
-    func send(text: String) async -> SendResult { await runtime?.send(text: text) ?? .queued }
+    func send(text: String, replyTo: Receipt? = nil) async -> SendResult {
+        await runtime?.send(text: text, replyTo: replyTo) ?? .queued
+    }
+
+    /// An inbound row came into view while the user could see it. Safe to call again: only the first
+    /// call per text does anything.
+    func markRead(_ item: ConversationItem) {
+        guard item.direction == .inbound, !item.isRead, let node = item.node, let runtime else { return }
+        Task { await runtime.markRead(fromNode: node, msgId: item.msgId) }
+    }
+
+    func messageInfo(for item: ConversationItem, nowMs: Int64) -> MessageInfo? {
+        guard let runtime else { return previewInfo[item.id] }
+        return runtime.info(for: item, nowMs: nowMs)
+    }
 
     func ping(_ member: MemberInfo) async -> PingResult {
         await runtime?.ping(member.nodeNum) ?? .wait(seconds: 0)
@@ -315,13 +335,57 @@ extension AppModel {
         ]
         model.myLocation = MyLocationInfo(lat: 37.7749, lng: -122.4194, source: "node", accuracyM: nil, ageText: "5 s ago")
         model.locationSource = "node"
-        model.conversation = [
-            ConversationItem(
-                direction: .inbound, node: 1, senderName: "Ari", msgId: 1, text: "Meet at the red flag?",
-                sentAtMs: 1_000, hopsAway: 1),
-            ConversationItem(
-                direction: .outbound, node: 0x51A0_0001, senderName: nil, msgId: 2, text: "On my way",
-                sentAtMs: 2_000, delivery: DeliveryPresentation(label: "Delivered to 2", isFinal: true)),
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let minute: Int64 = 60_000
+        let me: UInt32 = 0x51A0_0001
+        let flag = ConversationItem(
+            direction: .inbound, node: 1, senderName: "Ari", msgId: 1, text: "Meet at the red flag?",
+            sentAtMs: now - 40 * minute, hopsAway: 1, receivedAtMs: now - 40 * minute, isRead: true)
+        let onMyWay = ConversationItem(
+            direction: .outbound, node: me, senderName: nil, msgId: 2, text: "On my way",
+            sentAtMs: now - 38 * minute, delivery: DeliveryPresentation(label: "Delivered to 2", isFinal: true),
+            tick: .read, replyRef: Receipt(fromNode: me, msgId: 2))
+        let answer = ConversationItem(
+            direction: .inbound, node: 2, senderName: "Bo", msgId: 3, text: "See you there, bring water",
+            sentAtMs: now - 30 * minute, hopsAway: 2, receivedAtMs: now - 30 * minute,
+            replyTo: Receipt(fromNode: me, msgId: 2),
+            quote: Quote(senderName: nil, text: "On my way", targetId: onMyWay.id, isMine: true))
+        let reply = ConversationItem(
+            direction: .outbound, node: me, senderName: nil, msgId: 4, text: "Got it, the red one",
+            sentAtMs: now - 5 * minute, delivery: DeliveryPresentation(label: "Delivered to 1", isFinal: true),
+            replyTo: Receipt(fromNode: 1, msgId: 1),
+            quote: Quote(senderName: "Ari", text: "Meet at the red flag?", targetId: flag.id, isMine: false),
+            tick: .delivered, replyRef: Receipt(fromNode: me, msgId: 4))
+        let failed = ConversationItem(
+            direction: .outbound, node: me, senderName: nil, msgId: 5, text: "Anyone near the east gate?",
+            sentAtMs: now - minute,
+            delivery: DeliveryPresentation(
+                label: "Failed: no receipt",
+                detail: "No crew member confirmed it after 5 attempts. It may still have arrived.", isFinal: true),
+            tick: .failed, replyRef: Receipt(fromNode: me, msgId: 5))
+        model.conversation = [flag, onMyWay, answer, reply, failed]
+        model.previewInfo = [
+            onMyWay.id: MessageInfo(
+                direction: .outbound, queuedAtMs: onMyWay.sentAtMs, sentAtMs: onMyWay.sentAtMs + 2_000,
+                heardAtMs: onMyWay.sentAtMs + 6_000, delivery: onMyWay.delivery,
+                readBy: [MessageInfo.Row(
+                    node: 1, name: "Ari", deliveredAtMs: onMyWay.sentAtMs + 20_000, readAtMs: onMyWay.sentAtMs + 90_000)],
+                deliveredTo: [MessageInfo.Row(node: 2, name: "Bo", deliveredAtMs: onMyWay.sentAtMs + 25_000)]),
+            reply.id: MessageInfo(
+                direction: .outbound, queuedAtMs: reply.sentAtMs, sentAtMs: reply.sentAtMs + 1_000,
+                heardAtMs: reply.sentAtMs + 4_000, delivery: reply.delivery,
+                deliveredTo: [MessageInfo.Row(node: 1, name: "Ari", deliveredAtMs: reply.sentAtMs + 15_000)],
+                waiting: [MessageInfo.Row(node: 2, name: "Bo")]),
+            failed.id: MessageInfo(
+                direction: .outbound, queuedAtMs: failed.sentAtMs, sentAtMs: failed.sentAtMs + 1_000,
+                delivery: failed.delivery,
+                waiting: [MessageInfo.Row(node: 1, name: "Ari"), MessageInfo.Row(node: 2, name: "Bo")]),
+            flag.id: MessageInfo(
+                direction: .inbound, senderName: "Ari", sentAtMs: flag.sentAtMs - 3_000,
+                receivedAtMs: flag.sentAtMs, hopsAway: 1),
+            answer.id: MessageInfo(
+                direction: .inbound, senderName: "Bo", sentAtMs: answer.sentAtMs - 3_000,
+                receivedAtMs: answer.sentAtMs, hopsAway: 2),
         ]
         model.status = StatusSummary(
             link: "Connected", locationSource: "node", nodeName: "FSTA (simulated)", battery: "83%",

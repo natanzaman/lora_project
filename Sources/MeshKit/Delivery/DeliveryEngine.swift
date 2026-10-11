@@ -29,6 +29,8 @@ public actor DeliveryEngine {
     private var records: [OutboundMessage] = []
     private var pending: [PendingReceipt] = []
     private var replayWindow = ReplayWindow()
+    /// Texts a read entry was already sent for (or deliberately not sent for, being old), newest last.
+    private var readPairs: [Receipt] = []
     private var saveTail: Task<Bool, Never>?
 
     // Link and packet bookkeeping (memory only)
@@ -46,6 +48,10 @@ public actor DeliveryEngine {
     private var unsavedMsgIds: Set<UInt64> = []
     /// When the last re-receipt per pair was queued; entries older than the interval are pruned.
     private var reReceiptQueuedAtMs: [PairKey: Int64] = [:]
+    /// The entries of the receipts envelope that is sealed and being written (memory only). They
+    /// stay in `pending` until the write succeeds, so `markRead` must not convert them: the read
+    /// would be lost with the envelope that is already on its way (spec 11, Upgrade).
+    private var inFlightReceipts: [PendingReceipt] = []
 
     // Lifecycle
     private var started = false
@@ -123,12 +129,14 @@ public actor DeliveryEngine {
 
     /// Queues a text. It is persisted before anything else happens, so it
     /// survives an app kill and works while the node is down.
-    public func send(text: String) async throws -> OutboundMessage {
+    ///
+    /// `replyTo` names the text this one answers; the text then has the lower reply limit (spec 5).
+    public func send(text: String, replyTo: Receipt? = nil) async throws -> OutboundMessage {
         guard !stopped else { throw DeliveryError.stopped }
         guard await ensureLoaded() else { throw DeliveryError.storageFailed }
         let now = clock.nowMs()
         do {
-            try EnvelopeBody.text(TextMessage(sentAtMs: now, text: text)).validate()
+            try EnvelopeBody.text(TextMessage(sentAtMs: now, text: text, replyTo: replyTo)).validate()
         } catch let error as EnvelopeError {
             throw DeliveryError.invalidText(error)
         }
@@ -149,7 +157,7 @@ public actor DeliveryEngine {
         }
         let record = OutboundMessage(
             msgId: msgId, text: text, sentAtMs: now, state: .queued, attempts: 0,
-            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce)
+            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce, replyTo: replyTo)
         // Table entry and first publish happen together, before any await: the attempt
         // loop can only publish later snapshots, so subscribers never see a record go
         // backwards. The loop leaves the record alone until this save has succeeded.
@@ -262,7 +270,7 @@ public actor DeliveryEngine {
                     fromNode: packet.from, msgId: opened.msgId, text: body.text,
                     sentAtMs: body.sentAtMs,
                     receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
-                    hopsAway: packet.hopsAway)))
+                    hopsAway: packet.hopsAway, replyTo: body.replyTo)))
                 queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
             case .receipts(let batch):
                 _ = applyReceipts(batch, from: packet.from, now: now)
@@ -310,6 +318,7 @@ public actor DeliveryEngine {
             records = snapshot.outbound
             pending = snapshot.pendingReceipts
             replayWindow = snapshot.replayWindow
+            readPairs = Array(snapshot.readPairs.suffix(config.maxPendingReceipts))
         }
         loaded = true
         return true
@@ -331,7 +340,8 @@ public actor DeliveryEngine {
 
     private func writeSnapshot() async -> Bool {
         guard loaded else { return false }
-        let snapshot = DeliverySnapshot(outbound: records, pendingReceipts: pending, replayWindow: replayWindow)
+        let snapshot = DeliverySnapshot(
+            outbound: records, pendingReceipts: pending, replayWindow: replayWindow, readPairs: readPairs)
         do {
             try await store.save(snapshot)
             return true
@@ -380,9 +390,9 @@ public actor DeliveryEngine {
         var record = records[index]
         switch outcome {
         case .handedToNode:
-            guard raise(&record, to: .handedToNode) else { return }
+            guard raise(&record, to: .handedToNode, now: now) else { return }
         case .heardOnMesh:
-            guard raise(&record, to: .heardOnMesh) else { return }
+            guard raise(&record, to: .heardOnMesh, now: now) else { return }
         case .rejectedByNode:
             // The node did not take it: it never went out, so the attempt is refunded,
             // even when it answers an older attempt (refusals can come late).
@@ -414,11 +424,19 @@ public actor DeliveryEngine {
         attemptSignal.signal()
     }
 
-    /// Raises the state, never lowers it. Returns whether anything changed.
-    private func raise(_ record: inout OutboundMessage, to state: DeliveryState) -> Bool {
+    /// Raises the state, never lowers it. Returns whether anything changed. The first time a
+    /// record reaches a level or beyond it gets that stage's time (set once, never cleared).
+    private func raise(_ record: inout OutboundMessage, to state: DeliveryState, now: Int64) -> Bool {
         guard state.rank > record.state.rank else { return false }
         record.state = state
+        stampStages(&record, now: now)
         return true
+    }
+
+    /// `handedAtMs` from `handedToNode` on, `heardAtMs` from `heardOnMesh` on; only when still nil.
+    private func stampStages(_ record: inout OutboundMessage, now: Int64) {
+        if record.state.rank >= DeliveryState.handedToNode.rank, record.handedAtMs == nil { record.handedAtMs = now }
+        if record.state.rank >= DeliveryState.heardOnMesh.rank, record.heardAtMs == nil { record.heardAtMs = now }
     }
 
     private func fail(_ record: inout OutboundMessage, _ reason: DeliveryFailure) {
@@ -442,7 +460,9 @@ public actor DeliveryEngine {
     private func applyReceipts(_ batch: ReceiptBatch, from node: UInt32, now: Int64) -> Bool {
         guard let me = currentNodeNum else { return false }
         var changed = false
-        for receipt in batch.receipts where receipt.fromNode == me {
+        // A pair in both lists counts as read; processing both kinds as a set gives that.
+        let entries = batch.receipts.map { (receipt: $0, read: false) } + batch.reads.map { (receipt: $0, read: true) }
+        for (receipt, isRead) in entries where receipt.fromNode == me {
             guard let index = records.firstIndex(where: { $0.msgId == receipt.msgId }) else { continue }
             var record = records[index]
             var touched = false
@@ -450,10 +470,29 @@ public actor DeliveryEngine {
                 record.deliveredTo.append(node)
                 touched = true
             }
+            let slot: Int
+            if let found = record.recipients.firstIndex(where: { $0.node == node }) {
+                slot = found
+            } else {
+                record.recipients.append(RecipientStatus(node: node))
+                slot = record.recipients.count - 1
+                touched = true
+            }
+            if record.recipients[slot].deliveredAtMs == nil {
+                record.recipients[slot].deliveredAtMs = now
+                touched = true
+            }
+            if isRead, record.recipients[slot].readAtMs == nil {
+                record.recipients[slot].readAtMs = now
+                touched = true
+            }
             if record.state != .delivered {
                 record.state = .delivered
                 record.failure = nil
                 record.nextAttemptAtMs = nil
+                // Delivered implies the node took it and it went out, even if we never saw those.
+                if record.handedAtMs == nil { record.handedAtMs = now }
+                if record.heardAtMs == nil { record.heardAtMs = now }
                 touched = true
             }
             if touched {
@@ -565,7 +604,7 @@ public actor DeliveryEngine {
         let payload: Data
         do {
             payload = try cipher.seal(
-                .text(TextMessage(sentAtMs: record.sentAtMs, text: record.text)),
+                .text(TextMessage(sentAtMs: record.sentAtMs, text: record.text, replyTo: record.replyTo)),
                 fromNode: myNode, nonce: record.nonce)
         } catch {
             // Unreachable after send()'s validation; fail rather than loop forever.
@@ -704,15 +743,59 @@ public actor DeliveryEngine {
 
     // MARK: Receipt flush loop
 
-    private func queueReceipt(from node: UInt32, msgId: UInt64, now: Int64) {
+    private func queueReceipt(from node: UInt32, msgId: UInt64, now: Int64, read: Bool = false) {
         if let index = pending.firstIndex(where: { $0.fromNode == node && $0.msgId == msgId }) {
             pending[index].lastArrivedAtMs = now
             return
         }
-        pending.append(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now))
+        appendPending(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now, read: read))
+    }
+
+    private func appendPending(_ entry: PendingReceipt) {
+        pending.append(entry)
         if pending.count > config.maxPendingReceipts {
             pending.removeFirst(pending.count - config.maxPendingReceipts)
         }
+    }
+
+    private func hasSentRead(_ pair: Receipt) -> Bool {
+        readPairs.contains(pair)
+    }
+
+    private func recordReadPair(_ pair: Receipt) {
+        guard !hasSentRead(pair) else { return }
+        readPairs.append(pair)
+        if readPairs.count > config.maxPendingReceipts {
+            readPairs.removeFirst(readPairs.count - config.maxPendingReceipts)
+        }
+    }
+
+    /// The user has read a text this client accepted (spec 11, "Read receipts"). At most one
+    /// read entry goes out per `(fromNode, msgId)`, and none for a text received over
+    /// `receiptMaxAgeMs` ago (those are only remembered). A still-pending delivery receipt for
+    /// the pair becomes the read entry (no new packet, no new arrival); otherwise a new read
+    /// entry is queued and counts as an arrival. An entry already in the envelope being written
+    /// is left alone and a new read entry is queued beside it.
+    public func markRead(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64) async {
+        guard !stopped, await ensureLoaded() else { return }
+        // No await from here to the persist: the checks and the queueing are atomic.
+        let pair = Receipt(fromNode: fromNode, msgId: msgId)
+        if hasSentRead(pair) { return }
+        if pending.contains(where: { $0.fromNode == fromNode && $0.msgId == msgId && $0.read }) { return }
+        if now - receivedAtMs > config.receiptMaxAgeMs {
+            recordReadPair(pair)
+            await persist()
+            return
+        }
+        let inFlight = inFlightReceipts.contains { $0.fromNode == fromNode && $0.msgId == msgId && !$0.read }
+        if !inFlight,
+           let index = pending.firstIndex(where: { $0.fromNode == fromNode && $0.msgId == msgId && !$0.read }) {
+            pending[index].read = true
+        } else {
+            appendPending(PendingReceipt(fromNode: fromNode, msgId: msgId, firstArrivedAtMs: now, read: true))
+        }
+        await persist()
+        flushSignal.signal()
     }
 
     /// A duplicate text earns a receipt again, at most once per pair per
@@ -730,7 +813,8 @@ public actor DeliveryEngine {
         let key = PairKey(node: node, msgId: msgId)
         guard reReceiptQueuedAtMs[key] == nil else { return false }
         reReceiptQueuedAtMs[key] = now
-        queueReceipt(from: node, msgId: msgId, now: now)
+        // A text the user has read gets its re-receipt as a read entry (spec 11).
+        queueReceipt(from: node, msgId: msgId, now: now, read: hasSentRead(Receipt(fromNode: node, msgId: msgId)))
         return true
     }
 
@@ -764,7 +848,7 @@ public actor DeliveryEngine {
         return min(last + config.receiptDebounceMs, first + config.receiptMaxDelayMs)
     }
 
-    /// Sends the oldest `maxReceipts` pending receipts. False means stop and wait.
+    /// Sends the oldest `maxReceipts` pending entries, receipts and reads together. False means stop and wait.
     private func flushChunk(myNode: UInt32) async -> Bool {
         // Ask before sealing: while the gate refuses, the entries stay and nothing is sealed.
         if await sendIsGated() {
@@ -776,29 +860,36 @@ public actor DeliveryEngine {
         guard !chunk.isEmpty, myNode != 0 else { return false }
         let batch = ReceiptBatch(
             sentAtMs: clock.nowMs(),
-            receipts: chunk.map { Receipt(fromNode: $0.fromNode, msgId: $0.msgId) })
+            receipts: chunk.filter { !$0.read }.map { Receipt(fromNode: $0.fromNode, msgId: $0.msgId) },
+            reads: chunk.filter(\.read).map { Receipt(fromNode: $0.fromNode, msgId: $0.msgId) })
         sendsInFlight += 1
         do {
             // Fresh CSPRNG nonce (the default): receipts must never share one.
             let payload = try cipher.seal(.receipts(batch), fromNode: myNode)
+            // From here until the write returns, `markRead` leaves these entries unconverted.
+            inFlightReceipts = chunk
             // Not tracked: a lost receipt is repaired by the sender's retry + re-receipt.
             _ = try await sender.send(OutgoingPacket(
                 payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
                 wantAck: false, hopLimit: MeshKit.defaultHopLimit))
+            inFlightReceipts = []
             sendsInFlight -= 1
             if sendsInFlight == 0 { earlyResults.removeAll() }
+            for sent in chunk where sent.read { recordReadPair(Receipt(fromNode: sent.fromNode, msgId: sent.msgId)) }
             removePending(chunk)
             await persist()
             return true
         } catch EnvelopeError.payloadTooLarge, PacketSendError.payloadTooLarge, PacketSendError.notCrewChannel {
             // Too large, or not the crew channel, is final (spec 11): retrying the same entries
             // would block receipts forever.
+            inFlightReceipts = []
             sendsInFlight -= 1
             if sendsInFlight == 0 { earlyResults.removeAll() }
             removePending(chunk)
             await persist()
             return true
         } catch {
+            inFlightReceipts = []
             sendsInFlight -= 1
             if sendsInFlight == 0 { earlyResults.removeAll() }
             receiptBlockedUntilMs = clock.nowMs() + config.sendErrorRetryDelayMs
@@ -806,9 +897,16 @@ public actor DeliveryEngine {
         }
     }
 
+    /// Removes exactly the entries that went out (one per pair and kind): a read entry queued
+    /// beside an in-flight receipt for the same text stays.
     private func removePending(_ entries: [PendingReceipt]) {
-        let gone = Set(entries.map { PairKey(node: $0.fromNode, msgId: $0.msgId) })
-        pending.removeAll { gone.contains(PairKey(node: $0.fromNode, msgId: $0.msgId)) }
+        for sent in entries {
+            if let index = pending.firstIndex(where: {
+                $0.fromNode == sent.fromNode && $0.msgId == sent.msgId && $0.read == sent.read
+            }) {
+                pending.remove(at: index)
+            }
+        }
     }
 
     private struct PairKey: Hashable {

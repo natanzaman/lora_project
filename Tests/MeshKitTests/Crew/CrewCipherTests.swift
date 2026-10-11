@@ -220,6 +220,23 @@ final class CrewCipherTests: XCTestCase {
         }
     }
 
+    func testEverySingleByteMutationOfAReplyOrAReadsEnvelopeIsRejected() throws {
+        let ref = Receipt(fromNode: 5, msgId: 6)
+        for body in [EnvelopeBody.text(TextMessage(sentAtMs: 9, text: "re", replyTo: ref)),
+                     .receipts(ReceiptBatch(sentAtMs: 9, receipts: [ref], reads: [Receipt(fromNode: 7, msgId: 8)]))] {
+            let valid = try cipher.seal(body, fromNode: node, nonce: nonce)
+            for i in 0..<valid.count {
+                for mask: UInt8 in [0x01, 0x80, 0xFF] {
+                    var m = valid
+                    m[i] ^= mask
+                    XCTAssertThrowsError(try cipher.open(m, fromNode: node), "byte \(i) mask \(mask)") {
+                        XCTAssertTrue($0 is EnvelopeError)
+                    }
+                }
+            }
+        }
+    }
+
     func testTruncationsAreRejected() throws {
         let valid = try cipher.seal(text("truncate"), fromNode: node, nonce: nonce)
         for n in 1..<valid.count {
@@ -530,5 +547,112 @@ final class CrewCipherTests: XCTestCase {
             let data = try JSONEncoder().encode(OpenedEnvelope(msgId: .max, body: b))
             XCTAssertEqual(try JSONDecoder().decode(OpenedEnvelope.self, from: data), OpenedEnvelope(msgId: .max, body: b))
         }
+    }
+
+    // MARK: replies and reads (Draft 8)
+
+    private func refEntry(_ number: UInt64, from: UInt32, id: UInt64) -> [UInt8] {
+        var inner: [UInt8] = []
+        if from != 0 { inner += [0x0d] + RawWire.le32(from) }
+        if id != 0 { inner += [0x11] + RawWire.le64(id) }
+        return RawWire.lenField(number, inner)
+    }
+
+    func testReplyTextBodyIsByteExactAndZeroFieldsAreOmitted() throws {
+        let full = TextMessage(sentAtMs: 5, text: "hi", replyTo: Receipt(fromNode: 0xAABB_CCDD, msgId: 0x0102_0304_0506_0708))
+        let expected = RawWire.varintField(1, 5) + RawWire.lenField(2, Array("hi".utf8))
+            + refEntry(3, from: 0xAABB_CCDD, id: 0x0102_0304_0506_0708)
+        XCTAssertEqual([UInt8](try CrewCipher.serialize(.text(full))), expected)
+        XCTAssertEqual(Array(expected.suffix(16).prefix(2)), [0x1a, 0x0e], "tag 1a, 14 bytes of content")
+
+        // A zero field is omitted inside the reference; a fully zero one is the empty entry `1a 00`.
+        let partial = TextMessage(sentAtMs: 5, text: "hi", replyTo: Receipt(fromNode: 0, msgId: 9))
+        let partialBytes = [UInt8](try CrewCipher.serialize(.text(partial)))
+        XCTAssertEqual(Array(partialBytes.suffix(11)), [0x1a, 0x09, 0x11] + RawWire.le64(9))
+        let zero = TextMessage(sentAtMs: 5, text: "hi", replyTo: Receipt())
+        XCTAssertEqual(Array([UInt8](try CrewCipher.serialize(.text(zero))).suffix(2)), [0x1a, 0x00])
+        // Absent is not a reply: no field 3 at all, and the bytes are those of Draft 7.
+        let plain = TextMessage(sentAtMs: 5, text: "hi")
+        XCTAssertEqual([UInt8](try CrewCipher.serialize(.text(plain))), RawWire.varintField(1, 5) + RawWire.lenField(2, Array("hi".utf8)))
+    }
+
+    func testReceiptsBodyPutsEveryReceiptBeforeEveryRead() throws {
+        let a = Receipt(fromNode: 1, msgId: 10), b = Receipt(fromNode: 2, msgId: 20), c = Receipt(fromNode: 3, msgId: 30)
+        let both = ReceiptBatch(sentAtMs: 5, receipts: [a, b], reads: [c, a])
+        let expected = RawWire.varintField(1, 5) + refEntry(2, from: 1, id: 10) + refEntry(2, from: 2, id: 20)
+            + refEntry(3, from: 3, id: 30) + refEntry(3, from: 1, id: 10)
+        XCTAssertEqual([UInt8](try CrewCipher.serialize(.receipts(both))), expected)
+        // Reads only (a valid body): no `12` entry at all.
+        let readsOnly = ReceiptBatch(sentAtMs: 5, reads: [c])
+        XCTAssertEqual([UInt8](try CrewCipher.serialize(.receipts(readsOnly))), RawWire.varintField(1, 5) + refEntry(3, from: 3, id: 30))
+        // Receipts only: byte-identical to Draft 7.
+        let old = ReceiptBatch(sentAtMs: 5, receipts: [a, b])
+        XCTAssertEqual([UInt8](try CrewCipher.serialize(.receipts(old))), RawWire.varintField(1, 5) + refEntry(2, from: 1, id: 10) + refEntry(2, from: 2, id: 20))
+    }
+
+    func testRepliesAndReadsRoundTripThroughSealAndOpen() throws {
+        let a = Receipt(fromNode: 1, msgId: 10), b = Receipt(fromNode: 2, msgId: 20)
+        let bodies: [EnvelopeBody] = [
+            .text(TextMessage(sentAtMs: 9, text: "re", replyTo: a)),
+            .text(TextMessage(sentAtMs: 9, text: "re zero", replyTo: Receipt())),
+            .text(TextMessage(sentAtMs: 9, text: "no reply")),
+            .receipts(ReceiptBatch(sentAtMs: 9, receipts: [a], reads: [b])),
+            .receipts(ReceiptBatch(sentAtMs: 9, reads: [a, b, a])),
+            .receipts(ReceiptBatch(sentAtMs: 9, receipts: [a], reads: [a])),
+        ]
+        for body in bodies {
+            let opened = try cipher.open(try cipher.seal(body, fromNode: node, nonce: nonce), fromNode: node)
+            XCTAssertEqual(opened.body, body)
+        }
+        // Open tells an absent reply_to from an all-zero one.
+        guard case .text(let zero) = bodies[1], case .text(let none) = bodies[2] else { return XCTFail() }
+        XCTAssertEqual(zero.replyTo, Receipt())
+        XCTAssertNil(none.replyTo)
+    }
+
+    func testReplyAndReadsLimitsOnValidateAndSeal() throws {
+        let ref = Receipt(fromNode: 1, msgId: 2)
+        func reply(_ n: Int, _ r: Receipt? = ref) -> EnvelopeBody {
+            .text(TextMessage(sentAtMs: 1, text: String(repeating: "a", count: n), replyTo: r))
+        }
+        XCTAssertEqual(CrewCipher.maxReplyTextBytes, 144)
+        for ok in [reply(1), reply(144), reply(144, Receipt()), .text(TextMessage(sentAtMs: 1, text: String(repeating: "a", count: 160)))] {
+            XCTAssertNoThrow(try ok.validate())
+        }
+        // The cap follows the presence of reply_to, not the size of the reference.
+        for bad in [reply(0), reply(145), reply(145, Receipt()), reply(160), reply(161, nil)] {
+            XCTAssertThrowsError(try bad.validate()) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+            XCTAssertThrowsError(try cipher.seal(bad, fromNode: node, nonce: nonce)) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+        }
+        // 1 to 10 entries in total across both lists.
+        func batch(_ r: Int, _ w: Int) -> EnvelopeBody {
+            .receipts(ReceiptBatch(sentAtMs: 1, receipts: Array(repeating: ref, count: r), reads: Array(repeating: ref, count: w)))
+        }
+        for (r, w) in [(10, 0), (0, 10), (5, 5), (1, 9), (0, 1), (9, 1)] { XCTAssertNoThrow(try batch(r, w).validate(), "\(r)+\(w)") }
+        for (r, w) in [(0, 0), (6, 5), (0, 11), (11, 0), (10, 1), (1, 10)] {
+            XCTAssertThrowsError(try batch(r, w).validate(), "\(r)+\(w)") { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+        }
+    }
+
+    func testOpenAppliesTheReplyAndReadsLimitsToAuthenticBodies() throws {
+        let n = [UInt8](nonce)
+        let long = RawWire.lenField(2, [UInt8](repeating: 0x61, count: 145)) + refEntry(3, from: 1, id: 2)
+        XCTAssertThrowsError(try cipher.open(try envelopeFor(plaintext: long, key: key, type: 1, fromNode: node, nonce: n), fromNode: node)) {
+            XCTAssertEqual($0 as? EnvelopeError, .invalidBody)
+        }
+        // The same 145 bytes without a reply_to are fine.
+        let plain = RawWire.lenField(2, [UInt8](repeating: 0x61, count: 145))
+        XCTAssertNoThrow(try cipher.open(try envelopeFor(plaintext: plain, key: key, type: 1, fromNode: node, nonce: n), fromNode: node))
+        let eleven = (0..<6).flatMap { _ in refEntry(2, from: 1, id: 2) } + (0..<5).flatMap { _ in refEntry(3, from: 1, id: 2) }
+        XCTAssertThrowsError(try cipher.open(try envelopeFor(plaintext: eleven, key: key, type: 2, fromNode: node, nonce: n), fromNode: node)) {
+            XCTAssertEqual($0 as? EnvelopeError, .invalidBody)
+        }
+    }
+
+    func testTextAndReceiptModelsDecodeJSONWrittenBeforeRepliesAndReads() throws {
+        let oldText = Data(#"{"sentAtMs":5,"text":"hi"}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(TextMessage.self, from: oldText), TextMessage(sentAtMs: 5, text: "hi"))
+        let withReply = TextMessage(sentAtMs: 5, text: "hi", replyTo: Receipt())
+        XCTAssertEqual(try JSONDecoder().decode(TextMessage.self, from: JSONEncoder().encode(withReply)), withReply)
     }
 }

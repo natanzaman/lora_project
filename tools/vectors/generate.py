@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 MAX_AGE_MS = 86_400_000
 # Spec section 6.2: text cap, seal guard, and the largest valid envelope.
 MAX_TEXT_BYTES = 160
+MAX_REPLY_TEXT_BYTES = 144  # a text with reply_to (spec 5, 6.2)
 MAX_ENVELOPE_BYTES = 219
 MAX_VALID_ENVELOPE = 212
 MAX_FUTURE_MS = 600_000
@@ -110,7 +111,10 @@ def det(label: str, n: int) -> bytes:
 
 
 def enc_text(b):
-    return (f_varint(1, b["sent_at_ms"]) if b["sent_at_ms"] else b"") + f_ld(2, b["text"].encode())
+    out = (f_varint(1, b["sent_at_ms"]) if b["sent_at_ms"] else b"") + f_ld(2, b["text"].encode())
+    if "reply_to" in b:  # presence is by occurrence: a zero ref is `1a 00`
+        out += f_ld(3, enc_receipt(b["reply_to"]))
+    return out
 
 
 def enc_receipt(r):
@@ -123,6 +127,8 @@ def enc_receipts(b):
     out = f_varint(1, b["sent_at_ms"]) if b["sent_at_ms"] else b""
     for r in b["receipts"]:
         out += f_ld(2, enc_receipt(r))
+    for r in b.get("reads", []):
+        out += f_ld(3, enc_receipt(r))
     return out
 
 
@@ -138,14 +144,21 @@ def enc_roster(b):
 ENC = {"text": enc_text, "receipts": enc_receipts, "roster_announce": enc_roster}
 
 
+def ref_json(r):
+    return {"from_node": r["from_node"], "msg_id": f"{r['msg_id']:016x}"}
+
+
 def body_json(type_name, b):
-    """Vector JSON form of a body (msg_id as 16 hex digits)."""
+    """Vector JSON form of a body (msg_id as 16 hex digits). `reply_to` and `reads` appear only when given."""
     if type_name == "receipts":
-        return {
-            "sent_at_ms": b["sent_at_ms"],
-            "receipts": [{"from_node": r["from_node"], "msg_id": f"{r['msg_id']:016x}"} for r in b["receipts"]],
-        }
-    return dict(b)
+        out = {"sent_at_ms": b["sent_at_ms"], "receipts": [ref_json(r) for r in b["receipts"]]}
+        if "reads" in b:
+            out["reads"] = [ref_json(r) for r in b["reads"]]
+        return out
+    out = dict(b)
+    if type_name == "text" and "reply_to" in b:
+        out["reply_to"] = ref_json(b["reply_to"])
+    return out
 
 
 # ---------------------------------------------------------------- envelope
@@ -263,22 +276,31 @@ def o_message(b, schema, repeated=(), strings=()):
     return out
 
 
+def o_receipt(e):
+    r = o_message(e, {1: 5, 2: 1})
+    return {"from_node": struct.unpack("<I", r.get(1, bytes(4)))[0],
+            "msg_id": struct.unpack("<Q", r.get(2, bytes(8)))[0]}
+
+
 def o_body(type_id, pt):
     """Returns (type_name, body with int msg_ids); raises Violation or ValueError('invalidBody')."""
     if type_id == 1:
-        m = o_message(pt, {1: 0, 2: 2}, strings=(2,))
+        m = o_message(pt, {1: 0, 2: 2, 3: 2}, repeated=(3,), strings=(2,))
         body = {"sent_at_ms": m.get(1, 0), "text": m.get(2, "")}
-        ok = 1 <= len(body["text"].encode()) <= MAX_TEXT_BYTES
+        # every occurrence of reply_to is parsed (rule 11); the last one is kept (rule 7)
+        refs = [o_receipt(e) for e in m.get(3, [])]
+        if refs:
+            body["reply_to"] = refs[-1]
+        ok = 1 <= len(body["text"].encode()) <= (MAX_REPLY_TEXT_BYTES if refs else MAX_TEXT_BYTES)
         name = "text"
     elif type_id == 2:
-        m = o_message(pt, {1: 0, 2: 2}, repeated=(2,))
-        entries = []
-        for e in m.get(2, []):
-            r = o_message(e, {1: 5, 2: 1})
-            entries.append({"from_node": struct.unpack("<I", r.get(1, bytes(4)))[0],
-                            "msg_id": struct.unpack("<Q", r.get(2, bytes(8)))[0]})
+        m = o_message(pt, {1: 0, 2: 2, 3: 2}, repeated=(2, 3))
+        entries = [o_receipt(e) for e in m.get(2, [])]
+        reads = [o_receipt(e) for e in m.get(3, [])]
         body = {"sent_at_ms": m.get(1, 0), "receipts": entries}
-        ok = 1 <= len(entries) <= 10
+        if reads:
+            body["reads"] = reads
+        ok = 1 <= len(entries) + len(reads) <= 10
         name = "receipts"
     else:
         m = o_message(pt, {1: 0, 2: 2, 3: 2, 4: 5}, strings=(2, 3))
@@ -335,9 +357,9 @@ def oracle_open(key, from_node, env):
 def oracle_seal_error(type_name, body, nonce):
     ts = body["sent_at_ms"]
     if type_name == "text":
-        ok = 1 <= len(body["text"].encode()) <= MAX_TEXT_BYTES
+        ok = 1 <= len(body["text"].encode()) <= (MAX_REPLY_TEXT_BYTES if "reply_to" in body else MAX_TEXT_BYTES)
     elif type_name == "receipts":
-        ok = 1 <= len(body["receipts"]) <= 10
+        ok = 1 <= len(body["receipts"]) + len(body.get("reads", [])) <= 10
     else:
         ok = (1 <= len(body["uid"].encode()) <= 64 and 1 <= len(body["display_name"].encode()) <= 32
               and body["node_num"] != 0)
@@ -403,10 +425,21 @@ B64URL_ALPHABET = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234
 
 
 def json_body_to_ints(type_name, b):
+    def ints(r):
+        return {"from_node": r["from_node"], "msg_id": int(r["msg_id"], 16)}
+
+    if type_name == "text":
+        out = dict(b)
+        if "reply_to" in b:
+            out["reply_to"] = ints(b["reply_to"])
+        return out
     if type_name != "receipts":
         return dict(b)
-    return {"sent_at_ms": b["sent_at_ms"],
-            "receipts": [{"from_node": r["from_node"], "msg_id": int(r["msg_id"], 16)} for r in b["receipts"]]}
+    out = {"sent_at_ms": b["sent_at_ms"], "receipts": [ints(r) for r in b["receipts"]]}
+    # the oracle reports `reads` only when there is an entry; a seal-error case may carry an empty list
+    if b.get("reads"):
+        out["reads"] = [ints(r) for r in b["reads"]]
+    return out
 
 
 def verify_envelope(doc):
@@ -711,9 +744,10 @@ def gen_open_ok():
     body_case("body_roster_fields_shuffled", "roster_announce",
               f_fixed32(4, 9) + f_ld(3, b"Zoe") + f_varint(1, TS) + f_ld(2, b"uid-zoe"),
               {"sent_at_ms": TS, "uid": "uid-zoe", "display_name": "Zoe", "node_num": 9}, "b9")
-    # "known" is per message (section 3.2 rule 5): roster's field numbers are unknown in a TextBody
+    # "known" is per message (section 3.2 rule 5): roster's field number 4 is unknown in a TextBody
+    # (3 was used until Draft 8, when TextBody gained reply_to = 3)
     body_case("body_text_roster_field_numbers_are_unknown", "text",
-              f_varint(1, TS) + f_ld(2, b"hi") + f_ld(3, b"\xff") + f_varint(4, 5), tb, "b10")
+              f_varint(1, TS) + f_ld(2, b"hi") + f_ld(4, b"\xff") + f_varint(4, 5), tb, "b10")
     body_case("body_receipts_text_field_number_in_entry_is_unknown", "receipts",
               f_varint(1, TS) + f_ld(2, f_fixed32(1, 5) + f_fixed64(2, 6) + f_ld(3, b"\xff")) + f_ld(2, f_fixed32(1, 7) + f_fixed64(2, 8)), rb, "b11")
     return out
@@ -769,6 +803,7 @@ def gen_envelope():
     }
     add_review_envelope(doc)
     add_draft2_envelope(doc)
+    add_chat_ui_envelope(doc)
     assert_unique_names("envelope", [doc[k] for k in ("seal_open", "open_ok", "open_errors", "seal_errors")])
     verify_envelope(doc)
     return doc
@@ -1189,10 +1224,11 @@ def add_review_envelope(doc):
 
     # open_ok, body level
     hi = {"sent_at_ms": TS, "text": "hi"}
-    c.body_ok("body_unknown_ld_field_with_invalid_utf8", "text", fv(TS) + f_ld(2, b"hi") + f_ld(3, b"\xff\xfe"), hi)
+    c.body_ok("body_unknown_ld_field_with_invalid_utf8", "text", fv(TS) + f_ld(2, b"hi") + f_ld(4, b"\xff\xfe"), hi)
     c.body_ok("body_unknown_fixed64_field", "text", fv(TS) + tag(5, 1) + bytes(8) + f_ld(2, b"hi"), hi)
+    # roster bytes without display_name: its field 3 is reply_to in a TextBody since Draft 8
     c.body_ok("body_roster_bytes_under_text_type", "text",
-              enc_roster({"sent_at_ms": TS, "uid": "uid-1", "display_name": "Ava", "node_num": 7}),
+              fv(TS) + f_ld(2, b"uid-1") + f_fixed32(4, 7),
               {"sent_at_ms": TS, "text": "uid-1"})
     c.body_ok("body_receipts_sent_at_between_entries", "receipts",
               f_ld(2, tag(1, 5) + struct.pack("<I", 5)) + fv(TS) + f_ld(2, tag(2, 1) + struct.pack("<Q", 9)),
@@ -1362,6 +1398,120 @@ def add_draft2_envelope(doc):
     c.body_err("body_receipts_eleven_entries_with_duplicates", "receipts",
                fv(TS) + f_ld(2, enc_receipt(R(5, 6))) * 11, "invalidBody")
     c.seal_err("seal_receipts_11_duplicate_entries", "receipts", {"sent_at_ms": TS, "receipts": [R(5, 6)] * 11}, "invalidBody")
+
+
+def add_chat_ui_envelope(doc):
+    """Draft 8 (P3-17): TextBody.reply_to = 3 and ReceiptsBody.reads = 3 (spec 3.2, 5, 6.2, 11)."""
+    c = Collector(doc)
+    ref = lambda r: f_ld(3, enc_receipt(r))  # a reply_to or reads entry on the wire
+    A, B = R(0x0A0B0C0D, 0x0102030405060708), R(0x11223344, 0x8000000000000001)
+    rid = lambda i: R(0x2000 + i, int.from_bytes(det(f"chatui/rid{i}", 8), "big"))
+    hi = {"sent_at_ms": TS, "text": "hi"}
+
+    # seal_open
+    c.seal_open("text_reply", K1, FN, "text", {"sent_at_ms": TS, "text": "On my way", "reply_to": A})
+    r144 = c.seal_open("text_reply_max_144", K2, FN, "text",
+                       {"sent_at_ms": TS_MAX, "text": "0123456789" * 14 + "abcd",
+                        "reply_to": R(0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)})
+    assert len(r144["body"]["text"].encode()) == MAX_REPLY_TEXT_BYTES
+    assert r144["envelope_length"] == MAX_VALID_ENVELOPE and len(r144["body_plaintext"]) // 2 == 170
+    z = c.seal_open("text_reply_zero_ref", K1, FN, "text", {"sent_at_ms": TS, "text": "zero ref", "reply_to": R(0, 0)})
+    assert z["body_plaintext"].endswith("1a00")
+    c.seal_open("receipts_with_reads", K1, FN, "receipts",
+                {"sent_at_ms": TS, "receipts": [rid(0), rid(1)], "reads": [rid(2), rid(3)]})
+    c.seal_open("reads_only", K3, FN, "receipts", {"sent_at_ms": TS, "receipts": [], "reads": [rid(4), rid(5), rid(6)]})
+    m10 = c.seal_open("receipts_reads_mixed_10", K1, FN, "receipts",
+                      {"sent_at_ms": TS_MAX, "receipts": [rid(i) for i in range(5)],
+                       "reads": [rid(i) for i in range(5, 10)]})
+    assert m10["envelope_length"] == 209
+
+    # seal_errors
+    c.seal_err("text_reply_145", "text", {"sent_at_ms": TS, "text": "x" * 145, "reply_to": A}, "invalidBody")
+    c.seal_err("text_reply_empty_text", "text", {"sent_at_ms": TS, "text": "", "reply_to": A}, "invalidBody")
+    c.seal_err("text_reply_145_bytes_two_byte_char_straddles_limit", "text",
+               {"sent_at_ms": TS, "text": "a" * 143 + "\u00e9", "reply_to": A}, "invalidBody")
+    c.seal_err("receipts_reads_11", "receipts",
+               {"sent_at_ms": TS, "receipts": [rid(i) for i in range(6)], "reads": [rid(i) for i in range(6, 11)]},
+               "invalidBody")
+    c.seal_err("receipts_and_reads_empty", "receipts", {"sent_at_ms": TS, "receipts": [], "reads": []}, "invalidBody")
+
+    # open_ok
+    c.body_ok("body_reply_to_before_sent_at_ms", "text", ref(A) + fv(TS) + f_ld(2, b"hi"), dict(hi, reply_to=A))
+    c.body_ok("body_reply_to_repeated_last_wins", "text", fv(TS) + ref(A) + f_ld(2, b"hi") + ref(B),
+              dict(hi, reply_to=B))
+    c.body_ok("body_reply_to_zero_ref_empty_message", "text", fv(TS) + f_ld(2, b"hi") + b"\x1a\x00",
+              dict(hi, reply_to=R(0, 0)))
+    c.body_ok("body_reads_interleaved_with_receipts", "receipts",
+              ref(rid(0)) + f_ld(2, enc_receipt(rid(1))) + fv(TS) + ref(rid(2)) + f_ld(2, enc_receipt(rid(3))),
+              {"sent_at_ms": TS, "receipts": [rid(1), rid(3)], "reads": [rid(0), rid(2)]})
+    c.body_ok("body_same_pair_in_receipts_and_reads", "receipts",
+              fv(TS) + f_ld(2, enc_receipt(A)) + ref(A),
+              {"sent_at_ms": TS, "receipts": [A], "reads": [A]})
+    c.body_ok("body_reads_only_entries", "receipts", fv(TS) + ref(A) + ref(B),
+              {"sent_at_ms": TS, "receipts": [], "reads": [A, B]})
+    c.body_ok("body_text_unknown_field_4", "text", fv(TS) + f_ld(2, b"hi") + f_varint(4, 7) + f_ld(4, b"\xff"), hi)
+    c.body_ok("body_receipts_unknown_field_4", "receipts", fv(TS) + f_ld(2, enc_receipt(A)) + f_ld(4, b"\xff"),
+              {"sent_at_ms": TS, "receipts": [A]})
+    c.body_ok("body_reply_to_144_bytes", "text", fv(TS) + f_ld(2, b"q" * 144) + ref(A),
+              {"sent_at_ms": TS, "text": "q" * 144, "reply_to": A})
+    c.body_ok("body_reply_to_explicit_zero_fields", "text",
+              fv(TS) + f_ld(2, b"hi") + f_ld(3, tag(1, 5) + bytes(4) + tag(2, 1) + bytes(8)),
+              dict(hi, reply_to=R(0, 0)))
+
+    # open_errors
+    c.body_err("body_text_reply_145_bytes", "text", fv(TS) + f_ld(2, b"z" * 145) + ref(A), "invalidBody")
+    c.body_err("body_text_reply_empty_text", "text", fv(TS) + ref(A), "invalidBody")
+    c.body_err("body_text_reply_to_repeated_145_bytes", "text",
+               fv(TS) + f_ld(2, b"z" * 145) + ref(A) + ref(B), "invalidBody")
+    c.body_err("body_receipts_reads_mixed_11_entries", "receipts",
+               fv(TS) + b"".join(f_ld(2, enc_receipt(rid(i))) for i in range(6)) + b"".join(ref(rid(i)) for i in range(6, 11)),
+               "invalidBody")
+    c.body_err("body_reads_eleven_entries", "receipts", fv(TS) + b"".join(ref(rid(i)) for i in range(11)), "invalidBody")
+    c.body_err("body_receipts_and_reads_both_empty", "receipts", fv(TS), "invalidBody")
+    c.body_err("body_reply_to_wire_type_0", "text", fv(TS) + f_ld(2, b"hi") + f_varint(3, 5), "malformedBody")
+    c.body_err("body_reply_to_wire_type_5", "text", fv(TS) + f_ld(2, b"hi") + f_fixed32(3, 5), "malformedBody")
+    c.body_err("body_reads_wire_type_0", "receipts", fv(TS) + f_ld(2, enc_receipt(A)) + f_varint(3, 5), "malformedBody")
+    c.body_err("body_reads_entry_bad_inner_wire_type", "receipts",
+               fv(TS) + f_ld(2, enc_receipt(A)) + f_ld(3, tag(1, 0) + varint(5)), "malformedBody")
+    c.body_err("body_reply_to_entry_bad_inner_wire_type", "text",
+               fv(TS) + f_ld(2, b"hi") + f_ld(3, tag(2, 5) + bytes(4)), "malformedBody")
+    c.body_err("body_reply_to_truncated_inside_entry", "text",
+               fv(TS) + f_ld(2, b"hi") + f_ld(3, tag(2, 1) + bytes(3)), "malformedBody")
+    c.body_err("body_reply_to_repeated_first_malformed", "text",
+               fv(TS) + f_ld(2, b"hi") + f_ld(3, b"\xff") + ref(A), "malformedBody")
+    c.body_err("body_reads_entry_inner_garbage", "receipts",
+               fv(TS) + f_ld(2, enc_receipt(A)) + f_ld(3, b"\xff\xfe"), "malformedBody")
+    c.body_err("body_reply_145_bytes_invalid_utf8_is_malformed_first", "text",
+               fv(TS) + f_ld(2, b"z" * 144 + b"\xff") + ref(A), "malformedBody")
+
+    # from the spec adversary (.build-orch/spec-adversary-chat-ui): replace-not-merge, cross-draft bytes, boundaries
+    c.seal_open("text_reply_144_zero_ref", K1, FN, "text", {"sent_at_ms": TS, "text": "q" * 144, "reply_to": R(0, 0)})
+    c.seal_err("text_reply_zero_ref_145_bytes", "text", {"sent_at_ms": TS, "text": "x" * 145, "reply_to": R(0, 0)}, "invalidBody")
+    c.seal_err("receipts_reads_11_same_pair_across_lists", "receipts",
+               {"sent_at_ms": TS, "receipts": [A] * 6, "reads": [A] * 5}, "invalidBody")
+    c.seal_err("reads_only_11", "receipts", {"sent_at_ms": TS, "receipts": [], "reads": [rid(i) for i in range(11)]},
+               "invalidBody")
+    c.seal_err("invalid_reply_body_wins_over_bad_nonce", "text",
+               {"sent_at_ms": TS, "text": "x" * 145, "reply_to": A}, "invalidBody", nonce=b"")
+    c.body_ok("body_reply_to_repeated_replaced_not_merged", "text",
+              fv(TS) + f_ld(2, b"hi") + ref(A) + f_ld(3, f_fixed64(2, B["msg_id"])),
+              dict(hi, reply_to=R(0, B["msg_id"])))
+    c.body_ok("body_reply_to_full_then_empty_is_zero_ref", "text", fv(TS) + f_ld(2, b"hi") + ref(A) + b"\x1a\x00",
+              dict(hi, reply_to=R(0, 0)))
+    c.body_ok("body_receipt_entry_inner_field_repeated_last_wins", "receipts",
+              fv(TS) + f_ld(2, f_fixed32(1, 5) + f_fixed32(1, 6) + f_fixed64(2, 7)), {"sent_at_ms": TS, "receipts": [R(6, 7)]})
+    c.body_ok("body_reads_only_ten_empty_entries", "receipts", fv(TS) + b"\x1a\x00" * 10,
+              {"sent_at_ms": TS, "receipts": [], "reads": [R(0, 0)] * 10})
+    c.body_ok("body_reply_to_unknown_field_inside", "text", fv(TS) + f_ld(2, b"hi") + f_ld(3, enc_receipt(A) + f_varint(9, 1)),
+              dict(hi, reply_to=A))
+    c.body_err("body_roster_with_display_name_under_text_type", "text",
+               enc_roster({"sent_at_ms": TS, "uid": "uid-1", "display_name": "Ava", "node_num": 7}), "malformedBody")
+    c.body_err("body_text_field_3_invalid_utf8_bytes_now_malformed", "text",
+               fv(TS) + f_ld(2, b"hi") + f_ld(3, b"\xff\xfe"), "malformedBody")
+    c.body_err("body_text_reply_zero_ref_145_bytes", "text", fv(TS) + f_ld(2, b"z" * 145) + b"\x1a\x00", "invalidBody")
+    c.body_err("body_receipts_reads_11_same_pair_across_lists", "receipts",
+               fv(TS) + f_ld(2, enc_receipt(A)) * 6 + ref(A) * 5, "invalidBody")
+    c.body_err("body_reply_to_wire_type_1", "text", fv(TS) + f_ld(2, b"hi") + f_fixed64(3, 5), "malformedBody")
 
 
 def add_review_qr(doc):

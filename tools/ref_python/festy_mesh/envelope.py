@@ -3,8 +3,11 @@
 Dict form of bodies (mirrors the "body" objects of the vector JSON, except that
 msg_id is an int here, not a 16-hex string):
 
-    text:            {"sent_at_ms": int, "text": str}
-    receipts:        {"sent_at_ms": int, "receipts": [{"from_node": int, "msg_id": int}, ...]}
+    text:            {"sent_at_ms": int, "text": str[, "reply_to": {"from_node": int, "msg_id": int}]}
+    receipts:        {"sent_at_ms": int, "receipts": [{"from_node": int, "msg_id": int}, ...]
+                      [, "reads": [...same...]]}
+    (reply_to is absent when the text is not a reply; "reads" is returned by open only when
+    non-empty, and sealing accepts it absent or empty.)
     roster_announce: {"sent_at_ms": int, "uid": str, "display_name": str, "node_num": int}
 """
 
@@ -34,6 +37,7 @@ TYPE_IDS = {"text": 1, "receipts": 2, "roster_announce": 3}
 TYPE_NAMES = {v: k for k, v in TYPE_IDS.items()}
 
 MAX_TEXT_BYTES = 160
+MAX_REPLY_TEXT_BYTES = 144
 MAX_RECEIPTS = 10
 MAX_UID_BYTES = 64
 MAX_NAME_BYTES = 32
@@ -73,6 +77,15 @@ def _utf8_len(s: Any, lo: int, hi: int) -> bool:
         return False
 
 
+def _valid_ref(r: Any) -> bool:
+    return isinstance(r, dict) and _u(r.get("from_node"), 32) and _u(r.get("msg_id"), 64)
+
+
+def _encode_ref(field: int, r: dict) -> bytes:
+    content = _opt_fixed32(1, r["from_node"]) + _opt_fixed64(2, r["msg_id"])
+    return pb.encode_bytes_field(field, content)  # an all-zero reference is still an entry
+
+
 def validate_body(type_name: str, body: Any) -> None:
     """Raise EnvelopeError('invalidBody') unless body satisfies spec section 5."""
     bad = EnvelopeError("invalidBody")
@@ -84,14 +97,20 @@ def validate_body(type_name: str, body: Any) -> None:
     if not (_is_int(sent) and 0 <= sent < MAX_SENT_AT_MS):
         raise bad
     if type_name == "text":
-        if not _utf8_len(body.get("text"), 1, MAX_TEXT_BYTES):
+        has_reply = "reply_to" in body
+        if has_reply and not _valid_ref(body["reply_to"]):
+            raise bad
+        if not _utf8_len(body.get("text"), 1, MAX_REPLY_TEXT_BYTES if has_reply else MAX_TEXT_BYTES):
             raise bad
     elif type_name == "receipts":
         rs = body.get("receipts")
-        if not isinstance(rs, (list, tuple)) or not 1 <= len(rs) <= MAX_RECEIPTS:
+        reads = body.get("reads", [])
+        if not isinstance(rs, (list, tuple)) or not isinstance(reads, (list, tuple)):
             raise bad
-        for r in rs:
-            if not (isinstance(r, dict) and _u(r.get("from_node"), 32) and _u(r.get("msg_id"), 64)):
+        if not 1 <= len(rs) + len(reads) <= MAX_RECEIPTS:
+            raise bad
+        for r in (*rs, *reads):
+            if not _valid_ref(r):
                 raise bad
     else:
         if not _utf8_len(body.get("uid"), 1, MAX_UID_BYTES):
@@ -144,10 +163,13 @@ def encode_body(type_name: str, body: dict) -> bytes:
     out = _opt_varint(1, body["sent_at_ms"])
     if type_name == "text":
         out += _opt_str(2, body["text"])
+        if "reply_to" in body:
+            out += _encode_ref(3, body["reply_to"])
     elif type_name == "receipts":
         for r in body["receipts"]:  # keep caller order
-            content = _opt_fixed32(1, r["from_node"]) + _opt_fixed64(2, r["msg_id"])
-            out += pb.encode_bytes_field(2, content)  # an all-zero receipt is still an entry
+            out += _encode_ref(2, r)
+        for r in body.get("reads", []):
+            out += _encode_ref(3, r)
     else:
         out += (_opt_str(2, body["uid"]) + _opt_str(3, body["display_name"])
                 + _opt_fixed32(4, body["node_num"]))
@@ -199,6 +221,8 @@ def _parse_body(type_name: str, plaintext: bytes) -> dict:
     text = uid = name = ""
     node = 0
     receipts: list[dict] = []
+    reads: list[dict] = []
+    reply: dict | None = None
     for field, wt, val in pb.iter_fields(plaintext):
         if field == 1:
             _expect(wt, pb.WT_VARINT)
@@ -214,13 +238,25 @@ def _parse_body(type_name: str, plaintext: bytes) -> dict:
         elif field == 3 and type_name == "roster_announce":
             _expect(wt, pb.WT_LEN)
             name = _decode_str(val)
+        elif field == 3 and type_name == "text":
+            _expect(wt, pb.WT_LEN)
+            reply = _decode_receipt(val)  # last occurrence replaces, never merged
+        elif field == 3 and type_name == "receipts":
+            _expect(wt, pb.WT_LEN)
+            reads.append(_decode_receipt(val))
         elif field == 4 and type_name == "roster_announce":
             _expect(wt, pb.WT_FIXED32)
             node = val
     if type_name == "text":
-        return {"sent_at_ms": sent, "text": text}
+        body = {"sent_at_ms": sent, "text": text}
+        if reply is not None:
+            body["reply_to"] = reply
+        return body
     if type_name == "receipts":
-        return {"sent_at_ms": sent, "receipts": receipts}
+        body = {"sent_at_ms": sent, "receipts": receipts}
+        if reads:
+            body["reads"] = reads
+        return body
     return {"sent_at_ms": sent, "uid": uid, "display_name": name, "node_num": node}
 
 

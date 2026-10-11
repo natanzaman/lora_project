@@ -318,4 +318,93 @@ final class WireDecodingTests: XCTestCase {
             XCTAssertEqual(StrictUTF8.isValid(b), roundTrip, TestHex.string(b))
         }
     }
+
+    // MARK: Draft 8: reply_to and reads (rules 5, 7, 11)
+
+    private func refEntry(_ number: UInt64, _ inner: [UInt8]) -> [UInt8] { RawWire.lenField(number, inner) }
+    private func ref(_ from: UInt32, _ id: UInt64) -> [UInt8] { cat([0x0d], RawWire.le32(from), [0x11], RawWire.le64(id)) }
+
+    func testRepeatedReplyToReplacesTheEarlierOneEntirelyNeverMerging() throws {
+        // The later reply_to has only from_node: the earlier msg_id must NOT survive.
+        let pt = cat(RawWire.lenField(2, Array("re".utf8)), refEntry(3, ref(1, 2)), refEntry(3, cat([0x0d], RawWire.le32(5))))
+        guard case .text(let t) = try cipher.open(try body(1, pt), fromNode: node).body else { return XCTFail() }
+        XCTAssertEqual(t.replyTo, Receipt(fromNode: 5, msgId: 0))
+        // A later empty entry replaces a full one with a present, all-zero reference.
+        let toZero = cat(RawWire.lenField(2, Array("re".utf8)), refEntry(3, ref(1, 2)), [0x1a, 0x00])
+        guard case .text(let z) = try cipher.open(try body(1, toZero), fromNode: node).body else { return XCTFail() }
+        XCTAssertEqual(z.replyTo, Receipt())
+        // Inside one Receipt a repeated field takes the last value.
+        let twice = cat(RawWire.lenField(2, Array("re".utf8)), refEntry(3, cat([0x0d], RawWire.le32(1), [0x0d], RawWire.le32(9))))
+        guard case .text(let l) = try cipher.open(try body(1, twice), fromNode: node).body else { return XCTFail() }
+        XCTAssertEqual(l.replyTo, Receipt(fromNode: 9, msgId: 0))
+    }
+
+    func testEveryReplyToOccurrenceIsParsedEvenOneThatIsReplaced() throws {
+        let violation = refEntry(3, [0x09] + RawWire.le64(1))  // from_node as fixed64
+        let valid = refEntry(3, ref(1, 2))
+        let text = RawWire.lenField(2, Array("re".utf8))
+        assertOpenFails(try body(1, cat(text, violation, valid)), .malformedBody, "bad first")
+        assertOpenFails(try body(1, cat(text, valid, violation)), .malformedBody, "bad last")
+    }
+
+    func testFieldThreeIsKnownSoItsContentIsNotSkipped() throws {
+        let text = RawWire.lenField(2, Array("re".utf8))
+        // Valid unknown-field content under Draft 7, but not a valid Receipt.
+        assertOpenFails(try body(1, text + RawWire.lenField(3, Array("bc".utf8))), .malformedBody, "string")
+        assertOpenFails(try body(1, text + RawWire.varintField(3, 1)), .malformedBody, "varint")
+        assertOpenFails(try body(1, text + [0x1d] + RawWire.le32(1)), .malformedBody, "fixed32")
+        assertOpenFails(try body(1, text + [0x19] + RawWire.le64(1)), .malformedBody, "fixed64")
+        assertOpenFails(try body(1, text + [0x1a, 0x05, 0x0d, 0x01]), .malformedBody, "truncated")
+        // A receipts body: field 3 is `reads` there.
+        assertOpenFails(try body(2, RawWire.varintField(3, 1)), .malformedBody, "reads as varint")
+        assertOpenFails(try body(2, refEntry(3, [0x15] + RawWire.le32(1))), .malformedBody, "reads entry msg_id as fixed32")
+        assertOpenFails(try body(2, refEntry(3, [0x0b, 0x0c])), .malformedBody, "group inside a reads entry")
+        // Field 4 and up stay unknown and are skipped, in both bodies and inside every Receipt.
+        XCTAssertEqual(try cipher.open(try body(1, text + RawWire.lenField(4, [0xFF, 0xFE])), fromNode: node).body, self.text("re", at: 0))
+        let unknownInside = cat([0x0d], RawWire.le32(3), RawWire.lenField(9, [0xFF]), [0x11], RawWire.le64(4))
+        let expected = Receipt(fromNode: 3, msgId: 4)
+        XCTAssertEqual(try cipher.open(try body(1, text + refEntry(3, unknownInside)), fromNode: node).body,
+                       .text(TextMessage(sentAtMs: 0, text: "re", replyTo: expected)))
+        XCTAssertEqual(try cipher.open(try body(2, refEntry(3, unknownInside) + refEntry(2, unknownInside) + RawWire.lenField(4, [0x00])), fromNode: node).body,
+                       .receipts(ReceiptBatch(sentAtMs: 0, receipts: [expected], reads: [expected])))
+    }
+
+    func testReceiptsAndReadsKeepWireOrderPerListWhateverTheInterleaving() throws {
+        let a = Receipt(fromNode: 1, msgId: 10), b = Receipt(fromNode: 2, msgId: 20), c = Receipt(fromNode: 3, msgId: 30)
+        let pt = cat(refEntry(3, ref(3, 30)), refEntry(2, ref(1, 10)), refEntry(3, ref(1, 10)), RawWire.varintField(1, 4),
+                     refEntry(2, ref(2, 20)), refEntry(3, ref(2, 20)))
+        XCTAssertEqual(try cipher.open(try body(2, pt), fromNode: node).body,
+                       .receipts(ReceiptBatch(sentAtMs: 4, receipts: [a, b], reads: [c, a, b])))
+        // The same pair in both lists is valid and kept in both.
+        let both = cat(refEntry(2, ref(1, 10)), refEntry(3, ref(1, 10)))
+        XCTAssertEqual(try cipher.open(try body(2, both), fromNode: node).body,
+                       .receipts(ReceiptBatch(sentAtMs: 0, receipts: [a], reads: [a])))
+        // The limit counts both lists, duplicates across them included: 6 + 5 is 11.
+        let eleven = (0..<6).flatMap { _ in refEntry(2, ref(1, 10)) } + (0..<5).flatMap { _ in refEntry(3, ref(1, 10)) }
+        assertOpenFails(try body(2, eleven), .invalidBody, "6 + 5")
+        assertOpenFails(try body(2, [] as [UInt8] + RawWire.varintField(1, 1)), .invalidBody, "no entries")
+        XCTAssertNoThrow(try cipher.open(try body(2, refEntry(3, ref(1, 10))), fromNode: node), "reads only")
+    }
+
+    func testAbsentReplyToIsNotAReplyAndAnEmptyOneIs() throws {
+        let text = RawWire.lenField(2, Array("re".utf8))
+        XCTAssertEqual(try cipher.open(try body(1, text), fromNode: node).body, self.text("re", at: 0))
+        XCTAssertEqual(try cipher.open(try body(1, text + [0x1a, 0x00]), fromNode: node).body,
+                       .text(TextMessage(sentAtMs: 0, text: "re", replyTo: Receipt())))
+        // Non-canonical order: reply_to before sent_at_ms.
+        XCTAssertEqual(try cipher.open(try body(1, cat(refEntry(3, ref(1, 2)), text, RawWire.varintField(1, 8))), fromNode: node).body,
+                       .text(TextMessage(sentAtMs: 8, text: "re", replyTo: Receipt(fromNode: 1, msgId: 2))))
+    }
+
+    func testSealChecksReplyAndReadsBodiesBeforeNonceLength() {
+        let badReply = EnvelopeBody.text(TextMessage(sentAtMs: 1, text: String(repeating: "a", count: 145), replyTo: Receipt()))
+        let badReads = EnvelopeBody.receipts(ReceiptBatch(sentAtMs: 1))
+        for bad in [badReply, badReads] {
+            for n in [0, 11, 13] {
+                XCTAssertThrowsError(try cipher.seal(bad, fromNode: node, nonce: Data(repeating: 0, count: n))) {
+                    XCTAssertEqual($0 as? EnvelopeError, .invalidBody, "nonce \(n)")
+                }
+            }
+        }
+    }
 }

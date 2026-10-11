@@ -28,7 +28,7 @@ final class CLIBasicTests: XCTestCase {
     func testHelpMentionsEveryFlag() async throws {
         let r = try await cliRun(["--help"])
         for flag in ["--port", "--baud", "--ble", "--ble-timeout", "--to", "--channel", "--wait-ack", "--crew", "--state-dir", "--wait", "--duration",
-                     "--json", "--debug", "--out", "--timeout", "--version"] {
+                     "--json", "--debug", "--out", "--timeout", "--version", "--reply-to", "--read-after"] {
             XCTAssertTrue(r.stdout.contains(flag), "help misses \(flag)")
         }
     }
@@ -236,6 +236,114 @@ final class CLIBasicTests: XCTestCase {
         let missing = try await cliRun(["decode", directory.path + "-nope"])
         XCTAssertEqual(missing.status, 1)
         XCTAssertTrue(missing.stderr.contains("cannot read a capture"), missing.stderr)
+    }
+
+    // MARK: Replies and reads (P3-17)
+
+    private func replyInvite() throws -> String {
+        try CrewInvite(crewKey: CrewKey.generate(), crewName: "Crew").encoded()
+    }
+
+    /// `--reply-to` takes `!` + 8 hex digits, `:`, 16 hex digits and only with a crew (a plain
+    /// Meshtastic text has no reply field). A bad value is a usage error before any port is used.
+    func testReplyToNeedsACrewAndAWellFormedReference() async throws {
+        let qr = try replyInvite()
+        let good = "!22220002:0102030405060708"
+        let plain = try await cliRun(["send-text", "hi", "--reply-to", good, "--port", "/dev/does-not-exist-meshctl"])
+        XCTAssertEqual(plain.status, 2, plain.stderr)
+        XCTAssertTrue(plain.stderr.contains("--reply-to needs --crew-file"), plain.stderr)
+        for bad in ["", "22220002:0102030405060708", "!2222002:0102030405060708", "!222200022:0102030405060708",
+                    "!22220002:010203040506070", "!22220002:01020304050607089", "!22220002", "!22220002:",
+                    "!2222000g:0102030405060708", "!22220002:010203040506070g", "!22220002:0102030405060708:1",
+                    "!0x2222002:0102030405060708", "0x22220002:0102030405060708"] {
+            let r = try await cliRun(["send-text", "hi", "--crew", qr, "--reply-to", bad, "--port", "/dev/does-not-exist-meshctl"])
+            XCTAssertEqual(r.status, 2, "'\(bad)': \(r.stderr)")
+            XCTAssertTrue(r.stderr.contains("--reply-to needs !NODE:MSGID"), r.stderr)
+            XCTAssertFalse(r.stderr.contains("could not connect"), "nothing was sent: \(r.stderr)")
+        }
+        // Well formed values (the msgId may carry the 0x that the `msg` column prints) get as far as the port.
+        for value in [good, "!22220002:0x0102030405060708", "!ABCDEF01:ABCDEF0102030405"] {
+            let r = try await cliRun(["send-text", "hi", "--crew", qr, "--reply-to", value, "--port", "/dev/does-not-exist-meshctl", "--timeout", "5"])
+            XCTAssertEqual(r.status, 1, "'\(value)': \(r.stderr)")
+            XCTAssertTrue(r.stderr.contains("could not connect"), r.stderr)
+        }
+    }
+
+    func testAReplyTextIsLimitedTo144BytesAndAPlainOneTo160() async throws {
+        let qr = try replyInvite()
+        let ref = "!22220002:0102030405060708"
+        let tooLong = try await cliRun(["send-text", String(repeating: "a", count: 145), "--crew", qr, "--reply-to", ref])
+        XCTAssertEqual(tooLong.status, 2)
+        XCTAssertTrue(tooLong.stderr.contains("145") && tooLong.stderr.contains("1...144"), tooLong.stderr)
+        XCTAssertFalse(tooLong.stderr.contains("no serial port"), "no port was needed to reject it: \(tooLong.stderr)")
+        let fits = try await cliRun([
+            "send-text", String(repeating: "a", count: 144), "--crew", qr, "--reply-to", ref,
+            "--port", "/dev/does-not-exist-meshctl", "--timeout", "5",
+        ])
+        XCTAssertEqual(fits.status, 1, fits.stderr)
+        XCTAssertTrue(fits.stderr.contains("could not connect"), fits.stderr)
+        // Without --reply-to the old limit still holds.
+        let plain = try await cliRun(["send-text", String(repeating: "a", count: 160), "--crew", qr, "--port", "/dev/does-not-exist-meshctl", "--timeout", "5"])
+        XCTAssertEqual(plain.status, 1, plain.stderr)
+    }
+
+    func testReadAfterNeedsACrewAndANonNegativeNumber() async throws {
+        let qr = try replyInvite()
+        let cases: [[String]] = [
+            ["watch", "--read-after", "5"],
+            ["watch", "--crew", qr, "--read-after", "-1"],
+            ["watch", "--crew", qr, "--read-after", "soon"],
+            ["watch", "--crew", qr, "--read-after"],
+            ["send-text", "hi", "--read-after", "5"],
+        ]
+        for args in cases {
+            let r = try await cliRun(args + ["--port", "/dev/does-not-exist-meshctl"])
+            XCTAssertEqual(r.status, 2, "args \(args.prefix(3)): \(r.stderr)")
+        }
+        let noCrew = try await cliRun(["watch", "--read-after", "5", "--port", "/dev/does-not-exist-meshctl"])
+        XCTAssertTrue(noCrew.stderr.contains("--read-after needs --crew-file"), noCrew.stderr)
+    }
+
+    /// With the crew key, `decode` says who sent a crew envelope, which message it is and what it
+    /// refers to, and still never prints the text.
+    func testDecodeWithTheCrewKeySummarisesRepliesReceiptsAndReadsWithoutTheText() async throws {
+        let key = CrewKey.generate()
+        let cipher = CrewCipher(crewKey: key)
+        let friend = Fixtures.friendNodeNum
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let ref = Receipt(fromNode: Fixtures.ownNodeNum, msgId: 0x0102_0304_0506_0708)
+        let reply = try cipher.seal(
+            .text(TextMessage(sentAtMs: now, text: "secret words", replyTo: ref)), fromNode: friend,
+            nonce: Data([0, 0, 0, 0, 0, 0, 0, 9, 1, 1, 1, 1]))
+        let ack = try cipher.seal(.receipts(ReceiptBatch(
+            sentAtMs: now, receipts: [Receipt(fromNode: 0xAA, msgId: 0x10)], reads: [Receipt(fromNode: 0xBB, msgId: 0x20)])),
+            fromNode: friend)
+
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("meshctl-decode-crew-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let mock = MockTransport()
+        MockNode().install(on: mock)
+        let recording = RecordingTransport(wrapping: mock, directory: directory)
+        try await recording.connect()
+        try await recording.send(Fixtures.toRadioWantConfig(nonce: 7).fixtureWire)
+        mock.emit(Fixtures.privateAppPacket(from: friend, id: 0x0900_0001, payload: reply))
+        mock.emit(Fixtures.privateAppPacket(from: friend, id: 0x0900_0002, payload: ack))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await recording.disconnect()
+
+        let keyFile = directory.deletingLastPathComponent().appendingPathComponent("crew-\(UUID().uuidString).txt")
+        try CrewInvite(crewKey: key, crewName: "Crew").encoded().write(to: keyFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: keyFile) }
+
+        let r = try await cliRun(["decode", directory.path, "--crew-file", keyFile.path])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertTrue(r.stdout.contains("crew text from !22220002 msg 0x0000000000000009 reply_to !11110001:0102030405060708"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("crew receipts from !22220002 receipt !000000aa:0000000000000010, read !000000bb:0000000000000020"), r.stdout)
+        XCTAssertFalse(r.stdout.contains("secret words"), "the text is not printed")
+        // Without the key the same lines are bytes, as before.
+        let blind = try await cliRun(["decode", directory.path])
+        XCTAssertFalse(blind.stdout.contains("crew text"), blind.stdout)
+        XCTAssertTrue(blind.stdout.contains("PRIVATE_APP"), blind.stdout)
     }
 }
 

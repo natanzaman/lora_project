@@ -212,7 +212,10 @@ enum CLIFormat {
     // MARK: Packets
 
     /// What a packet carries, in one phrase. Never throws: bad payloads say so.
-    static func packetSummary(portNum: Int, payload: Data) -> String {
+    ///
+    /// With `from` and `cipher` (the crew key), a crew envelope is opened and summarised instead of
+    /// shown as bytes: never its text, only who, which message and what it refers to.
+    static func packetSummary(portNum: Int, payload: Data, from: UInt32? = nil, cipher: CrewCipher? = nil) -> String {
         switch portNum {
         case PortNum.textMessageApp.rawValue:
             return "text " + quoted(String(decoding: payload, as: UTF8.self))
@@ -243,20 +246,43 @@ enum CLIFormat {
             case nil: return "routing"
             }
         case MeshKit.privateAppPort:
+            if let cipher, let from, let summary = envelopeSummary(payload, from: from, cipher: cipher) { return summary }
             return "\(payload.count) bytes \(hexString(payload))"
         default:
             return "\(payload.count) bytes"
         }
     }
 
-    static func packetLine(_ p: ReceivedPacket) -> String {
+    /// `!1234abcd:0011223344556677`: the form `send-text --reply-to` takes.
+    static func messageRef(_ r: Receipt) -> String {
+        nodeId(r.fromNode) + ":" + String(format: "%016llx", r.msgId)
+    }
+
+    /// One phrase for a crew envelope that opens under `cipher`; nil when it does not (another crew,
+    /// a corrupt one). The text of a crew text is not part of it.
+    static func envelopeSummary(_ payload: Data, from: UInt32, cipher: CrewCipher) -> String? {
+        guard let opened = try? cipher.open(payload, fromNode: from) else { return nil }
+        switch opened.body {
+        case .text(let t):
+            var s = "crew text from \(nodeId(from)) msg \(msgId(opened.msgId))"
+            if let reply = t.replyTo { s += " reply_to " + messageRef(reply) }
+            return s
+        case .receipts(let b):
+            let entries = b.receipts.map { "receipt " + messageRef($0) } + b.reads.map { "read " + messageRef($0) }
+            return "crew receipts from \(nodeId(from)) " + entries.joined(separator: ", ")
+        case .rosterAnnounce:
+            return "crew roster announce from \(nodeId(from))"
+        }
+    }
+
+    static func packetLine(_ p: ReceivedPacket, cipher: CrewCipher? = nil) -> String {
         var parts = [
             "packet", CLIProtoNames.portNum(p.portNum), "from \(nodeId(p.from))", "to \(destination(p.to))",
             "id=\(packetId(p.id))", "ch=\(p.channel)", "hops=\(p.hopsAway.map(String.init) ?? "?")",
             "snr=\(String(format: "%.1f", p.rxSnr))",
         ]
         if p.isFromMe { parts.append("(echo)") }
-        parts.append(packetSummary(portNum: p.portNum, payload: p.payload))
+        parts.append(packetSummary(portNum: p.portNum, payload: p.payload, from: p.from, cipher: cipher))
         return parts.joined(separator: " ")
     }
 
@@ -273,7 +299,7 @@ enum CLIFormat {
     }
 
     /// The text for one event, without a timestamp. Nil for events not shown.
-    static func eventLine(_ event: SessionEvent, debug: Bool) -> String? {
+    static func eventLine(_ event: SessionEvent, debug: Bool, cipher: CrewCipher? = nil) -> String? {
         switch event {
         case .state(let s):
             return "state \(stateText(s))"
@@ -292,7 +318,7 @@ enum CLIFormat {
             if let alt = p.altitudeM { s += " alt \(alt)m" }
             return s
         case .packet(let p):
-            return packetLine(p)
+            return packetLine(p, cipher: cipher)
         case .queueStatus(let free, let maxlen):
             return "queue free \(free)/\(maxlen)"
         case .debugText(let text):
@@ -302,7 +328,7 @@ enum CLIFormat {
         }
     }
 
-    static func eventJSON(_ event: SessionEvent, nowMs: Int64, debug: Bool) -> [String: Any]? {
+    static func eventJSON(_ event: SessionEvent, nowMs: Int64, debug: Bool, cipher: CrewCipher? = nil) -> [String: Any]? {
         var d: [String: Any] = ["t": nowMs]
         switch event {
         case .state(let s):
@@ -339,7 +365,7 @@ enum CLIFormat {
             d["rssi"] = Int(p.rxRssi)
             d["payloadBytes"] = p.payload.count
             if p.isFromMe { d["fromMe"] = true }
-            d["summary"] = packetSummary(portNum: p.portNum, payload: p.payload)
+            d["summary"] = packetSummary(portNum: p.portNum, payload: p.payload, from: p.from, cipher: cipher)
         case .queueStatus(let free, let maxlen):
             d["event"] = "queueStatus"
             d["free"] = free
@@ -371,6 +397,7 @@ enum CLIFormat {
             return "outbound \(msgId(r.msgId)) \(deliveryStateText(r))"
         case .incomingText(let t):
             var s = "text from \(nodeId(t.fromNode)) (msg \(msgId(t.msgId))) \(quoted(t.text))"
+            if let reply = t.replyTo { s += " reply_to \(messageRef(reply))" }
             if let h = t.hopsAway { s += " hops=\(h)" }
             return s
         case .roster(let node, let announce):
@@ -396,6 +423,7 @@ enum CLIFormat {
             d["msgId"] = msgId(t.msgId)
             d["text"] = t.text
             d["sentAtMs"] = t.sentAtMs
+            if let reply = t.replyTo { d["replyTo"] = messageRef(reply) }
             if let h = t.hopsAway { d["hops"] = h }
         case .roster(let node, let announce):
             d["event"] = "roster"
@@ -413,7 +441,7 @@ enum CLIFormat {
 
     // MARK: Capture entries
 
-    static func fromRadioSummary(_ m: FromRadio) -> String {
+    static func fromRadioSummary(_ m: FromRadio, cipher: CrewCipher? = nil) -> String {
         switch m.payloadVariant {
         case .packet(let p)?:
             guard case .decoded(let data)? = p.payloadVariant else {
@@ -421,7 +449,7 @@ enum CLIFormat {
             }
             let port = data.portnum.rawValue
             return "packet \(CLIProtoNames.portNum(port)) from \(nodeId(p.from)) to \(destination(p.to)) id=\(packetId(p.id)) "
-                + packetSummary(portNum: port, payload: data.payload)
+                + packetSummary(portNum: port, payload: data.payload, from: p.from, cipher: cipher)
         case .myInfo(let i)?:
             return "my_info node \(nodeId(i.myNodeNum)) reboots \(i.rebootCount)"
         case .nodeInfo(let n)?:
@@ -455,12 +483,14 @@ enum CLIFormat {
         }
     }
 
-    static func captureLine(_ entry: CaptureEntry) -> String {
+    static func captureLine(_ entry: CaptureEntry, cipher: CrewCipher? = nil) -> String {
         var prefix = String(format: "#%06d ", entry.seq) + timestamp(entry.tMs) + " " + entry.dir.rawValue.padding(toLength: 5, withPad: " ", startingAt: 0)
         switch entry.dir {
         case .from:
             prefix += " \(entry.bytes)B "
-            if let data = entry.data, let m = try? FromRadio(serializedBytes: data) { return prefix + fromRadioSummary(m) }
+            if let data = entry.data, let m = try? FromRadio(serializedBytes: data) {
+                return prefix + fromRadioSummary(m, cipher: cipher)
+            }
             return prefix + "undecodable"
         case .to:
             prefix += " \(entry.bytes)B "

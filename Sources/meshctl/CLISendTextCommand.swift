@@ -29,9 +29,11 @@ enum CLISendTextCommand {
         }
         if o.crew != nil {
             do {
-                try EnvelopeBody.text(TextMessage(sentAtMs: nowMs, text: o.text)).validate()
+                try EnvelopeBody.text(TextMessage(sentAtMs: nowMs, text: o.text, replyTo: o.replyTo)).validate()
             } catch {
-                return "not a valid crew text (\(error)): 1...\(CrewCipher.maxTextBytes) UTF-8 bytes allowed, this one has \(size)"
+                let cap = DraftText.maxBytes(replying: o.replyTo != nil)
+                return "not a valid crew text (\(error)): 1...\(cap) UTF-8 bytes allowed" + (o.replyTo != nil ? " in a reply" : "")
+                    + ", this one has \(size)"
             }
             return nil
         }
@@ -223,7 +225,7 @@ enum CLISendTextCommand {
 
         let record: OutboundMessage
         do {
-            record = try await engine.send(text: o.text)
+            record = try await engine.send(text: o.text, replyTo: o.replyTo)
         } catch DeliveryError.invalidText(let reason) {
             env.out.err("error: not a valid crew text (\(reason.rawValue))")
             await shutDown()

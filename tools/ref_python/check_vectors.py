@@ -130,21 +130,39 @@ def crew_key_of(case: dict) -> CrewKey:
     return CrewKey(hexbytes(get(case, "crew_key"), "crew_key", 32))
 
 
+def ref_from_json(r: Any) -> dict:
+    if not isinstance(r, dict):
+        raise FormatError("reference must be an object")
+    return {"from_node": jint(get(r, "from_node"), "from_node", 32), "msg_id": msg_id_int(get(r, "msg_id"))}
+
+
+def ref_to_json(r: dict) -> dict:
+    return {"from_node": r["from_node"], "msg_id": f"{r['msg_id']:016x}"}
+
+
 def body_from_json(type_name: str, body: Any) -> dict:
     """Vector body -> internal dict (msg_id hex strings become ints)."""
     if not isinstance(body, dict):
         raise FormatError("body must be an object")
     if type_name == "text":
-        return {"sent_at_ms": jint(get(body, "sent_at_ms"), "sent_at_ms"), "text": get(body, "text")}
+        out = {"sent_at_ms": jint(get(body, "sent_at_ms"), "sent_at_ms"), "text": get(body, "text")}
+        if "reply_to" in body:
+            out["reply_to"] = ref_from_json(body["reply_to"])
+        return out
     if type_name == "receipts":
         rs = get(body, "receipts")
         if not isinstance(rs, list):
             raise FormatError("receipts must be an array")
-        return {
+        out = {
             "sent_at_ms": jint(get(body, "sent_at_ms"), "sent_at_ms"),
-            "receipts": [{"from_node": jint(get(r, "from_node"), "from_node", 32),
-                          "msg_id": msg_id_int(get(r, "msg_id"))} for r in rs],
+            "receipts": [ref_from_json(r) for r in rs],
         }
+        reads = body.get("reads", [])
+        if not isinstance(reads, list):
+            raise FormatError("reads must be an array")
+        if reads:  # absent and empty both mean no read entries
+            out["reads"] = [ref_from_json(r) for r in reads]
+        return out
     if type_name == "roster_announce":
         return {
             "sent_at_ms": jint(get(body, "sent_at_ms"), "sent_at_ms"),
@@ -156,9 +174,12 @@ def body_from_json(type_name: str, body: Any) -> dict:
 
 def body_to_json(type_name: str, body: dict) -> dict:
     if type_name == "receipts":
-        return {"sent_at_ms": body["sent_at_ms"],
-                "receipts": [{"from_node": r["from_node"], "msg_id": f"{r['msg_id']:016x}"}
-                             for r in body["receipts"]]}
+        out = {"sent_at_ms": body["sent_at_ms"], "receipts": [ref_to_json(r) for r in body["receipts"]]}
+        if body.get("reads"):
+            out["reads"] = [ref_to_json(r) for r in body["reads"]]
+        return out
+    if type_name == "text" and "reply_to" in body:
+        return dict(body, reply_to=ref_to_json(body["reply_to"]))
     return dict(body)
 
 
@@ -288,12 +309,16 @@ def check_envelope(data: dict, rep: Reporter) -> None:
             body = get(case, "body")
             # Bodies in error vectors may be deliberately invalid, so convert leniently:
             # only the msg_id hex strings of receipts are rewritten to ints.
-            if type_name == "receipts" and isinstance(body, dict) and isinstance(body.get("receipts"), list):
+            def fix(r: Any) -> Any:
+                return dict(r, msg_id=msg_id_int(r["msg_id"])) if isinstance(r, dict) and isinstance(r.get("msg_id"), str) else r
+
+            if type_name == "receipts" and isinstance(body, dict):
                 body = dict(body)
-                body["receipts"] = [
-                    dict(r, msg_id=msg_id_int(r["msg_id"])) if isinstance(r, dict) and isinstance(r.get("msg_id"), str) else r
-                    for r in body["receipts"]
-                ]
+                for k in ("receipts", "reads"):
+                    if isinstance(body.get(k), list):
+                        body[k] = [fix(r) for r in body[k]]
+            elif type_name == "text" and isinstance(body, dict) and "reply_to" in body:
+                body = dict(body, reply_to=fix(body["reply_to"]))
             expect_error(rep, name, env.EnvelopeError, get(case, "expect_error"),
                          lambda: env.seal(key, from_node, type_name, body, nonce))
 

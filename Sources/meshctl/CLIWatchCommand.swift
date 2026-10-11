@@ -6,14 +6,16 @@ struct CLIEventPrinter: Sendable {
     var env: CLIEnvironment
     var json: Bool
     var debug: Bool
+    /// The crew key, when watching as a crew peer: crew envelopes are summarised (never their text).
+    var cipher: CrewCipher?
 
     func session(_ event: SessionEvent) {
         let now = env.clock.nowMs()
         if json {
-            if let object = CLIFormat.eventJSON(event, nowMs: now, debug: debug) {
+            if let object = CLIFormat.eventJSON(event, nowMs: now, debug: debug, cipher: cipher) {
                 env.out.out(CLIFormat.jsonLine(object))
             }
-        } else if let line = CLIFormat.eventLine(event, debug: debug) {
+        } else if let line = CLIFormat.eventLine(event, debug: debug, cipher: cipher) {
             env.out.out("[\(CLIFormat.timestamp(now))] \(line)")
         }
     }
@@ -36,7 +38,8 @@ enum CLIWatchCommand {
         let session = Session(
             transport: transport, clock: env.clock,
             config: SessionConfig(handshakeTimeoutMs: o.connection.sessionHandshakeTimeoutMs))
-        let printer = CLIEventPrinter(env: env, json: o.json, debug: o.debug)
+        let printer = CLIEventPrinter(
+            env: env, json: o.json, debug: o.debug, cipher: o.crew.map { CrewCipher(crewKey: $0.crewKey) })
         let events = await session.sessionEvents()
         // Subscribed before `start()` so nothing between start and handshake is missed.
         let crewInputs: (
@@ -66,7 +69,7 @@ enum CLIWatchCommand {
                         await runCrewPeer(
                             session: session, invite: crew, stateDir: stateDir, setup: crewInputs.setup,
                             handshakes: crewInputs.handshakes, packets: crewInputs.packets, printer: printer,
-                            engineBox: engineBox, lockBox: lockBox, env: env)
+                            engineBox: engineBox, lockBox: lockBox, readAfterSeconds: o.readAfterSeconds, env: env)
                     }
                 }
                 await group.waitForAll()
@@ -82,7 +85,8 @@ enum CLIWatchCommand {
     private static func runCrewPeer(
         session: Session, invite: CrewInvite, stateDir: String?, setup: AsyncStream<SessionEvent>,
         handshakes: AsyncStream<SessionEvent>, packets: AsyncStream<ReceivedPacket>, printer: CLIEventPrinter,
-        engineBox: CLIBox<DeliveryEngine?>, lockBox: CLIBox<CLIStateLock?>, env: CLIEnvironment
+        engineBox: CLIBox<DeliveryEngine?>, lockBox: CLIBox<CLIStateLock?>, readAfterSeconds: Double?,
+        env: CLIEnvironment
     ) async {
         // The state directory is per node, so the node number is only known after the handshake.
         for await event in setup {
@@ -125,7 +129,23 @@ enum CLIWatchCommand {
                 }
             }
             group.addTask {
-                for await update in updates { printer.delivery(update) }
+                // `--read-after`: every text accepted while watching is marked read later, like a
+                // user opening the chat, so a second phone sees read receipts from this Mac.
+                await withTaskGroup(of: Void.self) { readers in
+                    for await update in updates {
+                        printer.delivery(update)
+                        guard let delay = readAfterSeconds, case .incomingText(let text) = update else { continue }
+                        readers.addTask {
+                            if delay > 0 {
+                                do { try await env.clock.sleep(forMs: CLITime.ms(delay)) } catch { return }
+                            }
+                            await engine.markRead(
+                                fromNode: text.fromNode, msgId: text.msgId, receivedAtMs: text.receivedAtMs,
+                                now: env.clock.nowMs())
+                            env.out.out("[\(CLIFormat.timestamp(env.clock.nowMs()))] marked read \(CLIFormat.msgId(text.msgId))")
+                        }
+                    }
+                }
             }
             group.addTask {
                 // Packets that arrived since the subscription are buffered, so none are lost.

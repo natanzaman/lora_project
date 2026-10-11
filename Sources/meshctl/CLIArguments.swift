@@ -35,6 +35,8 @@ struct SendTextOptions: Equatable {
     var waitAckSeconds = 0.0
     var crew: CrewInvite?
     var stateDir: String?
+    /// Crew mode: the text this one answers (`--reply-to !NODE:MSGID`); the reply text limit applies.
+    var replyTo: Receipt?
     /// Crew mode: how long to wait for `delivered`.
     var waitSeconds = 120.0
     /// How long to wait for the node's handshake.
@@ -48,6 +50,8 @@ struct WatchOptions: Equatable {
     var crew: CrewInvite?
     var stateDir: String?
     var durationSeconds: Double?
+    /// Crew mode: mark each accepted text read this long after it arrived (0: at once). Off by default.
+    var readAfterSeconds: Double?
 }
 
 struct RecordOptions: Equatable {
@@ -59,6 +63,9 @@ struct RecordOptions: Equatable {
 
 struct DecodeOptions: Equatable {
     var directory = ""
+    /// Optional: with the crew key, crew envelopes in the capture are opened and summarised
+    /// (never their text).
+    var crew: CrewInvite?
 }
 
 struct BLEScanOptions: Equatable {
@@ -167,7 +174,7 @@ enum CLIArguments {
             return try parseSendText(rest, warnings: &warnings)
         case "watch":
             let parsed = try scan(
-                rest, values: connectionValues + ["--crew", "--crew-file", "--state-dir", "--duration"],
+                rest, values: connectionValues + ["--crew", "--crew-file", "--state-dir", "--duration", "--read-after"],
                 bools: ["--json", "--debug"])
             warnIfCrewFlag(parsed, &warnings)
             if parsed.help { return .help }
@@ -180,6 +187,10 @@ enum CLIArguments {
             o.stateDir = parsed.values["--state-dir"]
             if o.stateDir != nil, o.crew == nil { throw CLIUsageError("--state-dir needs --crew-file") }
             if let d = parsed.values["--duration"] { o.durationSeconds = try seconds("--duration", d, allowZero: false) }
+            if let r = parsed.values["--read-after"] {
+                if o.crew == nil { throw CLIUsageError("--read-after needs --crew-file") }
+                o.readAfterSeconds = try seconds("--read-after", r, allowZero: true)
+            }
             return .watch(o)
         case "record":
             let parsed = try scan(rest, values: connectionValues + ["--out", "--duration"], bools: ["--debug"])
@@ -195,10 +206,11 @@ enum CLIArguments {
             if let d = parsed.values["--duration"] { o.durationSeconds = try seconds("--duration", d, allowZero: false) }
             return .record(o)
         case "decode":
-            let parsed = try scan(rest, values: [], bools: [])
+            let parsed = try scan(rest, values: ["--crew", "--crew-file"], bools: [])
+            warnIfCrewFlag(parsed, &warnings)
             if parsed.help { return .help }
             guard parsed.positionals.count == 1 else { throw CLIUsageError("decode needs exactly one capture directory") }
-            return .decode(DecodeOptions(directory: parsed.positionals[0]))
+            return .decode(DecodeOptions(directory: parsed.positionals[0], crew: try crew(parsed)))
         case "channel-psk", "channel-name":
             let parsed = try scan(rest, values: ["--crew", "--crew-file"], bools: [])
             warnIfCrewFlag(parsed, &warnings)
@@ -238,6 +250,7 @@ enum CLIArguments {
             rest,
             values: connectionValues + [
                 "--to", "--channel", "--wait-ack", "--crew", "--crew-file", "--state-dir", "--wait", "--timeout",
+                "--reply-to",
             ],
             bools: [])
         warnIfCrewFlag(parsed, &warnings)
@@ -258,8 +271,9 @@ enum CLIArguments {
             }
             o.stateDir = parsed.values["--state-dir"]
             if let w = parsed.values["--wait"] { o.waitSeconds = try seconds("--wait", w, allowZero: true) }
+            if let r = parsed.values["--reply-to"] { o.replyTo = try messageRef("--reply-to", r) }
         } else {
-            for crewOnly in ["--state-dir", "--wait"] where parsed.values[crewOnly] != nil {
+            for crewOnly in ["--state-dir", "--wait", "--reply-to"] where parsed.values[crewOnly] != nil {
                 throw CLIUsageError("\(crewOnly) needs --crew-file")
             }
             if let t = parsed.values["--to"] { o.to = try node("--to", t) }
@@ -504,6 +518,22 @@ enum CLIArguments {
         return v
     }
 
+    /// `!NODE:MSGID` as the watch output prints it: `!` and 8 hex digits, `:`, 16 hex digits (a `0x`
+    /// in front of the msgId, as the `msg` column prints it, is accepted too).
+    static func messageRef(_ flag: String, _ text: String) throws -> Receipt {
+        let bad = CLIUsageError("\(flag) needs !NODE:MSGID (! and 8 hex digits, a colon, 16 hex digits), got '\(text)'")
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].hasPrefix("!") else { throw bad }
+        let nodeDigits = parts[0].dropFirst()
+        var msgDigits = parts[1]
+        if msgDigits.lowercased().hasPrefix("0x") { msgDigits = msgDigits.dropFirst(2) }
+        func isHex(_ s: Substring) -> Bool { s.allSatisfy(\.isHexDigit) }
+        guard nodeDigits.count == 8, isHex(nodeDigits), msgDigits.count == 16, isHex(msgDigits),
+              let node = UInt32(nodeDigits, radix: 16), let msgId = UInt64(msgDigits, radix: 16)
+        else { throw bad }
+        return Receipt(fromNode: node, msgId: msgId)
+    }
+
     /// Never echoes `text`: the message names only the error, so the key stays out of terminals and logs.
     private static func invite(_ text: String, from flag: String) throws -> CrewInvite {
         do { return try CrewInvite(parsing: text) } catch {
@@ -539,16 +569,23 @@ enum CLIUsage {
             --state-dir DIR            Crew mode: delivery state directory
                                        (default ~/.meshctl/<keyId>/<node>; one meshctl per directory).
             --wait SECONDS             Crew mode: wait this long for 'delivered' (default 120).
+            --reply-to !NODE:MSGID     Crew mode: send the text as a reply to that message (! and 8 hex
+                                       digits, a colon, 16 hex digits, as watch prints them). A reply
+                                       holds at most 144 UTF-8 bytes (160 otherwise).
           watch                      Print every event, one line each, until Ctrl-C.
             --json                     One JSON object per line.
             --debug                    Also print the node's debug log text.
             --crew-file PATH|-         Act as a crew peer: decrypt texts, send receipts.
             --state-dir DIR            Crew mode: delivery state directory.
             --duration SECONDS         Stop after this long.
+            --read-after SECONDS       Crew mode: mark each accepted text read this long after it
+                                       arrived (0: at once) and send the read receipt (default: never).
           record --out DIR           Write a full capture (handshake and traffic) to DIR.
             --duration SECONDS         Stop after this long.
             --debug                    Also print the node's debug log text.
           decode DIR                 Print one summary line per message of a capture.
+            --crew-file PATH|-         Also summarise crew envelopes (sender, message id, reply_to,
+                                       receipt and read entries; never the text).
           channel-psk --crew-file PATH|-
                                      Print the crew channel PSK as base64:<...> (for meshtastic --ch-set psk).
           channel-name --crew-file PATH|-
