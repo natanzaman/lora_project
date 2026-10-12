@@ -271,15 +271,12 @@ final class ConversationTimelineTests: XCTestCase {
     // MARK: Message info
 
     private func info(
-        _ m: OutboundMessage, crew: [CrewMemberRow] = [], names: [UInt32: String] = [:]
+        _ m: OutboundMessage, known: Set<UInt32> = [], names: [UInt32: String] = [:]
     ) -> MessageInfo? {
         let item = build(out: [m], names: names).first!
         return ConversationTimeline.info(
-            for: item, outbound: [m], incoming: [], crew: crew, myNodeNum: 0xF, nowMs: now, nameFor: { names[$0] })
-    }
-
-    private func member(_ node: UInt32, _ name: String) -> CrewMemberRow {
-        CrewMemberRow(nodeNum: node, name: name, shortName: nil, lat: 0, lng: 0, ageMs: 0, ageText: "", isStale: false, hopsAway: nil)
+            for: item, outbound: [m], incoming: [], knownMembers: known, myNodeNum: 0xF, nowMs: now,
+            nameFor: { names[$0] })
     }
 
     func testInfoGroupsReadDeliveredAndWaitingMembers() throws {
@@ -291,8 +288,8 @@ final class ConversationTimelineTests: XCTestCase {
             RecipientStatus(node: 2, deliveredAtMs: 1_400, readAtMs: 2_000),
             RecipientStatus(node: 4, deliveredAtMs: 1_300),
         ]
-        let crew = [member(2, "Bea"), member(3, "Al"), member(4, "Cy"), member(5, "Dee"), member(0xF, "Me")]
-        let info = try XCTUnwrap(self.info(m, crew: crew, names: [3: "Al"]))
+        let known: Set<UInt32> = [2, 3, 4, 5, 0xF]
+        let info = try XCTUnwrap(self.info(m, known: known, names: [2: "Bea", 3: "Al", 4: "Cy", 5: "Dee"]))
         XCTAssertEqual(info.direction, .outbound)
         XCTAssertEqual(info.queuedAtMs, 1_000)
         XCTAssertEqual(info.sentAtMs, 1_100)
@@ -325,7 +322,7 @@ final class ConversationTimelineTests: XCTestCase {
     func testInfoShowsLegacyDeliveredNodesWithNoTimes() throws {
         // A record from before per member times: deliveredTo has the node, recipients does not.
         let m = message(1, state: .delivered, to: [2])
-        let info = try XCTUnwrap(self.info(m, crew: [member(2, "Bea")]))
+        let info = try XCTUnwrap(self.info(m, known: [2], names: [2: "Bea"]))
         XCTAssertEqual(info.deliveredTo, [MessageInfo.Row(node: 2, name: "Bea")])
         XCTAssertNil(info.deliveredTo.first?.deliveredAtMs)
         XCTAssertEqual(info.readBy, [])
@@ -337,7 +334,7 @@ final class ConversationTimelineTests: XCTestCase {
     }
 
     func testInfoForAnUnsentTextHasNoSentTimeAndOnlyWaitingMembers() throws {
-        let info = try XCTUnwrap(self.info(message(1, at: 1_000), crew: [member(2, "Bea")]))
+        let info = try XCTUnwrap(self.info(message(1, at: 1_000), known: [2], names: [2: "Bea"]))
         XCTAssertEqual(info.queuedAtMs, 1_000)
         XCTAssertNil(info.sentAtMs)
         XCTAssertNil(info.heardAtMs)
@@ -349,7 +346,7 @@ final class ConversationTimelineTests: XCTestCase {
         let stored = incoming(0xA, 5, sent: 1_000, received: 4_000)
         let item = try XCTUnwrap(build(inc: [stored], names: [0xA: "Ann"]).first)
         let info = try XCTUnwrap(ConversationTimeline.info(
-            for: item, outbound: [], incoming: [stored], crew: [], myNodeNum: 0xF, nowMs: now, nameFor: { _ in "Ann" }))
+            for: item, outbound: [], incoming: [stored], knownMembers: [], myNodeNum: 0xF, nowMs: now, nameFor: { _ in "Ann" }))
         XCTAssertEqual(info.direction, .inbound)
         XCTAssertEqual(info.senderName, "Ann")
         XCTAssertEqual(info.sentAtMs, 1_000, "the sender's clock")
@@ -359,6 +356,48 @@ final class ConversationTimelineTests: XCTestCase {
 
         let outboundItem = try XCTUnwrap(build(out: [message(9)]).first)
         XCTAssertNil(ConversationTimeline.info(
-            for: outboundItem, outbound: [], incoming: [], crew: [], myNodeNum: 0xF, nowMs: now, nameFor: { _ in nil }))
+            for: outboundItem, outbound: [], incoming: [], knownMembers: [], myNodeNum: 0xF, nowMs: now, nameFor: { _ in nil }))
+    }
+    // MARK: Known members (P3-17 follow-up)
+
+    private let twelveHours: Int64 = 43_200_000
+
+    func testAKnownMemberIsANodeHeardWithinTwelveHoursAndNeverMyOwn() {
+        let heard: [UInt32: Int64] = [
+            2: now, 3: now - twelveHours, 4: now - twelveHours - 1, 0xF: now, 5: now - 1_000,
+        ]
+        let known = ConversationTimeline.knownMembers(lastHeard: heard, myNodeNum: 0xF, nowMs: now)
+        XCTAssertEqual(known, [2, 3, 5], "12 h exactly still counts, 12 h and 1 ms does not, my own node never")
+        XCTAssertEqual(
+            ConversationTimeline.knownMembers(lastHeard: heard, myNodeNum: nil, nowMs: now, windowMs: 1_000),
+            [2, 5, 0xF], "another window; with no node of mine known nothing is excluded")
+        XCTAssertEqual(ConversationTimeline.knownMembers(lastHeard: [:], myNodeNum: 0xF, nowMs: now), [])
+    }
+
+    func testANodeWithAPositionButNoEnvelopeDoesNotKeepTheTickGreyOrWait() throws {
+        // The NodeDB knows node 3 (it has a position), but it never sent this phone a crew envelope.
+        let known = ConversationTimeline.knownMembers(lastHeard: [2: now - 60_000], myNodeNum: 0xF, nowMs: now)
+        XCTAssertEqual(tick(delivered([(2, true)]), crew: known), .read)
+        let info = try XCTUnwrap(self.info(delivered([(2, true)]), known: known, names: [2: "Bea", 3: "Cy"]))
+        XCTAssertEqual(info.waiting, [])
+    }
+
+    func testAMemberWithoutAPositionWhoSentATextAndHasNotReadKeepsTheTickGreyAndIsWaiting() throws {
+        let known = ConversationTimeline.knownMembers(
+            lastHeard: [2: now - 60_000, 3: now - 3_600_000], myNodeNum: 0xF, nowMs: now)
+        XCTAssertEqual(tick(delivered([(2, true)]), crew: known), .delivered)
+        let info = try XCTUnwrap(self.info(delivered([(2, true)]), known: known, names: [2: "Bea", 3: "Cy"]))
+        XCTAssertEqual(info.waiting.map(\.name), ["Cy"])
+        XCTAssertEqual(info.readBy.map(\.name), ["Bea"], "names come from nameFor")
+        // Once Cy was last heard 12 h and 1 ms ago it no longer counts.
+        let stale = ConversationTimeline.knownMembers(
+            lastHeard: [2: now - 60_000, 3: now - twelveHours - 1], myNodeNum: 0xF, nowMs: now)
+        XCTAssertEqual(tick(delivered([(2, true)]), crew: stale), .read)
+        XCTAssertEqual(try XCTUnwrap(self.info(delivered([(2, true)]), known: stale, names: [3: "Cy"])).waiting, [])
+    }
+
+    func testInfoNeverListsMyOwnNodeAsWaitingEvenIfTheKnownSetHoldsIt() throws {
+        let info = try XCTUnwrap(self.info(message(1, state: .heardOnMesh), known: [2, 0xF], names: [2: "Bea"]))
+        XCTAssertEqual(info.waiting.map(\.node), [2])
     }
 }

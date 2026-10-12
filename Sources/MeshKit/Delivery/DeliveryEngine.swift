@@ -52,6 +52,9 @@ public actor DeliveryEngine {
     /// stay in `pending` until the write succeeds, so `markRead` must not convert them: the read
     /// would be lost with the envelope that is already on its way (spec 11, Upgrade).
     private var inFlightReceipts: [PendingReceipt] = []
+    /// False while the user has turned read receipts off (memory only; the app sets it at start and
+    /// on change). No read entry is queued or sent meanwhile (spec 11, "Read receipts").
+    private var sendsReads = true
 
     // Lifecycle
     private var started = false
@@ -264,6 +267,8 @@ public actor DeliveryEngine {
         case .accept:
             // The window entry must be durable, or a restart accepts this packet again.
             changed = true
+            // Authenticated and new: this node is in the crew and was on the air just now.
+            emit(.memberHeard(node: packet.from, atMs: now))
             switch opened.body {
             case .text(let body):
                 emit(.incomingText(IncomingText(
@@ -743,12 +748,13 @@ public actor DeliveryEngine {
 
     // MARK: Receipt flush loop
 
-    private func queueReceipt(from node: UInt32, msgId: UInt64, now: Int64, read: Bool = false) {
+    /// A text arrived (or its copy did): one pending receipt per pair, whose arrival restarts the debounce.
+    private func queueReceipt(from node: UInt32, msgId: UInt64, now: Int64) {
         if let index = pending.firstIndex(where: { $0.fromNode == node && $0.msgId == msgId }) {
             pending[index].lastArrivedAtMs = now
             return
         }
-        appendPending(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now, read: read))
+        appendPending(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now))
     }
 
     private func appendPending(_ entry: PendingReceipt) {
@@ -770,41 +776,104 @@ public actor DeliveryEngine {
         }
     }
 
-    /// The user has read a text this client accepted (spec 11, "Read receipts"). At most one
-    /// read entry goes out per `(fromNode, msgId)`, and none for a text received over
-    /// `receiptMaxAgeMs` ago (those are only remembered). A still-pending delivery receipt for
-    /// the pair becomes the read entry (no new packet, no new arrival); otherwise a new read
-    /// entry is queued and counts as an arrival. An entry already in the envelope being written
-    /// is left alone and a new read entry is queued beside it.
-    public func markRead(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64) async {
-        guard !stopped, await ensureLoaded() else { return }
+    /// Whether `entry` is part of the receipts envelope that is sealed and being written.
+    private func isInFlight(_ entry: PendingReceipt) -> Bool {
+        inFlightReceipts.contains { $0.pair == entry.pair && $0.read == entry.read }
+    }
+
+    /// Turns read entries on or off (spec 11, "Read receipts"; default on). The app calls it at
+    /// start and when the user changes the setting; nothing is persisted here. While off:
+    /// `markRead` queues and remembers nothing, re-receipts are plain receipts, a pending entry
+    /// with a read goes out as a plain receipt, and a pending reads-only entry is dropped. Turning
+    /// it on again sends no reads for texts read meanwhile.
+    public func setSendsReads(_ on: Bool) {
+        guard sendsReads != on else { return }
+        sendsReads = on
+        flushSignal.signal()
+    }
+
+    /// While reads are off, strips them from the pending entries (not from an envelope being
+    /// written, which is untouched). True if anything changed. No await: callers rely on that.
+    @discardableResult
+    private func applyReadSwitch() -> Bool {
+        guard !sendsReads else { return false }
+        let before = pending
+        var kept: [PendingReceipt] = []
+        for var entry in pending {
+            if entry.read, !isInFlight(entry) {
+                guard entry.withReceipt else { continue }
+                entry.read = false
+                entry.withReceipt = false
+            }
+            kept.append(entry)
+        }
+        pending = kept
+        return pending != before
+    }
+
+    /// What `markRead` did.
+    public enum ReadMarkOutcome: Sendable, Equatable {
+        /// The engine is stopped or its store is not loaded: nothing was recorded, so the caller
+        /// must not treat the text as read.
+        case notRecorded
+        /// A read entry was queued, or joined the text's pending receipt.
+        case queued
+        /// Recorded, but no read entry will go out: read entries are off, one was sent or queued
+        /// already, or the text is too old (spec 11).
+        case notSent
+    }
+
+    /// The user has read a text this client accepted (spec 11, "Read receipts"). False when the
+    /// engine is stopped or its store is not loaded, so the caller does not mark the text read;
+    /// true otherwise, also when nothing is sent (see `ReadMarkOutcome`).
+    @discardableResult
+    public func markRead(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64) async -> Bool {
+        await markReadOutcome(fromNode: fromNode, msgId: msgId, receivedAtMs: receivedAtMs, now: now) != .notRecorded
+    }
+
+    /// `markRead` with the detail of what happened. At most one read entry goes out per
+    /// `(fromNode, msgId)`, and none for a text received over `receiptMaxAgeMs` ago (those are only
+    /// remembered). A still-pending delivery receipt for the pair gains the read, so the pair goes
+    /// out in both lists of one envelope (no new packet, no new arrival); otherwise a new reads-only
+    /// entry is queued and counts as an arrival. An entry in the envelope being written is left
+    /// alone and a new reads-only entry is queued beside it.
+    public func markReadOutcome(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64) async -> ReadMarkOutcome {
+        guard !stopped, await ensureLoaded() else { return .notRecorded }
         // No await from here to the persist: the checks and the queueing are atomic.
+        guard sendsReads else { return .notSent }
         let pair = Receipt(fromNode: fromNode, msgId: msgId)
-        if hasSentRead(pair) { return }
-        if pending.contains(where: { $0.fromNode == fromNode && $0.msgId == msgId && $0.read }) { return }
+        if hasSentRead(pair) { return .notSent }
+        if pending.contains(where: { $0.pair == pair && $0.read }) { return .notSent }
         if now - receivedAtMs > config.receiptMaxAgeMs {
             recordReadPair(pair)
             await persist()
-            return
+            return .notSent
         }
-        let inFlight = inFlightReceipts.contains { $0.fromNode == fromNode && $0.msgId == msgId && !$0.read }
-        if !inFlight,
-           let index = pending.firstIndex(where: { $0.fromNode == fromNode && $0.msgId == msgId && !$0.read }) {
+        if let index = pending.firstIndex(where: { $0.pair == pair && !$0.read && !isInFlight($0) }) {
             pending[index].read = true
+            pending[index].withReceipt = true
         } else {
             appendPending(PendingReceipt(fromNode: fromNode, msgId: msgId, firstArrivedAtMs: now, read: true))
         }
         await persist()
         flushSignal.signal()
+        return .queued
     }
 
     /// A duplicate text earns a receipt again, at most once per pair per
     /// `reReceiptIntervalMs` (the first copy's receipt does not count). Returns
     /// whether a receipt was queued; anything else is absorbed.
     private func queueReReceipt(from node: UInt32, msgId: UInt64, now: Int64) -> Bool {
+        let pair = Receipt(fromNode: node, msgId: msgId)
         // Already owed: the pending entry answers this copy too (it only restarts the debounce).
-        if pending.contains(where: { $0.fromNode == node && $0.msgId == msgId }) {
-            queueReceipt(from: node, msgId: msgId, now: now)
+        if let index = pending.firstIndex(where: { $0.pair == pair && $0.carriesReceipt }) {
+            pending[index].lastArrivedAtMs = now
+            return true
+        }
+        // A read waits alone (its receipt went out earlier): the receipt joins it (spec 11, Re-receipt).
+        if sendsReads, let index = pending.firstIndex(where: { $0.pair == pair && $0.read && !isInFlight($0) }) {
+            pending[index].withReceipt = true
+            pending[index].lastArrivedAtMs = now
             return true
         }
         let interval = config.reReceiptIntervalMs
@@ -813,8 +882,9 @@ public actor DeliveryEngine {
         let key = PairKey(node: node, msgId: msgId)
         guard reReceiptQueuedAtMs[key] == nil else { return false }
         reReceiptQueuedAtMs[key] = now
-        // A text the user has read gets its re-receipt as a read entry (spec 11).
-        queueReceipt(from: node, msgId: msgId, now: now, read: hasSentRead(Receipt(fromNode: node, msgId: msgId)))
+        // A text the user has read gets its re-receipt in both lists (spec 11), unless reads are off.
+        let read = sendsReads && (hasSentRead(pair) || pending.contains { $0.pair == pair && $0.read })
+        appendPending(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now, read: read, withReceipt: read))
         return true
     }
 
@@ -829,9 +899,15 @@ public actor DeliveryEngine {
     private func flushPass() async -> Int64? {
         while !Task.isCancelled {
             let now = clock.nowMs()
-            let before = pending.count
-            pending.removeAll { now - $0.firstArrivedAtMs > config.receiptMaxAgeMs }
-            if pending.count != before { await persist() }
+            var changed = applyReadSwitch()
+            let aged = pending.filter { now - $0.firstArrivedAtMs > config.receiptMaxAgeMs }
+            if !aged.isEmpty {
+                // A read that ages out unsent is still the pair's read (spec 11, "Otherwise").
+                for entry in aged where entry.read { recordReadPair(entry.pair) }
+                pending.removeAll { now - $0.firstArrivedAtMs > config.receiptMaxAgeMs }
+                changed = true
+            }
+            if changed { await persist() }
 
             guard let flushAt = flushDueAt(), clock.nowMs() >= flushAt,
                   let me = sealingNodeNum,
@@ -856,12 +932,23 @@ public actor DeliveryEngine {
             return false
         }
         guard case .ready(let nodeAfterQuery) = senderState, nodeAfterQuery == myNode else { return false }
-        let chunk = Array(pending.prefix(CrewCipher.maxReceipts))
-        guard !chunk.isEmpty, myNode != 0 else { return false }
+        // Reads may have been turned off while the gate was asked: no await up to the seal below.
+        applyReadSwitch()
+        // The oldest entries up to 10 counting both lists; a pair in both is never split.
+        var chunk: [PendingReceipt] = []
+        var entries = 0
+        for entry in pending {
+            guard entries + entry.entryCount <= CrewCipher.maxReceipts else { break }
+            chunk.append(entry)
+            entries += entry.entryCount
+        }
+        guard myNode != 0 else { return false }
+        // Only if the switch just emptied the queue: the pass looks again.
+        guard !chunk.isEmpty else { return pending.isEmpty }
         let batch = ReceiptBatch(
             sentAtMs: clock.nowMs(),
-            receipts: chunk.filter { !$0.read }.map { Receipt(fromNode: $0.fromNode, msgId: $0.msgId) },
-            reads: chunk.filter(\.read).map { Receipt(fromNode: $0.fromNode, msgId: $0.msgId) })
+            receipts: chunk.filter(\.carriesReceipt).map(\.pair),
+            reads: chunk.filter(\.read).map(\.pair))
         sendsInFlight += 1
         do {
             // Fresh CSPRNG nonce (the default): receipts must never share one.
@@ -875,7 +962,7 @@ public actor DeliveryEngine {
             inFlightReceipts = []
             sendsInFlight -= 1
             if sendsInFlight == 0 { earlyResults.removeAll() }
-            for sent in chunk where sent.read { recordReadPair(Receipt(fromNode: sent.fromNode, msgId: sent.msgId)) }
+            for sent in chunk where sent.read { recordReadPair(sent.pair) }
             removePending(chunk)
             await persist()
             return true
@@ -901,9 +988,7 @@ public actor DeliveryEngine {
     /// beside an in-flight receipt for the same text stays.
     private func removePending(_ entries: [PendingReceipt]) {
         for sent in entries {
-            if let index = pending.firstIndex(where: {
-                $0.fromNode == sent.fromNode && $0.msgId == sent.msgId && $0.read == sent.read
-            }) {
+            if let index = pending.firstIndex(where: { $0.pair == sent.pair && $0.read == sent.read }) {
                 pending.remove(at: index)
             }
         }

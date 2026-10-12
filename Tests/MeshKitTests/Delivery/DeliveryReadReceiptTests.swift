@@ -21,11 +21,12 @@ final class DeliveryReadReceiptTests: XCTestCase {
     }
 
     /// The user reads text `n`, `agoMs` after it was received.
+    @discardableResult
     private func markRead(
         _ h: DeliveryHarness, _ n: Int, from node: UInt32 = DeliveryHarness.peerB, receivedAgoMs: Int64 = 0
-    ) async {
+    ) async -> Bool {
         let now = h.clock.nowMs()
-        await h.engine.markRead(fromNode: node, msgId: textId(n), receivedAtMs: now - receivedAgoMs, now: now)
+        return await h.engine.markRead(fromNode: node, msgId: textId(n), receivedAtMs: now - receivedAgoMs, now: now)
     }
 
     private func batches(_ h: DeliveryHarness) async -> [ReceiptBatch] {
@@ -42,15 +43,17 @@ final class DeliveryReadReceiptTests: XCTestCase {
 
     // MARK: Sending reads
 
-    func testAReadUpgradesThePendingReceiptIntoOneEnvelopeWithOnlyAReadsEntry() async throws {
+    func testAReadAddedToThePendingReceiptSendsTheSamePairInBothListsOfOneEnvelope() async throws {
         let h = await readyHarness()
         try await receive(h, 1)
         let arrivedAt = h.clock.nowMs()
-        await markRead(h, 1)
-        // Converted in place: still one entry, now a read, with the age of the receipt.
+        let queued = await markRead(h, 1)
+        XCTAssertTrue(queued)
+        // The same entry gained the read: still one entry, with the age of the receipt.
         let pending = await h.store.snapshot()?.pendingReceipts
         XCTAssertEqual(pending?.count, 1)
         XCTAssertEqual(pending?.first?.read, true)
+        XCTAssertEqual(pending?.first?.withReceipt, true)
         XCTAssertEqual(pending?.first?.firstArrivedAtMs, arrivedAt)
 
         await h.parked()
@@ -60,11 +63,50 @@ final class DeliveryReadReceiptTests: XCTestCase {
         await h.settle()
         let all = await batches(h)
         XCTAssertEqual(all.count, 1, "no extra packet")
-        XCTAssertEqual(all.first?.receipts, [])
+        XCTAssertEqual(all.first?.receipts, [pair(1)], "a Draft 7 sender still sees it delivered")
         XCTAssertEqual(all.first?.reads, [pair(1)])
         let snap = await h.store.snapshot()
         XCTAssertEqual(snap?.pendingReceipts.count, 0)
         XCTAssertEqual(snap?.readPairs, [pair(1)])
+        await h.engine.stop()
+    }
+
+    func testSixUpgradedPairsGoOutAsTwoEnvelopesAndNoPairIsSplit() async throws {
+        let h = await readyHarness()
+        for n in 1...6 { try await receive(h, n) }
+        for n in 1...6 { await markRead(h, n) }
+        await h.parked()
+        await h.advance(3_000)
+        let ok = await waitBatches(h, 2)
+        XCTAssertTrue(ok)
+        await h.settle()
+        let all = await batches(h)
+        XCTAssertEqual(all.count, 2)
+        XCTAssertEqual(all[0].receipts, (1...5).map { pair($0) })
+        XCTAssertEqual(all[0].reads, (1...5).map { pair($0) })
+        XCTAssertEqual(all[1].receipts, [pair(6)])
+        XCTAssertEqual(all[1].reads, [pair(6)])
+        let snap = await h.store.snapshot()
+        XCTAssertEqual(snap?.readPairs, (1...6).map { pair($0) })
+        XCTAssertEqual(snap?.pendingReceipts.count, 0)
+        await h.engine.stop()
+    }
+
+    func testNinePlainReceiptsAndAnUpgradedPairSplitSoThePairStaysTogether() async throws {
+        let h = await readyHarness()
+        for n in 1...10 { try await receive(h, n) }
+        await markRead(h, 10)
+        await h.parked()
+        await h.advance(3_000)
+        let ok = await waitBatches(h, 2)
+        XCTAssertTrue(ok)
+        await h.settle()
+        let all = await batches(h)
+        XCTAssertEqual(all.count, 2)
+        XCTAssertEqual(all[0].receipts, (1...9).map { pair($0) })
+        XCTAssertEqual(all[0].reads, [], "the pair does not fit in the 10th place alone")
+        XCTAssertEqual(all[1].receipts, [pair(10)])
+        XCTAssertEqual(all[1].reads, [pair(10)])
         await h.engine.stop()
     }
 
@@ -82,6 +124,7 @@ final class DeliveryReadReceiptTests: XCTestCase {
         await markRead(h, 1)  // while queued: no second entry
         let queued = await h.store.snapshot()?.pendingReceipts
         XCTAssertEqual(queued?.map(\.read), [true])
+        XCTAssertEqual(queued?.map(\.withReceipt), [false], "the receipt was written already: reads only")
         await h.parked()
         await h.advance(3_000)
         let second = await waitBatches(h, 2)
@@ -170,20 +213,24 @@ final class DeliveryReadReceiptTests: XCTestCase {
         await h.engine.stop()
     }
 
-    func testQueuedReadsAndConvertedReceiptsAgeFromTheirOwnStart() async throws {
+    func testAReadAddedToAReceiptKeepsTheReceiptsAgeAndAQueuedReadAgesFromItsOwnStart() async throws {
         let h = DeliveryHarness()  // no node: nothing is written, entries only age
         await h.startEngine()
-        try await receive(h, 1)
+        try await receive(h, 1)  // t0
         await h.parked()
         await h.advance(20 * 60_000)
-        await markRead(h, 2)  // queued at +20 min
+        await markRead(h, 1)  // joins the receipt at +20 min: keeps t0
+        await markRead(h, 2)  // a read of a text with no pending receipt: queued at +20 min
+        let both = await h.store.snapshot()?.pendingReceipts
+        XCTAssertEqual(both?.map(\.withReceipt), [true, false])
+        XCTAssertEqual(both?.map(\.firstArrivedAtMs), [h.clock.nowMs() - 20 * 60_000, h.clock.nowMs()])
         await h.parked()
         await h.advance(10 * 60_000 + 1)
-        // +30 min and 1 ms: the receipt for text 1 is dropped; the read for text 2 is 10 min old.
+        // +30 min and 1 ms after the receipt arrived: its entry is gone; the read of text 2 is 10 min old.
         let dropped = await eventually { await h.store.snapshot()?.pendingReceipts.map(\.msgId) == [self.textId(2)] }
-        XCTAssertTrue(dropped)
+        XCTAssertTrue(dropped, "the upgrade did not make the entry younger")
         await h.parked()
-        await h.advance(20 * 60_000 - 1)  // +50 min: exactly 30 min after it was queued
+        await h.advance(20 * 60_000 - 1)  // +50 min: exactly 30 min after text 2's read was queued
         await h.settle()
         let kept = await h.store.snapshot()?.pendingReceipts
         XCTAssertEqual(kept?.count, 1, "30 min exactly is kept")
@@ -223,11 +270,12 @@ final class DeliveryReadReceiptTests: XCTestCase {
         await h.engine.stop()
     }
 
-    func testAReadEntryThatCouldNotBeWrittenKeepsItsKind() async throws {
+    func testAnEntryThatCouldNotBeWrittenKeepsItsKind() async throws {
         let h = await readyHarness()
         try await receive(h, 1)
         try await receive(h, 2)
-        await markRead(h, 2)
+        await markRead(h, 2)  // joins its receipt: both lists
+        await markRead(h, 3)  // no pending receipt: reads only
         await h.sender.setFailure(.transportFailed("gatt"))
         await h.parked()
         await h.advance(3_000)
@@ -235,7 +283,8 @@ final class DeliveryReadReceiptTests: XCTestCase {
         XCTAssertTrue(tried)
         await h.settle()
         let kept = await h.store.snapshot()
-        XCTAssertEqual(kept?.pendingReceipts.map(\.read), [false, true])
+        XCTAssertEqual(kept?.pendingReceipts.map(\.read), [false, true, true])
+        XCTAssertEqual(kept?.pendingReceipts.map(\.withReceipt), [false, true, false])
         XCTAssertEqual(kept?.readPairs, [], "not recorded as sent until it was written")
         await h.sender.setFailure(nil)
         await h.parked()
@@ -243,12 +292,14 @@ final class DeliveryReadReceiptTests: XCTestCase {
         let ok = await waitBatches(h, 1)
         XCTAssertTrue(ok)
         let batch = await batches(h)[0]
-        XCTAssertEqual(batch.receipts, [pair(1)])
-        XCTAssertEqual(batch.reads, [pair(2)])
+        XCTAssertEqual(batch.receipts, [pair(1), pair(2)])
+        XCTAssertEqual(batch.reads, [pair(2), pair(3)])
+        let after = await eventually { await h.store.snapshot()?.readPairs == [self.pair(2), self.pair(3)] }
+        XCTAssertTrue(after)
         await h.engine.stop()
     }
 
-    func testAReReceiptOfAReadTextGoesOutAsAReadAndTheSixtySecondLimitStillApplies() async throws {
+    func testAReReceiptOfAReadTextGoesOutInBothListsAndTheSixtySecondLimitStillApplies() async throws {
         let h = await readyHarness()
         try await receive(h, 1)
         await markRead(h, 1)
@@ -263,12 +314,13 @@ final class DeliveryReadReceiptTests: XCTestCase {
         try await receive(h, 1)
         let queued = await h.store.snapshot()?.pendingReceipts
         XCTAssertEqual(queued?.map(\.read), [true])
+        XCTAssertEqual(queued?.map(\.withReceipt), [true])
         await h.parked()
         await h.advance(3_000)
         let second = await waitBatches(h, 2)
         XCTAssertTrue(second)
         let all = await batches(h)
-        XCTAssertEqual(all[1].receipts, [])
+        XCTAssertEqual(all[1].receipts, [pair(1)])
         XCTAssertEqual(all[1].reads, [pair(1)])
         let drained2 = await waitPendingEmpty(h)
         XCTAssertTrue(drained2)
@@ -278,6 +330,30 @@ final class DeliveryReadReceiptTests: XCTestCase {
         await h.settle()
         let none = await h.store.snapshot()?.pendingReceipts
         XCTAssertEqual(none?.count, 0)
+        await h.engine.stop()
+    }
+
+    func testADuplicateMeetingAPendingReadOnlyEntryAddsTheReceiptToIt() async throws {
+        let h = await readyHarness()
+        try await receive(h, 1)
+        await h.parked()
+        await h.advance(3_000)
+        let first = await waitBatches(h, 1)
+        XCTAssertTrue(first)
+        let drained = await waitPendingEmpty(h)
+        XCTAssertTrue(drained)
+        await markRead(h, 1)  // reads only, still pending
+        try await receive(h, 1)  // the sender retried: re-receipt of a pair whose read is pending
+        let pending = await h.store.snapshot()?.pendingReceipts
+        XCTAssertEqual(pending?.count, 1)
+        XCTAssertEqual(pending?.first?.withReceipt, true)
+        await h.parked()
+        await h.advance(3_000)
+        let second = await waitBatches(h, 2)
+        XCTAssertTrue(second)
+        let last = await batches(h)[1]
+        XCTAssertEqual(last.receipts, [pair(1)])
+        XCTAssertEqual(last.reads, [pair(1)])
         await h.engine.stop()
     }
 
@@ -303,8 +379,8 @@ final class DeliveryReadReceiptTests: XCTestCase {
 
     func testTwelveMixedPendingEntriesFlushAsTenAndTwoKeepingTheirKind() async throws {
         let h = await readyHarness()
-        for n in 1...12 { try await receive(h, n) }
-        for n in [2, 5, 7, 9, 11] { await markRead(h, n) }
+        for n in [1, 3, 4, 6, 8, 10, 12] { try await receive(h, n) }
+        for n in [2, 5, 7, 9, 11] { await markRead(h, n) }  // texts with no pending receipt: reads only
         await h.parked()
         await h.advance(3_000)
         let ok = await waitBatches(h, 2)
@@ -314,12 +390,240 @@ final class DeliveryReadReceiptTests: XCTestCase {
         XCTAssertEqual(all.count, 2)
         XCTAssertEqual(all[0].receipts.count + all[0].reads.count, 10)
         XCTAssertEqual(all[1].receipts.count + all[1].reads.count, 2)
-        XCTAssertEqual(all[0].receipts, [1, 3, 4, 6, 8, 10].map { pair($0) })
-        XCTAssertEqual(all[0].reads, [2, 5, 7, 9].map { pair($0) })
-        XCTAssertEqual(all[1].receipts, [pair(12)])
-        XCTAssertEqual(all[1].reads, [pair(11)])
+        XCTAssertEqual(all[0].receipts, [1, 3, 4, 6, 8, 10, 12].map { pair($0) })
+        XCTAssertEqual(all[0].reads, [2, 5, 7].map { pair($0) })
+        XCTAssertEqual(all[1].receipts, [])
+        XCTAssertEqual(all[1].reads, [9, 11].map { pair($0) })
         let snap = await h.store.snapshot()
         XCTAssertEqual(snap?.readPairs, [2, 5, 7, 9, 11].map { pair($0) })
+        await h.engine.stop()
+    }
+
+    func testTwelveReceiptsWithFiveUpgradedFlushAsTenAndSevenEntries() async throws {
+        let h = await readyHarness()
+        for n in 1...12 { try await receive(h, n) }
+        for n in [2, 5, 7, 9, 11] { await markRead(h, n) }
+        await h.parked()
+        await h.advance(3_000)
+        let ok = await waitBatches(h, 2)
+        XCTAssertTrue(ok)
+        await h.settle()
+        let all = await batches(h)
+        XCTAssertEqual(all.count, 2)
+        // 1, 2(2), 3, 4, 5(2), 6, 7(2) = 10 entries; the next pair, 9, would be the 12th.
+        XCTAssertEqual(all[0].receipts, (1...7).map { pair($0) })
+        XCTAssertEqual(all[0].reads, [2, 5, 7].map { pair($0) })
+        XCTAssertEqual(all[1].receipts, (8...12).map { pair($0) })
+        XCTAssertEqual(all[1].reads, [9, 11].map { pair($0) })
+        await h.engine.stop()
+    }
+
+    // MARK: Reads are not lost
+
+    func testAReadDroppedByAgeStillCountsSoALaterReReceiptIsSentInBothLists() async throws {
+        let h = await readyHarness()
+        try await receive(h, 1)
+        await h.parked()
+        await h.advance(3_000)
+        let first = await waitBatches(h, 1)
+        XCTAssertTrue(first)
+        let drained = await waitPendingEmpty(h)
+        XCTAssertTrue(drained)
+
+        await h.sender.setState(.unavailable)
+        await h.settle()
+        let accepted = await markRead(h, 1)
+        XCTAssertTrue(accepted)
+        let queued = await h.store.snapshot()?.pendingReceipts
+        XCTAssertEqual(queued?.map(\.read), [true])
+        await h.parked()
+        await h.advance(30 * 60_000 + 1)
+        let dropped = await waitPendingEmpty(h)
+        XCTAssertTrue(dropped, "the queued read aged out while the node was away")
+        let snap = await h.store.snapshot()
+        XCTAssertEqual(snap?.readPairs, [pair(1)], "still the pair's read, though no entry went out")
+
+        await h.sender.setState(.ready(myNodeNum: h.me))
+        await h.settle()
+        try await receive(h, 1)  // the sender retried
+        await h.parked()
+        await h.advance(3_000)
+        let second = await waitBatches(h, 2)
+        XCTAssertTrue(second)
+        let last = await batches(h)[1]
+        XCTAssertEqual(last.receipts, [pair(1)])
+        XCTAssertEqual(last.reads, [pair(1)], "the re-receipt of a text the user read carries the read")
+        await h.engine.stop()
+    }
+
+    func testMarkReadReportsFalseOnlyWhenNothingCouldBeRecorded() async throws {
+        // A stopped engine: the caller must not treat the text as read.
+        let h = await readyHarness()
+        await h.engine.stop()
+        let stopped = await markRead(h, 1)
+        XCTAssertFalse(stopped)
+
+        // A store that cannot be read: nothing is loaded.
+        let flaky = DeliveryFlakyStore(loadsFail: true)
+        let h2 = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me), store: DeliveryStoreBox(custom: flaky))
+        await h2.startEngine()
+        let notLoaded = await markRead(h2, 1)
+        XCTAssertFalse(notLoaded)
+        await h2.engine.stop()
+
+        // Otherwise true, also when nothing is sent: an old text, an already read one.
+        let h3 = await readyHarness()
+        let old = await markRead(h3, 1, receivedAgoMs: h3.config.receiptMaxAgeMs + 1)
+        XCTAssertTrue(old)
+        let again = await markRead(h3, 1)
+        XCTAssertTrue(again)
+        let fresh = await markRead(h3, 2)
+        XCTAssertTrue(fresh)
+        let twice = await markRead(h3, 2)
+        XCTAssertTrue(twice)
+        await h3.engine.stop()
+    }
+
+    func testMarkReadOutcomeTellsWhetherAReadEntryWasQueued() async throws {
+        let h = await readyHarness()
+        let now = h.clock.nowMs()
+        func outcome(_ n: Int, ago: Int64 = 0) async -> DeliveryEngine.ReadMarkOutcome {
+            await h.engine.markReadOutcome(fromNode: peerB, msgId: textId(n), receivedAtMs: now - ago, now: now)
+        }
+        try await receive(h, 1)
+        let joined = await outcome(1)
+        XCTAssertEqual(joined, .queued, "joins the pending receipt")
+        let again = await outcome(1)
+        XCTAssertEqual(again, .notSent)
+        let fresh = await outcome(2)
+        XCTAssertEqual(fresh, .queued)
+        let old = await outcome(3, ago: h.config.receiptMaxAgeMs + 1)
+        XCTAssertEqual(old, .notSent, "remembered, not sent")
+        await h.engine.setSendsReads(false)
+        let off = await outcome(4)
+        XCTAssertEqual(off, .notSent)
+        await h.engine.stop()
+        let stopped = await outcome(5)
+        XCTAssertEqual(stopped, .notRecorded)
+    }
+
+    // MARK: Turning read receipts off
+
+    func testWhileOffAReadQueuesNothingAndRecordsNothingButReportsTrue() async throws {
+        let h = await readyHarness()
+        await h.engine.setSendsReads(false)
+        try await receive(h, 1)
+        let accepted = await markRead(h, 1)
+        XCTAssertTrue(accepted, "the app still marks the text read locally")
+        let old = await markRead(h, 2, receivedAgoMs: h.config.receiptMaxAgeMs + 1)
+        XCTAssertTrue(old)
+        let snap = await h.store.snapshot()
+        XCTAssertEqual(snap?.pendingReceipts.map(\.read), [false])
+        XCTAssertEqual(snap?.readPairs, [], "not even an old text is remembered as read")
+        await h.parked()
+        await h.advance(3_000)
+        let ok = await waitBatches(h, 1)
+        XCTAssertTrue(ok)
+        let batch = await batches(h)[0]
+        XCTAssertEqual(batch.receipts, [pair(1)])
+        XCTAssertEqual(batch.reads, [])
+        await h.engine.stop()
+    }
+
+    func testWhileOffAReReceiptIsAPlainReceiptEvenForAReadText() async throws {
+        let h = await readyHarness()
+        try await receive(h, 1)
+        await markRead(h, 1)
+        await h.parked()
+        await h.advance(3_000)
+        let first = await waitBatches(h, 1)
+        XCTAssertTrue(first)
+        let drained = await waitPendingEmpty(h)
+        XCTAssertTrue(drained)
+        await h.engine.setSendsReads(false)
+        try await receive(h, 1)
+        let queued = await h.store.snapshot()?.pendingReceipts
+        XCTAssertEqual(queued?.map(\.read), [false])
+        await h.parked()
+        await h.advance(3_000)
+        let second = await waitBatches(h, 2)
+        XCTAssertTrue(second)
+        let last = await batches(h)[1]
+        XCTAssertEqual(last.receipts, [pair(1)])
+        XCTAssertEqual(last.reads, [])
+        await h.engine.stop()
+    }
+
+    func testTurningOffFlushesABothListsEntryAsAPlainReceiptAndDropsAReadsOnlyOne() async throws {
+        let h = await readyHarness()
+        try await receive(h, 1)
+        try await receive(h, 2)
+        await markRead(h, 1)  // both lists
+        await markRead(h, 3)  // reads only (no pending receipt for text 3)
+        await h.engine.setSendsReads(false)
+        await h.parked()
+        await h.advance(3_000)
+        let ok = await waitBatches(h, 1)
+        XCTAssertTrue(ok)
+        await h.settle()
+        let all = await batches(h)
+        XCTAssertEqual(all.count, 1)
+        XCTAssertEqual(all[0].receipts, [pair(1), pair(2)])
+        XCTAssertEqual(all[0].reads, [])
+        let snap = await h.store.snapshot()
+        XCTAssertEqual(snap?.pendingReceipts.count, 0, "the reads-only entry was dropped")
+        XCTAssertEqual(snap?.readPairs, [])
+        await h.engine.stop()
+    }
+
+    func testAReadsOnlyEntryIsDroppedWhenTurnedOffAndNothingIsSentForIt() async throws {
+        let h = await readyHarness()
+        try await receive(h, 1)
+        await h.parked()
+        await h.advance(3_000)
+        let first = await waitBatches(h, 1)
+        XCTAssertTrue(first)
+        let drained = await waitPendingEmpty(h)
+        XCTAssertTrue(drained)
+        await markRead(h, 1)  // reads only
+        await h.engine.setSendsReads(false)
+        let dropped = await waitPendingEmpty(h)
+        XCTAssertTrue(dropped)
+        await h.advance(3_000)
+        await h.settle()
+        let sent = await h.sender.sent.count
+        XCTAssertEqual(sent, 1, "no second envelope")
+        await h.engine.stop()
+    }
+
+    func testTurningOnAgainSendsNoReadsForTextsReadWhileOff() async throws {
+        let h = await readyHarness()
+        await h.engine.setSendsReads(false)
+        try await receive(h, 1)
+        await markRead(h, 1)
+        await h.parked()
+        await h.advance(3_000)
+        let first = await waitBatches(h, 1)
+        XCTAssertTrue(first)
+        let drained = await waitPendingEmpty(h)
+        XCTAssertTrue(drained)
+
+        await h.engine.setSendsReads(true)
+        await h.settle()
+        await h.advance(60_000)
+        await h.settle()
+        let sent = await h.sender.sent.count
+        XCTAssertEqual(sent, 1, "nothing is sent for the text read while off")
+        let snap = await h.store.snapshot()
+        XCTAssertEqual(snap?.readPairs, [])
+        // Its re-receipt is a plain receipt, since no read was ever recorded.
+        try await receive(h, 1)
+        let queued = await h.store.snapshot()?.pendingReceipts
+        XCTAssertEqual(queued?.map(\.read), [false])
+        // A text read after turning it on works again.
+        await markRead(h, 2)
+        let after = await h.store.snapshot()?.pendingReceipts
+        XCTAssertEqual(after?.map(\.read), [false, true])
         await h.engine.stop()
     }
 
@@ -535,7 +839,7 @@ final class DeliveryReadReceiptTests: XCTestCase {
     func testASnapshotWrittenBeforeRepliesAndReadsDecodesWithDefaults() throws {
         let snapshot = try JSONDecoder().decode(DeliverySnapshot.self, from: Data(oldSnapshotJSON.utf8))
         XCTAssertEqual(snapshot.version, 1)
-        XCTAssertEqual(DeliverySnapshot.currentVersion, 1)
+        XCTAssertEqual(DeliverySnapshot.currentVersion, 2, "files are written as 2; a version 1 file still decodes")
         let record = try XCTUnwrap(snapshot.outbound.first)
         XCTAssertEqual(record.msgId, 123)
         XCTAssertEqual(record.deliveredTo, [2_864_434_397])

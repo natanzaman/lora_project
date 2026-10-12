@@ -329,7 +329,7 @@ final class CLIEndToEndTests: XCTestCase {
     /// `watch --read-after 0` marks every accepted text read at once, so the pending receipt
     /// becomes a read entry: one envelope with `reads` and no `receipts`. The reply and the
     /// receipts of a friend are shown with their references, never with the text of the envelope.
-    func testWatchReadAfterSendsOneReadEntryAndShowsReferences() async throws {
+    func testWatchReadAfterSendsOneEnvelopeCarryingTheReceiptAndTheReadAndShowsReferences() async throws {
         let key = crewKey
         let cipher = CrewCipher(crewKey: key)
         let d = try makeDriver { $0.useCrew(key) }
@@ -374,8 +374,45 @@ final class CLIEndToEndTests: XCTestCase {
         XCTAssertEqual(envelopes.count, 1)
         let opened = try cipher.open(try XCTUnwrap(envelopes.first).decoded.payload, fromNode: Fixtures.ownNodeNum)
         guard case .receipts(let batch) = opened.body else { return XCTFail("\(opened.body)") }
-        XCTAssertEqual(batch.receipts, [])
+        // The read met the pending receipt: the pair is in both lists of the one envelope.
+        XCTAssertEqual(batch.receipts, [Receipt(fromNode: friend, msgId: replyId)])
         XCTAssertEqual(batch.reads, [Receipt(fromNode: friend, msgId: replyId)])
+        XCTAssertFalse(p.stdout.contains("crew member heard"), "member bookkeeping is not printed")
+    }
+
+    /// `--json` is one JSON object per line: the read-after confirmation is an object too, and is
+    /// printed once, for the read that was queued.
+    func testWatchJsonReadAfterWritesOnlyJSONLinesAndOneMarkedReadObject() async throws {
+        let key = crewKey
+        let cipher = CrewCipher(crewKey: key)
+        let d = try makeDriver { $0.useCrew(key) }
+        let p = try start([
+            "watch", "--crew-file", try crewFile(), "--json", "--read-after", "0", "--port", d.slavePath,
+            "--state-dir", tempDirectory("crew-read-json").path, "--duration", "30",
+        ])
+        let running = try await waitForStderr(p, "crew peer running")
+        XCTAssertTrue(running, p.stderr)
+
+        let friend = Fixtures.friendNodeNum
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let text = try cipher.seal(.text(TextMessage(sentAtMs: now, text: "json read")), fromNode: friend)
+        let textId = try cipher.open(text, fromNode: friend).msgId
+        await d.push([Fixtures.privateAppPacket(from: friend, id: 0x0900_0011, payload: text)])
+        let marked = await p.waitForOutput("\"event\":\"markedRead\"")
+        XCTAssertTrue(marked, p.stdout)
+        let sent = await d.waitFor(timeout: 12) { d.node.packetsReceived.contains { $0.decoded.portnum == .privateApp } }
+        XCTAssertTrue(sent, "no receipts envelope reached the node")
+        p.interrupt()
+        let exitStatus = await p.waitForExit(timeout: 10)
+        XCTAssertEqual(exitStatus, 0, p.stderr)
+
+        let objects = try p.stdoutLines.map(jsonObject)
+        let markers = objects.filter { $0["event"] as? String == "markedRead" }
+        XCTAssertEqual(markers.count, 1)
+        XCTAssertEqual(markers.first?["msgId"] as? String, String(format: "0x%016llx", textId))
+        XCTAssertEqual(markers.first?["from"] as? String, "!22220002")
+        XCTAssertNil(objects.first { $0["event"] as? String == "memberHeard" }, "bookkeeping is not printed")
+        XCTAssertFalse(p.stdout.contains("marked read"), "no plain text in the JSON stream")
     }
 
     /// Spec 13.5: a node whose channel 0 is not this crew's gets nothing from a crew send.

@@ -71,7 +71,7 @@ struct TextsTab: View {
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                             VStack(spacing: 8) {
                                 if startsNewDay(items, at: index) {
-                                    DaySeparator(label: PresentationFormat.dayLabel(ms: item.bubbleTimeMs, nowMs: nowMs))
+                                    DaySeparator(label: PresentationFormat.dayLabel(ms: item.sentAtMs, nowMs: nowMs))
                                 }
                                 BubbleRow(
                                     item: item, heldReason: model.textsHeldReason,
@@ -90,12 +90,14 @@ struct TextsTab: View {
         }
     }
 
+    /// The day comes from `sentAtMs`, the key the rows are ordered by, so separators never go back
+    /// in time (a text the node held overnight still sits among its sender's day).
     /// A separator goes before the first row and before any row on another day than the one above.
     private func startsNewDay(_ items: [ConversationItem], at index: Int) -> Bool {
         guard index > 0 else { return true }
         let calendar = Calendar.current
         func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: TimeInterval(ms) / 1000) }
-        return !calendar.isDate(date(items[index].bubbleTimeMs), inSameDayAs: date(items[index - 1].bubbleTimeMs))
+        return !calendar.isDate(date(items[index].sentAtMs), inSameDayAs: date(items[index - 1].sentAtMs))
     }
 
     private func actions(for item: ConversationItem, proxy: ScrollViewProxy) -> BubbleActions {
@@ -105,7 +107,7 @@ struct TextsTab: View {
             infoDrag: { slide.drag(item: item, dx: $0) },
             infoRelease: { slide.release(predictedDx: $0) },
             jumpTo: { jump(to: $0, proxy: proxy) },
-            appeared: { rowAppeared(item) })
+            appeared: { rowAppeared(item) }, disappeared: { visibleIds.remove(item.id) })
     }
 
     private func startReply(to item: ConversationItem) {

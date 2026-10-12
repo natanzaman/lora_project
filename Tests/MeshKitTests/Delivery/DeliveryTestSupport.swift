@@ -165,6 +165,11 @@ actor DeliveryCollector {
         items.compactMap { if case .dropped(_, let r) = $0 { return r } else { return nil } }
     }
 
+    /// The `.memberHeard` updates, in order.
+    var memberHeard: [DeliveryUpdate] {
+        items.filter { if case .memberHeard = $0 { return true } else { return false } }
+    }
+
     var outboundCount: Int {
         items.filter { if case .outbound = $0 { return true } else { return false } }.count
     }

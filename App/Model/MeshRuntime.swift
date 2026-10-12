@@ -105,6 +105,9 @@ final class MeshRuntime {
     let markStore: FileNodeMarkStore
     /// Texts as the engine (or the stored queue, while unpaired) knows them.
     var outbound: [UInt64: OutboundMessage] = [:]
+    /// Inbound texts whose read is being handed to the engine (main actor only).
+    struct ReadKey: Hashable { let node: UInt32; let msgId: UInt64 }
+    var readsInFlight: Set<ReadKey> = []
     var context: RuntimeContext?
     /// The node for which the "not configured" banner already offered Reconnect (decisions N23: once,
     /// before the node is blamed). Survives the context rebuild that Reconnect does; cleared when
@@ -357,6 +360,8 @@ final class MeshRuntime {
             store: FileDeliveryStore(url: storage.deliveryURL(keyId: invite.crewKey.keyId)), clock: clock)
         // A new engine starts at the current airtime level, not at the defaults.
         await engine.setRetryLimits(ctx.retryLimits)
+        // Before the engine starts, so its first flush already follows the stored choice.
+        await engine.setSendsReads(appState.sendReadReceipts)
         ctx.engine = engine
         ctx.crew = invite
         // The gate first: no envelope of this crew may reach a node that is not this crew's (spec 13.5).
@@ -620,6 +625,7 @@ final class MeshRuntime {
     }
 
     func publishCrew() {
+        model.sendReadReceipts = appState.sendReadReceipts
         if let name = appState.crewName, let keyId = appState.crewKeyId {
             model.crew = CrewSummary(
                 name: name, keyIdHex: String(format: "%08x", keyId), keyLost: invite == nil)

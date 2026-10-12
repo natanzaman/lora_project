@@ -654,5 +654,15 @@ final class CrewCipherTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(TextMessage.self, from: oldText), TextMessage(sentAtMs: 5, text: "hi"))
         let withReply = TextMessage(sentAtMs: 5, text: "hi", replyTo: Receipt())
         XCTAssertEqual(try JSONDecoder().decode(TextMessage.self, from: JSONEncoder().encode(withReply)), withReply)
+
+        // A batch written before `reads` existed has no such key: `reads` is empty.
+        let oldBatch = Data(#"{"sentAtMs":5,"receipts":[{"fromNode":1,"msgId":2}]}"#.utf8)
+        let batch = try JSONDecoder().decode(ReceiptBatch.self, from: oldBatch)
+        XCTAssertEqual(batch, ReceiptBatch(sentAtMs: 5, receipts: [Receipt(fromNode: 1, msgId: 2)], reads: []))
+        let oldBody = Data(#"{"receipts":{"_0":{"sentAtMs":5,"receipts":[{"fromNode":1,"msgId":2}]}}}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(EnvelopeBody.self, from: oldBody), .receipts(batch))
+        // With reads it still round-trips.
+        let both = ReceiptBatch(sentAtMs: 5, receipts: [Receipt(fromNode: 1, msgId: 2)], reads: [Receipt(fromNode: 1, msgId: 2)])
+        XCTAssertEqual(try JSONDecoder().decode(ReceiptBatch.self, from: JSONEncoder().encode(both)), both)
     }
 }

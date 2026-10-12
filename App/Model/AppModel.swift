@@ -69,6 +69,7 @@ import Observation
 //   createCrew(name:confirmLeaving:) / joinCrew(link:confirmLeaving:)
 //                                              -> `.done`, `.needsConfirmation(unfinishedTexts)` (ask, then
 //                                                 call again with `confirmLeaving: true`) or `.failed`.
+//   setSendReadReceipts(_ on)                  Persisted; texts still show as read on this phone when off.
 //   leaveCrew()                                Removes the invite and the crew's texts from the phone. Saved node
 //                                              PINs stay (the node keeps its PIN, P3-11).
 //   revealInvite() -> String?                  The invite link, for the moment the user asks. Never keep it.
@@ -113,6 +114,8 @@ final class AppModel {
     var pairedNodeNum: UInt32?
     var crew: CrewSummary?
     var crewMatch: Bool?
+    /// Mirror of `AppState.sendReadReceipts` for the Crew tab's toggle.
+    var sendReadReceipts = true
     var pinSaved = false
     /// A PIN was just generated and no Check or Apply has run since: the node cannot have it yet.
     /// Memory only; never the PIN.
@@ -239,6 +242,13 @@ final class AppModel {
     }
 
     func leaveCrew() async { await runtime?.leaveCrew() }
+
+    /// The Read receipts toggle: saved, shown at once, and told to the engine.
+    func setSendReadReceipts(_ on: Bool) {
+        sendReadReceipts = on
+        guard let runtime else { return }
+        Task { await runtime.setSendReadReceipts(on) }
+    }
     func revealInvite() async -> String? { await runtime?.revealInvite() }
 
     // MARK: Node setup

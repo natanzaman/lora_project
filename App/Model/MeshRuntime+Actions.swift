@@ -98,7 +98,8 @@ extension MeshRuntime {
         AppState(
             crewName: crewName, crewKeyId: keyId, pairedPeripheralId: s.pairedPeripheralId,
             pairedNodeName: s.pairedNodeName, pairedNodeNum: s.pairedNodeNum, displayName: s.displayName,
-            locationPreference: s.locationPreference, incoming: clearIncoming ? [] : s.incoming)
+            locationPreference: s.locationPreference, incoming: clearIncoming ? [] : s.incoming,
+            sendReadReceipts: s.sendReadReceipts, memberLastHeard: clearIncoming ? [:] : s.memberLastHeard)
     }
 
     /// The invite string, only for the moment the user asks to see it. Never stored.
@@ -309,11 +310,26 @@ extension MeshRuntime {
         // Without an engine the read could never be sent, so leave the text unread and try again later.
         guard let engine = context?.engine else { return }
         let now = clock.nowMs()
-        // Synchronous up to here, so two calls for one text cannot both pass.
-        guard appState.markRead(fromNode: fromNode, msgId: msgId, atMs: now) else { return }
+        // `readsInFlight` is set and cleared on the main actor around the await, so a second call
+        // for the same row cannot queue twice.
+        guard let row = appState.incoming.first(where: { $0.fromNode == fromNode && $0.msgId == msgId }),
+              row.readAtMs == nil, readsInFlight.insert(ReadKey(node: fromNode, msgId: msgId)).inserted
+        else { return }
+        defer { readsInFlight.remove(ReadKey(node: fromNode, msgId: msgId)) }
+        // The engine first: a text it could not take (stopped, store not loaded) stays unread here.
+        guard await engine.markRead(fromNode: fromNode, msgId: msgId, receivedAtMs: received, now: now) else { return }
+        guard context?.engine === engine, appState.markRead(fromNode: fromNode, msgId: msgId, atMs: now) else { return }
         persistState()
         rebuildConversation()
-        await engine.markRead(fromNode: fromNode, msgId: msgId, receivedAtMs: received, now: now)
+    }
+
+    /// Changes the Read receipts choice: saved, then given to the engine (a no-op without one).
+    func setSendReadReceipts(_ on: Bool) async {
+        guard appState.sendReadReceipts != on else { return }
+        appState.sendReadReceipts = on
+        model.sendReadReceipts = on
+        persistState()
+        await context?.engine?.setSendsReads(on)
     }
 
     // MARK: Pings

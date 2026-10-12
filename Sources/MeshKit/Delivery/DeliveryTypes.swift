@@ -175,6 +175,10 @@ public enum DeliveryUpdate: Sendable, Equatable {
     /// An inbound envelope was rejected. `reason` is an `EnvelopeError` or
     /// `ReplayVerdict` raw value, or `storageFailed` (diagnostics only).
     case dropped(fromNode: UInt32, reason: String)
+    /// An authentic crew envelope (text, receipts or roster announce) from another node passed Open
+    /// and the replay window, at `atMs` on the engine's clock: that node is in this crew and can
+    /// currently respond. Not emitted for duplicates, stale or future envelopes, or the phone's own node.
+    case memberHeard(node: UInt32, atMs: Int64)
 }
 
 public enum DeliveryError: Error, Sendable, Equatable {

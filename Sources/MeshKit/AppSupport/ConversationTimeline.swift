@@ -244,8 +244,9 @@ public enum ConversationTimeline {
     /// before inbound, then node), one row per `(direction, node, msgId)`. A duplicate inbound shows
     /// once (the first); of duplicate outbound records the most recently updated wins.
     ///
-    /// `crewNodes` are the other crew members this phone knows: an outbound tick turns `.read` only
-    /// when every one of them, and every recipient, has read the text (empty: every recipient).
+    /// `crewNodes` are the other crew members this phone knows (`knownMembers(lastHeard:...)`): an
+    /// outbound tick turns `.read` only when every one of them, and every recipient, has read the
+    /// text (empty: every recipient).
     public static func items(
         outbound: [OutboundMessage], incoming: [StoredIncomingText], myNodeNum: UInt32?,
         nowMs: Int64 = 0, config: DeliveryConfig = DeliveryConfig(),
@@ -336,11 +337,24 @@ public enum ConversationTimeline {
         return others.isSubset(of: readers)
     }
 
+    /// How long after its last crew envelope a node still counts as able to respond: the text expiry.
+    public static let knownMemberWindowMs: Int64 = 43_200_000
+
+    /// The crew members the coloured tick and "Waiting for" are about: nodes whose last accepted
+    /// crew envelope (`AppState.memberLastHeard`) is at most `windowMs` old, never my own node. A
+    /// node only seen in the NodeDB never counts, nor one with no position or one that went quiet.
+    public static func knownMembers(
+        lastHeard: [UInt32: Int64], myNodeNum: UInt32?, nowMs: Int64, windowMs: Int64 = knownMemberWindowMs
+    ) -> Set<UInt32> {
+        Set(lastHeard.filter { $0.key != myNodeNum && nowMs - $0.value <= windowMs }.keys)
+    }
+
     /// The Message info page for `item`. Nil when the record is gone (an outbound text purged after
-    /// its retention). `crew` are the known members (for names and for "waiting").
+    /// its retention). `knownMembers` (see `knownMembers(lastHeard:...)`) are who "waiting" is
+    /// computed from; names come from `nameFor`, else the node id.
     public static func info(
         for item: ConversationItem, outbound: [OutboundMessage], incoming: [StoredIncomingText],
-        crew: [CrewMemberRow], myNodeNum: UInt32?, nowMs: Int64,
+        knownMembers: Set<UInt32>, myNodeNum: UInt32?, nowMs: Int64,
         config: DeliveryConfig = DeliveryConfig(), retryLimits: DeliveryRetryLimits = DeliveryRetryLimits(),
         nameFor: (UInt32) -> String?
     ) -> MessageInfo? {
@@ -355,9 +369,8 @@ public enum ConversationTimeline {
             // Of duplicate records the most recently updated wins, as in `items`.
             guard let m = outbound.filter({ $0.msgId == item.msgId }).max(by: { $0.updatedAtMs < $1.updatedAtMs })
             else { return nil }
-            let crewNames = Dictionary(crew.map { ($0.nodeNum, $0.name) }, uniquingKeysWith: { first, _ in first })
             func name(_ node: UInt32) -> String {
-                nameFor(node) ?? crewNames[node] ?? PresentationFormat.nodeId(node)
+                nameFor(node) ?? PresentationFormat.nodeId(node)
             }
             // Recipients with times, then legacy ones (a receipt seen before per member times existed).
             var rows = m.recipients.map {
@@ -379,8 +392,8 @@ public enum ConversationTimeline {
             let deliveredTo = rows.filter { $0.readAtMs == nil }.sorted(by: byTime(\.deliveredAtMs))
             let me = Set([myNodeNum, m.sealedFromNode].compactMap { $0 })
             let have = Set(rows.map(\.node))
-            let waiting = crew.filter { !me.contains($0.nodeNum) && !have.contains($0.nodeNum) }
-                .map { MessageInfo.Row(node: $0.nodeNum, name: name($0.nodeNum)) }
+            let waiting = knownMembers.filter { !me.contains($0) && !have.contains($0) }
+                .map { MessageInfo.Row(node: $0, name: name($0)) }
                 .sorted { ($0.name, $0.node) < ($1.name, $1.node) }
             return MessageInfo(
                 direction: .outbound, queuedAtMs: m.sentAtMs, sentAtMs: m.handedAtMs, heardAtMs: m.heardAtMs,

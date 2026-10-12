@@ -52,6 +52,8 @@ public struct AppState: Sendable, Codable, Equatable {
     public static let currentVersion = 1
     /// Newest received texts kept.
     public static let maxIncoming = 200
+    /// Most recently heard crew members kept (a crew is a handful of phones; this only bounds a hostile flood).
+    public static let maxKnownMembers = 64
 
     public var version: Int
     public var crewName: String?
@@ -64,6 +66,14 @@ public struct AppState: Sendable, Codable, Equatable {
     public var locationPreference: LocationPreference
     /// Oldest first, at most `maxIncoming`.
     public private(set) var incoming: [StoredIncomingText]
+    /// Whether this phone tells senders when the user has read their texts (spec 11, "Read
+    /// receipts"). On by default; the engine is told at start and on change.
+    public var sendReadReceipts: Bool
+    /// Crew members by node number, with the last time (phone clock) an authenticated crew envelope
+    /// from them passed Open and the replay window. The members the coloured tick and Message info
+    /// wait for are the ones heard within 12 h (`ConversationTimeline.knownMembers`). Belongs to
+    /// the crew: it starts empty for a new crew, like `incoming`.
+    public private(set) var memberLastHeard: [UInt32: Int64]
     /// Demo/simulation mode flag. Never stored: a relaunch is always real.
     public var simulated: Bool
 
@@ -71,7 +81,7 @@ public struct AppState: Sendable, Codable, Equatable {
         crewName: String? = nil, crewKeyId: UInt32? = nil, pairedPeripheralId: String? = nil,
         pairedNodeName: String? = nil, pairedNodeNum: UInt32? = nil, displayName: String? = nil,
         locationPreference: LocationPreference = .node, incoming: [StoredIncomingText] = [],
-        simulated: Bool = false
+        sendReadReceipts: Bool = true, memberLastHeard: [UInt32: Int64] = [:], simulated: Bool = false
     ) {
         self.version = Self.currentVersion
         self.crewName = crewName
@@ -82,12 +92,21 @@ public struct AppState: Sendable, Codable, Equatable {
         self.displayName = displayName
         self.locationPreference = locationPreference
         self.incoming = Array(incoming.suffix(Self.maxIncoming))
+        self.sendReadReceipts = sendReadReceipts
+        self.memberLastHeard = Self.capped(memberLastHeard)
         self.simulated = simulated
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, crewName, crewKeyId, pairedPeripheralId, pairedNodeName, pairedNodeNum
-        case displayName, locationPreference, incoming
+        case displayName, locationPreference, incoming, sendReadReceipts, memberLastHeard
+    }
+
+    /// The `maxKnownMembers` most recently heard (ties: the higher node number is kept).
+    private static func capped(_ heard: [UInt32: Int64]) -> [UInt32: Int64] {
+        guard heard.count > maxKnownMembers else { return heard }
+        let newest = heard.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.prefix(maxKnownMembers)
+        return Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
     }
 
     /// Rejects a version this build does not know (older than 1 or newer than `currentVersion`), so a
@@ -115,7 +134,35 @@ public struct AppState: Sendable, Codable, Equatable {
                 forKey: .incoming, in: c, debugDescription: "incoming text out of range")
         }
         incoming = Array(stored.suffix(Self.maxIncoming))
+        sendReadReceipts = try c.decodeIfPresent(Bool.self, forKey: .sendReadReceipts) ?? true
+        // JSON object keys are strings: the node number in decimal.
+        let heard = try c.decodeIfPresent([String: Int64].self, forKey: .memberLastHeard) ?? [:]
+        var members: [UInt32: Int64] = [:]
+        for (key, ms) in heard {
+            guard let node = UInt32(key), node != 0, (0..<DeliverySnapshot.maxStoredMs).contains(ms) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .memberLastHeard, in: c, debugDescription: "member entry out of range")
+            }
+            members[node] = ms
+        }
+        memberLastHeard = Self.capped(members)
         simulated = false
+    }
+
+    /// Without the in-memory `simulated` flag, and with the member map keyed by decimal strings.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        try c.encodeIfPresent(crewName, forKey: .crewName)
+        try c.encodeIfPresent(crewKeyId, forKey: .crewKeyId)
+        try c.encodeIfPresent(pairedPeripheralId, forKey: .pairedPeripheralId)
+        try c.encodeIfPresent(pairedNodeName, forKey: .pairedNodeName)
+        try c.encodeIfPresent(pairedNodeNum, forKey: .pairedNodeNum)
+        try c.encodeIfPresent(displayName, forKey: .displayName)
+        try c.encode(locationPreference, forKey: .locationPreference)
+        try c.encode(incoming, forKey: .incoming)
+        try c.encode(sendReadReceipts, forKey: .sendReadReceipts)
+        try c.encode(Dictionary(uniqueKeysWithValues: memberLastHeard.map { (String($0.key), $0.value) }), forKey: .memberLastHeard)
     }
 
     /// Adds a received text. False for a duplicate `(fromNode, msgId)`: it is not shown twice.
@@ -128,6 +175,18 @@ public struct AppState: Sendable, Codable, Equatable {
         incoming.append(StoredIncomingText(text))
         if incoming.count > Self.maxIncoming { incoming.removeFirst(incoming.count - Self.maxIncoming) }
         return true
+    }
+
+    /// Notes that an authenticated crew envelope from `node` was accepted at `atMs` (phone clock).
+    /// Keeps the latest time per node; false when nothing changed (an older or equal time, node 0, a
+    /// time outside what a file may hold, or a node too old for the `maxKnownMembers` newest).
+    @discardableResult
+    public mutating func recordMember(node: UInt32, atMs: Int64) -> Bool {
+        guard node != 0, (0..<DeliverySnapshot.maxStoredMs).contains(atMs) else { return false }
+        if let known = memberLastHeard[node], known >= atMs { return false }
+        memberLastHeard[node] = atMs
+        memberLastHeard = Self.capped(memberLastHeard)
+        return memberLastHeard[node] != nil
     }
 
     /// Marks a received text read at `atMs`. False when it is unknown or already read, so the caller

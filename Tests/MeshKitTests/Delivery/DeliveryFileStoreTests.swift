@@ -223,6 +223,65 @@ final class DeliveryFileStoreTests: XCTestCase {
         XCTAssertNotNil(onDisk, "still a valid snapshot after the engine rewrote it")
     }
 
+    // MARK: Version
+
+    /// `"version":N` in a saved file, which an older build reads to decide whether it understands it.
+    func testASavedFileIsVersionTwoSoAnOlderBuildQuarantinesItInsteadOfResealing() async throws {
+        let dir = try tempDir()
+        let url = dir.appendingPathComponent("delivery.json")
+        try await FileDeliveryStore(url: url).save(snapshot())
+        let raw = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(raw.contains("\"version\":2"), raw)
+        XCTAssertEqual(DeliverySnapshot.currentVersion, 2)
+    }
+
+    func testVersionOneStillLoadsAndVersionThreeIsQuarantined() async throws {
+        for (version, loads) in [(1, true), (2, true), (3, false), (0, false)] {
+            let dir = try tempDir()
+            let url = dir.appendingPathComponent("delivery.json")
+            var root = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot())) as? [String: Any])
+            root["version"] = version
+            try JSONSerialization.data(withJSONObject: root).write(to: url)
+            let loaded = try await FileDeliveryStore(url: url, clock: ManualClock(startMs: 5)).load()
+            XCTAssertEqual(loaded != nil, loads, "version \(version)")
+            let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            XCTAssertEqual(names, loads ? ["delivery.json"] : ["delivery.json.corrupt-5"], "version \(version)")
+        }
+    }
+
+    // MARK: Stage and recipient times
+
+    func testOutOfRangeStageAndRecipientTimesAreQuarantinedToo() async throws {
+        let bad: [Int64] = [Int64.min, -1, Int64.max, DeliverySnapshot.maxStoredMs]
+        var cases: [(String, (inout OutboundMessage, Int64) -> Void)] = [
+            ("handedAtMs", { $0.handedAtMs = $1 }), ("heardAtMs", { $0.heardAtMs = $1 }),
+            ("deliveredAtMs", { $0.recipients = [RecipientStatus(node: 7, deliveredAtMs: $1)] }),
+            ("readAtMs", { $0.recipients = [RecipientStatus(node: 7, deliveredAtMs: 1, readAtMs: $1)] }),
+        ]
+        cases.append(("second recipient", { $0.recipients = [RecipientStatus(node: 6, deliveredAtMs: 1), RecipientStatus(node: 7, readAtMs: $1)] }))
+        for (name, mutate) in cases {
+            // In range: loads.
+            var fine = snapshot()
+            mutate(&fine.outbound[0], DeliverySnapshot.maxStoredMs - 1)
+            let okDir = try tempDir()
+            let okURL = okDir.appendingPathComponent("delivery.json")
+            try JSONEncoder().encode(fine).write(to: okURL)
+            let ok = try await FileDeliveryStore(url: okURL).load()
+            XCTAssertNotNil(ok, name)
+            for (i, value) in bad.enumerated() {
+                var s = snapshot()
+                mutate(&s.outbound[0], value)
+                let dir = try tempDir()
+                let url = dir.appendingPathComponent("delivery.json")
+                try JSONEncoder().encode(s).write(to: url)
+                let loaded = try await FileDeliveryStore(url: url, clock: ManualClock(startMs: Int64(i))).load()
+                XCTAssertNil(loaded, "\(name) = \(value)")
+                let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+                XCTAssertEqual(names, ["delivery.json.corrupt-\(i)"], "\(name) = \(value)")
+            }
+        }
+    }
+
     // MARK: Stored replay window that fails to decode
 
     /// The rest of a hand-written snapshot, with `window` as the `replayWindow` value.

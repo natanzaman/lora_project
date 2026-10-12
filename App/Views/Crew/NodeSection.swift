@@ -37,7 +37,7 @@ private struct ScanList: View {
             }
             switch model.scanState {
             case .unavailable(let explanation):
-                ExplanationView(explanation: explanation)
+                StatusCardView(card: StatusCards.card(for: explanation, tone: .error, symbol: "xmark.octagon.fill"))
             case .idle:
                 Label("Not scanning", systemImage: "antenna.radiowaves.left.and.right")
             case .waitingForBluetooth:

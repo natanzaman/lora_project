@@ -232,7 +232,7 @@ final class SimulatedNodeDeliveryTests: XCTestCase {
         await rig.stop()
     }
 
-    func testTheScriptedReplyAnswersThePhonesFirstTextOnceAndNeedsTheCrew() async throws {
+    func testTheScriptedReplyAnswersThePhonesFirstTextOnlyOnce() async throws {
         let rig = await makeRig()
         rig.node.replyToFirstText = "Same here"
         rig.node.replyDelayMs = 2_000

@@ -51,6 +51,16 @@ public struct ReceiptBatch: Sendable, Equatable, Codable {
         self.receipts = receipts
         self.reads = reads
     }
+
+    private enum CodingKeys: String, CodingKey { case sentAtMs, receipts, reads }
+
+    /// JSON written before `reads` existed has no such key: no reads.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sentAtMs = try c.decode(Int64.self, forKey: .sentAtMs)
+        receipts = try c.decode([Receipt].self, forKey: .receipts)
+        reads = try c.decodeIfPresent([Receipt].self, forKey: .reads) ?? []
+    }
 }
 
 public struct RosterAnnounce: Sendable, Equatable, Codable {

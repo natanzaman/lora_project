@@ -404,6 +404,8 @@ enum CLIFormat {
             return "roster announce from \(nodeId(node)): \(quoted(announce.displayName)) uid \(quoted(announce.uid)) node \(nodeId(announce.nodeNum))"
         case .dropped(let node, let reason):
             return "dropped envelope from \(nodeId(node)): \(reason)"
+        case .memberHeard(let node, _):
+            return "crew member heard: \(nodeId(node))"
         }
     }
 
@@ -435,6 +437,10 @@ enum CLIFormat {
             d["event"] = "dropped"
             d["from"] = nodeId(node)
             d["reason"] = reason
+        case .memberHeard(let node, let atMs):
+            d["event"] = "memberHeard"
+            d["from"] = nodeId(node)
+            d["atMs"] = atMs
         }
         return d
     }

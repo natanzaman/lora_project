@@ -26,6 +26,17 @@ struct DebugPanel: View {
             if let card = StatusCards.savedPinDiffers(differences: [StatusCards.pinSettingId]) {
                 StatusCardView(card: card)
             }
+            StatusCardView(card: CrewCards.keyLost)
+            StatusCardView(card: StatusCards.card(
+                for: Explanation(
+                    title: "Could not use the invite", detail: "The invite link is not valid.",
+                    advice: ["Ask for a new invite"]),
+                tone: .error, symbol: "xmark.octagon.fill"))
+            StatusCardView(card: StatusCards.card(
+                for: Explanation(
+                    title: "Cannot scan for nodes", detail: "Bluetooth is not available.",
+                    advice: ["Turn on Bluetooth in Settings"]),
+                tone: .error, symbol: "xmark.octagon.fill"))
             if let problem = FailureExplainer.bluetoothProblem(.poweredOff) {
                 StatusCardView(card: StatusCards.bluetoothProblem(problem, isClosable: true), onClose: {})
                 StatusCardView(card: StatusCards.card(for: problem, tone: .error, symbol: "xmark.octagon.fill"))

@@ -20,7 +20,22 @@ struct CLIEventPrinter: Sendable {
         }
     }
 
+    /// `--read-after`: a read entry was queued for `text`.
+    func markedRead(_ text: IncomingText) {
+        let now = env.clock.nowMs()
+        if json {
+            env.out.out(CLIFormat.jsonLine([
+                "t": now, "event": "markedRead", "from": CLIFormat.nodeId(text.fromNode),
+                "msgId": CLIFormat.msgId(text.msgId),
+            ]))
+        } else {
+            env.out.out("[\(CLIFormat.timestamp(now))] marked read \(CLIFormat.msgId(text.msgId))")
+        }
+    }
+
     func delivery(_ update: DeliveryUpdate) {
+        // Bookkeeping for the app's crew list: one line per envelope would only add noise.
+        if case .memberHeard = update { return }
         let now = env.clock.nowMs()
         if json {
             env.out.out(CLIFormat.jsonLine(CLIFormat.deliveryJSON(update, nowMs: now)))
@@ -139,10 +154,11 @@ enum CLIWatchCommand {
                             if delay > 0 {
                                 do { try await env.clock.sleep(forMs: CLITime.ms(delay)) } catch { return }
                             }
-                            await engine.markRead(
+                            let outcome = await engine.markReadOutcome(
                                 fromNode: text.fromNode, msgId: text.msgId, receivedAtMs: text.receivedAtMs,
                                 now: env.clock.nowMs())
-                            env.out.out("[\(CLIFormat.timestamp(env.clock.nowMs()))] marked read \(CLIFormat.msgId(text.msgId))")
+                            // Only a read that was really queued is reported.
+                            if outcome == .queued { printer.markedRead(text) }
                         }
                     }
                 }

@@ -8,25 +8,36 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
     public var firstArrivedAtMs: Int64
     /// Latest arrival (duplicates refresh it); drives the debounce.
     public var lastArrivedAtMs: Int64
-    /// Goes out as a `reads` entry (the user has read the text) instead of a `receipts` entry.
+    /// The user has read the text: the entry carries a `reads` entry.
     public var read: Bool
+    /// With `read`: the pair also goes out in `receipts` of the same envelope (spec 11, Upgrade and
+    /// Re-receipt), for a client that does not know `reads`. False for `read == false`.
+    public var withReceipt: Bool
 
     public init(
         fromNode: UInt32, msgId: UInt64, firstArrivedAtMs: Int64, lastArrivedAtMs: Int64? = nil,
-        read: Bool = false
+        read: Bool = false, withReceipt: Bool = false
     ) {
         self.fromNode = fromNode
         self.msgId = msgId
         self.firstArrivedAtMs = firstArrivedAtMs
         self.lastArrivedAtMs = lastArrivedAtMs ?? firstArrivedAtMs
         self.read = read
+        self.withReceipt = read && withReceipt
     }
+
+    /// Goes out in `receipts`.
+    var carriesReceipt: Bool { !read || withReceipt }
+    /// Entries it takes in an envelope (a pair in both lists counts twice, spec 11).
+    var entryCount: Int { read && withReceipt ? 2 : 1 }
+    var pair: Receipt { Receipt(fromNode: fromNode, msgId: msgId) }
 
     private enum CodingKeys: String, CodingKey {
-        case fromNode, msgId, firstArrivedAtMs, lastArrivedAtMs, read
+        case fromNode, msgId, firstArrivedAtMs, lastArrivedAtMs, read, withReceipt
     }
 
-    /// Files from before read receipts have no `read`: a plain receipt.
+    /// Files from before read receipts have no `read`: a plain receipt. A `read` without
+    /// `withReceipt` (files from before the pair went out in both lists) stays reads-only.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         fromNode = try c.decode(UInt32.self, forKey: .fromNode)
@@ -34,12 +45,19 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
         firstArrivedAtMs = try c.decode(Int64.self, forKey: .firstArrivedAtMs)
         lastArrivedAtMs = try c.decode(Int64.self, forKey: .lastArrivedAtMs)
         read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
+        let both = try c.decodeIfPresent(Bool.self, forKey: .withReceipt) ?? false
+        withReceipt = read && both
     }
 }
 
 /// Everything the engine persists.
 public struct DeliverySnapshot: Sendable, Codable, Equatable {
-    public static let currentVersion = 1
+    /// Written by every save. Any persisted field that changes the sealed plaintext of a retried
+    /// text (or otherwise lets an older build do something unsafe with the file) bumps this, so that
+    /// build quarantines the file instead of reading it half-understood: an older build that dropped
+    /// `reply_to` would re-seal the text under the same nonce (AES-GCM nonce reuse). Version 1 files
+    /// (before replies and reads) still load, with defaults.
+    public static let currentVersion = 2
 
     public var version: Int
     /// Oldest first.
@@ -89,6 +107,8 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
         func count(_ v: Int) -> Bool { v >= 0 && v <= Self.maxStoredCount }
         for m in outbound {
             guard ms(m.sentAtMs), ms(m.updatedAtMs), m.nextAttemptAtMs.map(ms) ?? true,
+                  m.handedAtMs.map(ms) ?? true, m.heardAtMs.map(ms) ?? true,
+                  m.recipients.allSatisfy({ ($0.deliveredAtMs.map(ms) ?? true) && ($0.readAtMs.map(ms) ?? true) }),
                   count(m.attempts), count(m.rejectCount) else {
                 throw DecodingError.dataCorruptedError(
                     forKey: .outbound, in: c, debugDescription: "outbound record out of range")
@@ -156,7 +176,7 @@ public actor FileDeliveryStore: DeliveryStore {
         let data = try Data(contentsOf: url)
         do {
             let snapshot = try JSONDecoder().decode(DeliverySnapshot.self, from: data)
-            guard snapshot.version == DeliverySnapshot.currentVersion else {
+            guard (1...DeliverySnapshot.currentVersion).contains(snapshot.version) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             return snapshot

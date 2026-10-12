@@ -129,6 +129,78 @@ final class AppStateTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(AppState.self, from: json))
     }
 
+    // MARK: Read receipts switch and known members (P3-17 follow-up)
+
+    func testNewFieldsDefaultToReadReceiptsOnAndNoMembers() {
+        let s = AppState()
+        XCTAssertTrue(s.sendReadReceipts)
+        XCTAssertEqual(s.memberLastHeard, [:])
+    }
+
+    func testAStateFileWrittenBeforeTheSwitchAndMembersLoadsWithDefaults() throws {
+        let json = Data(#"{"version":1,"crewName":"Crew","locationPreference":"node","incoming":[]}"#.utf8)
+        let s = try JSONDecoder().decode(AppState.self, from: json)
+        XCTAssertTrue(s.sendReadReceipts)
+        XCTAssertEqual(s.memberLastHeard, [:])
+    }
+
+    func testTheSwitchAndTheMembersSurviveAFileRoundTrip() throws {
+        var s = AppState(crewName: "C", sendReadReceipts: false)
+        XCTAssertTrue(s.recordMember(node: 0xFFFF_FFFF, atMs: 1_700_000_000_000))
+        XCTAssertTrue(s.recordMember(node: 7, atMs: 5))
+        let back = try JSONDecoder().decode(AppState.self, from: JSONEncoder().encode(s))
+        XCTAssertFalse(back.sendReadReceipts)
+        XCTAssertEqual(back.memberLastHeard, [0xFFFF_FFFF: 1_700_000_000_000, 7: 5])
+        XCTAssertEqual(back, s)
+    }
+
+    func testRecordMemberKeepsTheLatestTimeAndSaysWhetherAnythingChanged() {
+        var s = AppState()
+        XCTAssertTrue(s.recordMember(node: 5, atMs: 1_000))
+        XCTAssertFalse(s.recordMember(node: 5, atMs: 1_000), "same time")
+        XCTAssertFalse(s.recordMember(node: 5, atMs: 900), "older time")
+        XCTAssertEqual(s.memberLastHeard[5], 1_000)
+        XCTAssertTrue(s.recordMember(node: 5, atMs: 2_000))
+        XCTAssertEqual(s.memberLastHeard, [5: 2_000])
+        // Nothing sensible to record: node 0, or a time outside what a file may hold.
+        XCTAssertFalse(s.recordMember(node: 0, atMs: 3_000))
+        XCTAssertFalse(s.recordMember(node: 6, atMs: -1))
+        XCTAssertFalse(s.recordMember(node: 6, atMs: DeliverySnapshot.maxStoredMs))
+        XCTAssertEqual(s.memberLastHeard, [5: 2_000])
+    }
+
+    func testOnlyTheMostRecentSixtyFourMembersAreKept() {
+        var s = AppState()
+        for i in 1...70 { XCTAssertTrue(s.recordMember(node: UInt32(i), atMs: Int64(i) * 100)) }
+        XCTAssertEqual(s.memberLastHeard.count, AppState.maxKnownMembers)
+        XCTAssertEqual(AppState.maxKnownMembers, 64)
+        XCTAssertNil(s.memberLastHeard[6], "the oldest were dropped")
+        XCTAssertEqual(s.memberLastHeard[7], 700)
+        XCTAssertEqual(s.memberLastHeard[70], 7_000)
+        // A node older than all 64 kept ones is not worth a place.
+        XCTAssertFalse(s.recordMember(node: 99, atMs: 1))
+        XCTAssertNil(s.memberLastHeard[99])
+        // A newer one pushes the oldest kept one out.
+        XCTAssertTrue(s.recordMember(node: 99, atMs: 9_000))
+        XCTAssertNil(s.memberLastHeard[7])
+        XCTAssertEqual(s.memberLastHeard.count, 64)
+    }
+
+    func testDecodeCapsAndRangeChecksTheMembers() throws {
+        let many = Dictionary(uniqueKeysWithValues: (1...80).map { (String($0), $0 * 10) })
+        let json = try JSONSerialization.data(withJSONObject: [
+            "version": 1, "locationPreference": "node", "incoming": [], "memberLastHeard": many,
+        ])
+        let s = try JSONDecoder().decode(AppState.self, from: json)
+        XCTAssertEqual(s.memberLastHeard.count, 64)
+        XCTAssertEqual(s.memberLastHeard[80], 800)
+        XCTAssertNil(s.memberLastHeard[1])
+        for bad in [#"{"5":-1}"#, #"{"5":9007199254740992}"#, #"{"x":5}"#, #"{"0":5}"#, #"{"4294967296":5}"#] {
+            let text = Data(#"{"version":1,"locationPreference":"node","incoming":[],"memberLastHeard":\#(bad)}"#.utf8)
+            XCTAssertThrowsError(try JSONDecoder().decode(AppState.self, from: text), bad)
+        }
+    }
+
     // MARK: Stores
 
     func testInMemoryStoreRoundTrip() async throws {

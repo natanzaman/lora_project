@@ -153,6 +153,7 @@ struct BubbleActions {
     var infoRelease: (CGFloat) -> Void
     var jumpTo: (String) -> Void
     var appeared: () -> Void
+    var disappeared: () -> Void
 }
 
 /// One conversation row: day separator is the tab's business, this is the bubble with its drag
@@ -194,6 +195,7 @@ struct BubbleRow: View {
             if !nowTouching, direction != nil { finish(predictedDx: 0) }
         }
         .onAppear { actions.appeared() }
+        .onDisappear { actions.disappeared() }
     }
 
     private var content: some View {

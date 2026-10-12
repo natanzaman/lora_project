@@ -1,6 +1,14 @@
 import MeshKit
 import SwiftUI
 
+/// Cards of the Crew section that have no MeshKit builder (App wording only).
+enum CrewCards {
+    static let keyLost = StatusCard(
+        title: "Crew key lost",
+        bullets: ["This phone no longer has the invite. Join again with the invite link or QR code."],
+        symbol: "key.slash", tone: .error)
+}
+
 /// Create, join (QR or pasted link), show the invite, leave. The pasted link goes into a secure
 /// field, is cleared the moment it is submitted and is never shown or logged.
 struct CrewSection: View {
@@ -34,15 +42,15 @@ struct CrewSection: View {
                 }
                 .accessibilityElement(children: .combine)
                 if crew.keyLost {
-                    WarningCard {
-                        Text("Crew key lost: this phone no longer has the invite. Join again with the invite link or QR code.")
-                            .font(.subheadline)
-                    }
+                    StatusCardView(card: CrewCards.keyLost)
                 } else {
                     InviteReveal(model: model)
                 }
+                readReceiptsToggle
             }
-            if let failure { ExplanationView(explanation: failure) }
+            if let failure {
+                StatusCardView(card: StatusCards.card(for: failure, tone: .error, symbol: "xmark.octagon.fill"))
+            }
             if needsJoin { createAndJoin }
             if model.crew != nil {
                 Button("Leave crew", role: .destructive) { confirmLeave = true }
@@ -80,6 +88,15 @@ struct CrewSection: View {
             } onCancel: {
                 showScanner = false
             }
+        }
+    }
+
+    /// Client-only choice (decisions P3-17): off sends no read entries; texts still show read here.
+    private var readReceiptsToggle: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Read receipts", isOn: Binding(
+                get: { model.sendReadReceipts }, set: { model.setSendReadReceipts($0) }))
+            Text("Crew members can see when you read a text.").font(.footnote).foregroundStyle(.secondary)
         }
     }
 

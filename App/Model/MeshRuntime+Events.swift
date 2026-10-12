@@ -265,6 +265,13 @@ extension MeshRuntime {
                 persistState()
                 rebuildConversation()
             }
+        case .memberHeard(let node, let atMs):
+            // Saved only for a new node or a move of a minute: not on every receipt.
+            let before = appState.memberLastHeard[node]
+            if appState.recordMember(node: node, atMs: atMs) {
+                if before == nil || atMs - (before ?? 0) >= 60_000 { persistState() }
+                rebuildConversation()
+            }
         case .roster, .dropped:
             break
         }
@@ -312,20 +319,26 @@ extension MeshRuntime {
         }
     }
 
+    /// Nodes that sent this phone an authenticated crew envelope in the last 12 h (not NodeDB-only ones).
+    func knownMembers(nowMs: Int64) -> Set<UInt32> {
+        ConversationTimeline.knownMembers(
+            lastHeard: appState.memberLastHeard, myNodeNum: appState.pairedNodeNum, nowMs: nowMs)
+    }
+
     /// Items as of `nowMs` (relative times, retry countdowns).
     func timeline(nowMs: Int64) -> [ConversationItem] {
         ConversationTimeline.items(
             outbound: Array(outbound.values), incoming: appState.incoming,
             myNodeNum: appState.pairedNodeNum, nowMs: nowMs,
             retryLimits: context?.retryLimits ?? DeliveryRetryLimits(),
-            crewNodes: Set(crewRows(nowMs: nowMs).map(\.nodeNum)), nameFor: { self.nameFor($0) })
+            crewNodes: knownMembers(nowMs: nowMs), nameFor: { self.nameFor($0) })
     }
 
     /// The Message info page for one row as of `nowMs`; nil when its record is gone.
     func info(for item: ConversationItem, nowMs: Int64) -> MessageInfo? {
         ConversationTimeline.info(
             for: item, outbound: Array(outbound.values), incoming: appState.incoming,
-            crew: crewRows(nowMs: nowMs), myNodeNum: appState.pairedNodeNum, nowMs: nowMs,
+            knownMembers: knownMembers(nowMs: nowMs), myNodeNum: appState.pairedNodeNum, nowMs: nowMs,
             retryLimits: context?.retryLimits ?? DeliveryRetryLimits(), nameFor: { self.nameFor($0) })
     }
 
