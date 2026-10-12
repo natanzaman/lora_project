@@ -41,6 +41,12 @@ struct RootView: View {
         .onChange(of: model.nodeCardRequested) { _, wanted in if wanted { selection = .crew } }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
+            case .active: model.sceneDidChange(.active)
+            case .inactive: model.sceneDidChange(.inactive)
+            case .background: model.sceneDidChange(.background)
+            @unknown default: break
+            }
+            switch phase {
             case .active: Task { await model.appDidBecomeActive() }
             case .background: model.appDidEnterBackground()
             default: break

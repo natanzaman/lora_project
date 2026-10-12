@@ -14,6 +14,10 @@ struct DebugPanel: View {
             Button("Drop the link") { model.simDropLink() }
             Button("Restart the node") { model.simRestartNode() }
             Button("Friend with a new key (F4)") { Task { await model.simRekeyedFriend() } }
+            // An error-level event opens a snapshot, so the Logs section has one to show.
+            Button("Record a test error") {
+                model.diagnosticLog?.record(.error(area: .app, code: DiagnosticCode("debug.test_error")))
+            }
         } header: {
             Text("Debug (simulated)")
         } footer: {

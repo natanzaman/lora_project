@@ -10,17 +10,48 @@ enum AppServices {
     static func make(launch: LaunchOptions, ble: BLENodeDiscovery?) async -> MeshRuntime.Services {
         #if DEBUG
         if launch.simulated { return await makeSimulated(launch) }
+        #endif
+        let storage = AppStorage.standard(simulated: false)
+        let clock = SystemClock()
+        let log = makeLog(storage: storage, clock: clock)
+        #if DEBUG
         return MeshRuntime.Services(
-            mode: .real, storage: .standard(simulated: false),
+            mode: .real, storage: storage,
             secrets: AppSecrets(store: KeychainSecretStore(service: realKeychainService)),
-            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(), clock: SystemClock(),
-            world: nil, driver: nil)
+            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(), clock: clock,
+            log: log, world: nil, driver: nil)
         #else
         return MeshRuntime.Services(
-            mode: .real, storage: .standard(simulated: false),
+            mode: .real, storage: storage,
             secrets: AppSecrets(store: KeychainSecretStore(service: realKeychainService)),
-            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(), clock: SystemClock())
+            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(), clock: clock, log: log)
         #endif
+    }
+
+    /// One recorder per app run, on its own folder (leaving a crew does not touch it). The launch
+    /// event goes in first; the version strings are the app's own, never user data.
+    static func makeLog(storage: AppStorage, clock: MeshClock) -> DiagnosticLog {
+        let prepareFailure: Error?
+        do {
+            try storage.prepareLogs()
+            prepareFailure = nil
+        } catch {
+            prepareFailure = error
+        }
+        let info = Bundle.main.infoDictionary
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let appInfo = DiagnosticAppInfo(
+            appVersion: DiagnosticVersion(info?["CFBundleShortVersionString"] as? String ?? ""),
+            build: DiagnosticVersion(info?["CFBundleVersion"] as? String ?? ""),
+            os: DiagnosticVersion("\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"))
+        let log = DiagnosticLog(
+            store: FileDiagnosticStore(directory: storage.logsDirectory), clock: clock, appInfo: appInfo,
+            mirror: DiagnosticsMirror.sink)
+        log.record(.appLaunch(appVersion: appInfo.appVersion, build: appInfo.build, os: appInfo.os))
+        if let prepareFailure {
+            log.record(.storageFailure(file: .diagnostics, operation: .save, code: DiagnosticCode(describing: prepareFailure)))
+        }
+        return log
     }
 
     #if DEBUG
@@ -29,6 +60,7 @@ enum AppServices {
         let keychain = KeychainSecretStore(service: simulatedKeychainService)
         if launch.reset {
             storage.wipe()
+            storage.wipeLogs()
             try? keychain.removeEverything()
         }
         let secrets = AppSecrets(store: SimulatedSecretStore(keychain: keychain))
@@ -52,11 +84,12 @@ enum AppServices {
             }
         }
         let clock = SystemClock()
+        let log = makeLog(storage: storage, clock: clock)
         let world = SimulatedWorld(scenario: launch.scenario, demoInvite: invite, demoPin: pin, clock: clock)
         let driver = await SimulationDriver(world: world, autoScript: launch.autoScript)
         return MeshRuntime.Services(
             mode: launch.runMode, storage: storage, secrets: secrets, discovery: world,
-            phone: SimulatedPhoneLocationProvider(), clock: clock, world: world, driver: driver)
+            phone: SimulatedPhoneLocationProvider(), clock: clock, log: log, world: world, driver: driver)
     }
     #endif
 }

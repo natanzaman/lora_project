@@ -184,4 +184,53 @@ public enum SessionEvent: Sendable, Equatable {
     case debugText(String)
     /// Diagnostics: ignored packets, parse failures, stale handshake completes ...
     case log(String)
+    /// The typed twin of a `.log`: emitted next to every one, for the phone's diagnostic log.
+    /// Carries no free text (see `SessionNote`).
+    case note(SessionNote)
+}
+
+/// What a `.log` line said, as a code plus at most a node and an error code. The free text
+/// of `.log` holds full node ids and, for firmware log records, the node's own log text, so
+/// a note never carries it: a firmware log record is only `nodeLogRecord`.
+public struct SessionNote: Sendable, Equatable {
+    /// One case per log site in `Session`. Raw values are the codes shown in the log.
+    public enum Code: String, Sendable, Equatable, Codable, CaseIterable {
+        case linkDown = "link_down"
+        case ignoredBeforeLink = "ignored_before_link"
+        case connectFailed = "connect_failed"
+        case wantConfigWriteFailed = "want_config_write_failed"
+        case handshakeTimeout = "handshake_timeout"
+        /// A `config_complete` while no handshake was running.
+        case unexpectedConfigComplete = "unexpected_config_complete"
+        /// A `config_complete` with another nonce than the handshake's.
+        case staleConfigComplete = "stale_config_complete"
+        case handshakeWithoutMyInfo = "handshake_without_my_info"
+        case rebootedInPlace = "rebooted_in_place"
+        case heartbeatFailed = "heartbeat_failed"
+        case malformedFromRadio = "malformed_from_radio"
+        case ignoredMyInfo = "ignored_my_info"
+        /// A log record the node printed. Its level, source and message are never kept.
+        case nodeLogRecord = "node_log_record"
+        case emptyFromRadio = "empty_from_radio"
+        case ignoredPacket = "ignored_packet"
+        case positionWithoutFix = "position_without_fix"
+        case undecodablePosition = "undecodable_position"
+        case undecodableNodeInfo = "undecodable_node_info"
+        case undecodableTelemetry = "undecodable_telemetry"
+        case undecodableRouting = "undecodable_routing"
+        case ignoredRouteDiscovery = "ignored_route_discovery"
+        case unknownRoutingResult = "unknown_routing_result"
+    }
+
+    public var code: Code
+    /// The node the note is about, when the log line named one (the diagnostic log keeps only its tag).
+    public var node: UInt32?
+    /// The failure behind it, as a code (never the error's message).
+    public var error: DiagnosticCode?
+
+    public init(code: Code, node: UInt32? = nil, error: DiagnosticCode? = nil) {
+        self.code = code
+        self.node = node
+        self.error = error
+    }
 }

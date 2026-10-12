@@ -41,6 +41,7 @@ extension MeshRuntime {
         do {
             try await secrets.saveInvite(invite)
         } catch {
+            logStorage(.secrets, .save, error)
             return .failed(FailureExplainer.explain(error))
         }
         // The link stays up (decisions N22): the old crew's engine and guard come off the live
@@ -74,6 +75,7 @@ extension MeshRuntime {
             // P3-11: the node keeps its PIN when the app leaves, so the saved PINs stay on the phone.
             try await secrets.removeInvite()
         } catch {
+            logStorage(.secrets, .save, error)
             model.report(error, id: "crew.leave", kind: .error, persistent: false)
         }
         if let oldKeyId { storage.remove(storage.deliveryURL(keyId: oldKeyId)) }
@@ -107,6 +109,7 @@ extension MeshRuntime {
         do {
             return try await secrets.loadInvite()?.encoded()
         } catch {
+            logStorage(.secrets, .load, error)
             return nil
         }
     }
@@ -151,6 +154,7 @@ extension MeshRuntime {
             model.generatedPinNotApplied = generated
             return nil
         } catch {
+            logStorage(.secrets, .save, error)
             return FailureExplainer.explain(error)
         }
     }
@@ -169,7 +173,8 @@ extension MeshRuntime {
     // MARK: Setting up the node
 
     /// Check-only: compares and writes nothing. Publishes setting ids, never values.
-    func checkNode() async {
+    /// `stage` is `.fixGps` when the Crew card's Fix GPS started the check (the same check).
+    func checkNode(stage: DiagnosticSetupStage = .check) async {
         defer { model.generatedPinNotApplied = false }
         guard let ctx = context, let invite else {
             model.setup = .failed(Explanation(
@@ -184,22 +189,31 @@ extension MeshRuntime {
         }
         model.setup = .checking
         model.setupNote = nil
+        log.record(.setupStarted(stage: stage))
         do {
             let report = try await ctx.executor.check(crewKey: invite.crewKey, options: NodeConfigOptions(blePin: pin))
             guard context === ctx else { return }
             switch SetupCheckOutcome.outcome(for: report) {
-            case .matches: model.setup = .done
-            case .differences(let ids): model.setup = .differences(ids)
+            case .matches:
+                model.setup = .done
+                log.record(.setupResult(stage: stage, ok: true, code: DiagnosticCode("setup.matches"), differing: 0))
+            case .differences(let ids):
+                model.setup = .differences(ids)
+                log.record(.setupResult(stage: stage, ok: true, code: DiagnosticCode("setup.differences"), differing: ids.count))
             case .restartAndSetUp:
+                log.record(.setupResult(stage: stage, ok: true, code: DiagnosticCode("setup.needs_restart"), differing: nil))
                 // Applying starts with the discard reboot, the only thing that clears the mark.
                 model.setup = .needsRestart(FailureExplainer.explain(report: report) ?? Explanation(
                     title: "The node did not confirm an earlier change",
                     detail: "An earlier change may be half-saved.", advice: ["Restart the node and set it up"]))
-            case .failed(let explanation): model.setup = .failed(explanation)
+            case .failed(let explanation):
+                model.setup = .failed(explanation)
+                log.record(.setupResult(stage: stage, ok: false, code: DiagnosticCode("setup.check_failed"), differing: nil))
             }
         } catch {
             // The user may have unpaired or switched node while this ran: not this node's result.
             guard context === ctx else { return }
+            log.record(.setupResult(stage: stage, ok: false, code: DiagnosticCode(describing: error), differing: nil))
             model.setup = .failed(FailureExplainer.explain(error))
         }
         await syncMarks(ctx)
@@ -211,7 +225,7 @@ extension MeshRuntime {
         guard let ctx = context, let invite, case .differences(let shown) = model.setup, shown == confirmed else {
             return
         }
-        await runApply(ctx, invite)
+        await runApply(ctx, invite, stage: .apply)
     }
 
     /// "Restart the node and set it up": for a node the check found unconfirmed. Runs the same
@@ -221,10 +235,10 @@ extension MeshRuntime {
         guard let ctx = context, let invite else { return }
         // From the check's answer, or at once when a node mark exists (P3-15).
         if case .needsRestart = model.setup {} else if !model.pairedNodeMarked { return }
-        await runApply(ctx, invite)
+        await runApply(ctx, invite, stage: .restartAndSetUp)
     }
 
-    private func runApply(_ ctx: RuntimeContext, _ invite: CrewInvite) async {
+    private func runApply(_ ctx: RuntimeContext, _ invite: CrewInvite, stage: DiagnosticSetupStage) async {
         model.generatedPinNotApplied = false
         guard let pin = await currentPIN() else {
             model.setup = .failed(FailureExplainer.explain(NodeConfigError.missingPin))
@@ -234,12 +248,16 @@ extension MeshRuntime {
         publishMarks()
         model.setup = .applying
         model.setupNote = nil
+        log.record(.setupStarted(stage: stage))
         do {
             // `developmentKeepNodePin` stays false: the node always gets the PIN the user set.
             let report = try await ctx.executor.apply(crewKey: invite.crewKey, options: NodeConfigOptions(blePin: pin))
             ctx.applyRunning = false
             updateLinkProblem(ctx)
             guard context === ctx else { return }
+            log.record(.setupResult(
+                stage: stage, ok: report.isConfigured,
+                code: DiagnosticCode(report.isConfigured ? "setup.configured" : "setup.not_configured"), differing: nil))
             if report.isConfigured {
                 model.setup = .done
                 model.setupNote = FailureExplainer.explain(report: report)?.detail
@@ -252,6 +270,7 @@ extension MeshRuntime {
             ctx.applyRunning = false
             updateLinkProblem(ctx)
             guard context === ctx else { return }
+            log.record(.setupResult(stage: stage, ok: false, code: DiagnosticCode(describing: error), differing: nil))
             model.setup = .failed(FailureExplainer.explain(error))
             model.setupNote = nil
         }

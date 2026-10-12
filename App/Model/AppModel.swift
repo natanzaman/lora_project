@@ -1,6 +1,7 @@
 import Foundation
 import MeshKit
 import Observation
+import UIKit
 
 // MARK: - Surface for the views
 //
@@ -96,6 +97,24 @@ extension AppModel {
     static let maxTextBytes = CrewCipher.maxTextBytes
     static let maxReplyTextBytes = CrewCipher.maxReplyTextBytes
     static let sosText = SOS.text
+}
+
+/// Holds a background task id for the expiry handler and the flush that both end it (once).
+private final class BackgroundTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    func store(_ id: UIBackgroundTaskIdentifier) {
+        lock.withLock { self.id = id }
+    }
+
+    @MainActor func finish(on application: UIApplication) {
+        let current = lock.withLock { () -> UIBackgroundTaskIdentifier in
+            defer { id = .invalid }
+            return id
+        }
+        if current != .invalid { application.endBackgroundTask(current) }
+    }
 }
 
 @MainActor
@@ -208,6 +227,27 @@ final class AppModel {
     /// `bluetooth-central` background mode). UNVERIFIED on a device.
     func appDidBecomeActive() async { await runtime?.refresh() }
 
+    /// Not shown in the views' state: the Logs section and the Debug panel read and write the log
+    /// through this one handle. nil before the runtime exists (and in previews).
+    var diagnosticLog: DiagnosticLog? { runtime?.log }
+
+    /// Scene phase changes go to the log; going to the background also writes everything waiting
+    /// (and an open snapshot, marked incomplete) under a background task, so iOS lets it finish.
+    func sceneDidChange(_ phase: DiagnosticScenePhase) {
+        guard let log = runtime?.log else { return }
+        log.record(.scenePhase(phase: phase))
+        guard phase == .background else { return }
+        let application = UIApplication.shared
+        let box = BackgroundTaskBox()
+        box.store(application.beginBackgroundTask(withName: "meshkit.log.flush") {
+            Task { @MainActor in box.finish(on: application) }
+        })
+        Task {
+            await log.flush()
+            box.finish(on: application)
+        }
+    }
+
     func appDidEnterBackground() {}
 
     // MARK: Pairing
@@ -264,7 +304,7 @@ final class AppModel {
         guard let runtime else { return }
         fixGpsApplyIds = nil
         setupRequested = true
-        await runtime.checkNode()
+        await runtime.checkNode(stage: .fixGps)
         // Only differences that include the GPS mode ask for the dialog; others stay listed on screen.
         if case .differences(let ids) = setup { fixGpsApplyIds = FixGpsRequest.idsToRequest(afterCheck: ids) }
     }

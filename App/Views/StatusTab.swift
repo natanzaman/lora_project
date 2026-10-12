@@ -41,6 +41,7 @@ struct StatusTab: View {
                 } header: {
                     Text("Stored on this phone")
                 }
+                LogsSection(model: model)
                 sosSection
                 #if DEBUG
                 if model.isSimulated { DebugPanel(model: model) }

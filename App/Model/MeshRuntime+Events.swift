@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import MeshKit
 
@@ -8,6 +9,8 @@ extension MeshRuntime {
 
     func handle(_ event: SessionEvent, _ ctx: RuntimeContext) async {
         guard context === ctx else { return }
+        // Through the mapper: `.log` text and node names never reach the log.
+        log.record(DiagnosticMapper.kinds(for: event))
         switch event {
         case .state(let state):
             ctx.sessionState = state
@@ -55,7 +58,7 @@ extension MeshRuntime {
             await nodesChanged(ctx, refetch: true)
         case .log(let message):
             ctx.lastLog = message
-        case .packet, .queueStatus, .debugText:
+        case .note, .packet, .queueStatus, .debugText:
             break
         }
     }
@@ -103,6 +106,7 @@ extension MeshRuntime {
 
     func failPairing(_ ctx: RuntimeContext) async {
         let explanation = failureExplanation(ctx)
+        log.record(.pairingFailed(code: pairingFailureCode(ctx)))
         context = nil
         await stopContext(ctx)
         resetNodeDerivedState()
@@ -112,6 +116,14 @@ extension MeshRuntime {
         #endif
         await restartLocation()
         await refreshStatus()
+    }
+
+    /// The log's code for the same failure `failureExplanation` explains: the error's code, or a
+    /// fixed code picked by looking at (never copying) the session's last log line.
+    func pairingFailureCode(_ ctx: RuntimeContext) -> DiagnosticCode {
+        if let error = ctx.probe?.lastConnectError { return DiagnosticCode(describing: error) }
+        if ctx.lastLog?.hasPrefix("handshake timed out") == true { return DiagnosticCode("pairing.handshake_timeout") }
+        return DiagnosticCode("transport.connect_failed")
     }
 
     /// Why the last connect did not work, in words (decisions F2: a node used over USB refuses pairing).
@@ -177,6 +189,7 @@ extension MeshRuntime {
 
     func handle(executorStatus status: NodeConfigStatus, _ ctx: RuntimeContext) async {
         guard context === ctx else { return }
+        log.record(DiagnosticMapper.kind(for: status))
         ctx.executorStatus = status
         markedNodes = status.markedNodes
         publishMarks()
@@ -189,6 +202,7 @@ extension MeshRuntime {
 
     func handle(guardEvent event: NodeConfigGuardEvent, _ ctx: RuntimeContext) async {
         guard context === ctx else { return }
+        log.record(DiagnosticMapper.kinds(for: event))
         switch event {
         case .removed:
             model.setBanner(Banner(
@@ -227,7 +241,9 @@ extension MeshRuntime {
     // MARK: Packet results (decisions F4)
 
     func handle(senderEvent event: PacketSenderEvent, _ ctx: RuntimeContext) {
-        guard context === ctx, case .result(let packetId, let outcome) = event,
+        guard context === ctx else { return }
+        log.record(DiagnosticMapper.kinds(for: event))
+        guard case .result(let packetId, let outcome) = event,
               var watched = ctx.watched[packetId] else { return }
         let now = clock.nowMs()
         switch outcome {
@@ -251,6 +267,7 @@ extension MeshRuntime {
 
     func handle(_ update: DeliveryUpdate, _ ctx: RuntimeContext) {
         guard context === ctx else { return }
+        log.record(outboundTracker.kinds(for: update, memberCount: appState.memberLastHeard.count))
         switch update {
         case .outbound(let message):
             outbound[message.msgId] = message
@@ -412,6 +429,7 @@ extension MeshRuntime {
         let feeding = nodeReady && (appState.locationPreference == .node || denied)
         let source = LocationSourceText.sourceInUse(active: activeSource, phoneDenied: denied, nodeFeeding: feeding)
         model.locationDenied = denied
+        logLocationPermission()
         model.locationSource = source
         model.status?.locationSource = source
         // Shown whenever refused, unless the user closed it since the permission last changed.
@@ -428,6 +446,23 @@ extension MeshRuntime {
         if denied != selectorBuiltDenied, appState.locationPreference == .phone, ctx != nil {
             Task { await restartLocation() }
         }
+    }
+
+    /// The phone's permission, written when it changes. A simulated run has no real permission.
+    private func logLocationPermission() {
+        guard !services.mode.isSimulated else { return }
+        let permission: DiagnosticLocationPermission
+        switch CLLocationManager().authorizationStatus {
+        case .notDetermined: permission = .notDetermined
+        case .restricted: permission = .restricted
+        case .denied: permission = .denied
+        case .authorizedAlways: permission = .always
+        case .authorizedWhenInUse: permission = .whenInUse
+        @unknown default: return
+        }
+        guard loggedLocationPermission != permission else { return }
+        loggedLocationPermission = permission
+        log.record(.locationPermission(permission: permission))
     }
 
     /// Re-derives everything that shows a relative time. Cheap; the views call it every few seconds.

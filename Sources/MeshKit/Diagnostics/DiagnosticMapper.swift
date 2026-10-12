@@ -1,0 +1,183 @@
+import Foundation
+
+/// Pure functions from MeshKit's events to diagnostic kinds. This is where free text, full node
+/// numbers, coordinates and message text are dropped: a mapper reads a field only to count it,
+/// measure it or turn it into a tag or a code, and never copies one into a kind.
+///
+/// Stateless on purpose. `DeliveryUpdate.outbound` repeats a record on every change (a receipt
+/// from one more member changes it too), so the caller passes the previous record and gets
+/// `nil` back when state, attempt and failure are the same; `DiagnosticOutboundTracker` is the
+/// ready-made caller.
+public enum DiagnosticMapper {
+    // MARK: Session
+
+    /// Kinds for a session event. Dropped: `.log` (free text), `.debugText`, `.packet`,
+    /// `.queueStatus` and per-node NodeDB updates; a reloaded NodeDB is only its size.
+    public static func kinds(for event: SessionEvent) -> [DiagnosticKind] {
+        switch event {
+        case .state(let state):
+            return [.sessionState(state: linkState(state), attempt: attempt(of: state))]
+        case .handshakeComplete(let me):
+            return [.handshakeComplete(node: NodeTag(me.nodeNum))]
+        case .nodesReloaded(let nodes):
+            return [.nodesReloaded(count: nodes.count)]
+        case .position(let position):
+            // The GPS timestamp when the node sent one: `fixTimeMs` may be only the send time.
+            var age: Int?
+            let taken = position.gpsTimestampMs ?? position.fixTimeMs
+            if taken > 0, position.receivedAtMs > 0 {
+                age = Int(max(0, (position.receivedAtMs - taken) / 1000))
+            }
+            return [.positionReceived(node: NodeTag(position.nodeNum), present: true, ageSec: age)]
+        case .note(let note):
+            if note.code == .positionWithoutFix, let node = note.node {
+                return [.positionReceived(node: NodeTag(node), present: false, ageSec: nil)]
+            }
+            return [.sessionNote(code: note.code, node: note.node.map(NodeTag.init), error: note.error)]
+        case .nodeUpdated, .packet, .queueStatus, .debugText, .log:
+            return []
+        }
+    }
+
+    public static func linkState(_ state: SessionState) -> DiagnosticLinkState {
+        switch state {
+        case .stopped: return .stopped
+        case .connecting: return .connecting
+        case .handshaking: return .handshaking
+        case .ready: return .ready
+        case .waitingToReconnect: return .waitingToReconnect
+        }
+    }
+
+    private static func attempt(of state: SessionState) -> Int? {
+        if case .waitingToReconnect(let attempt) = state { return attempt }
+        return nil
+    }
+
+    // MARK: Delivery
+
+    /// Kinds for a delivery update. `previous` is the last record seen for the same `msgId`
+    /// (nil if none): an `.outbound` whose state, attempt and failure equal it gives nothing.
+    /// `memberCount` is the roster size the caller holds, for `.roster`.
+    public static func kinds(
+        for update: DeliveryUpdate, previous: OutboundMessage? = nil, memberCount: Int? = nil
+    ) -> [DiagnosticKind] {
+        switch update {
+        case .outbound(let message):
+            return outboundKind(message, previous: previous).map { [$0] } ?? []
+        case .incomingText(let text):
+            return [.incomingText(
+                from: NodeTag(text.fromNode), msgId: DiagnosticMsgId(text.msgId), bytes: text.text.utf8.count,
+                isReply: text.replyTo != nil)]
+        case .roster(let fromNode, _):
+            return [.rosterAnnounce(from: NodeTag(fromNode), memberCount: memberCount)]
+        case .dropped(let fromNode, let reason):
+            return [.droppedEnvelope(from: NodeTag(fromNode), reason: dropCode(reason))]
+        case .memberHeard(let node, _):
+            return [.memberHeard(node: NodeTag(node))]
+        }
+    }
+
+    /// The kind for an outbound record, or nil when state, attempt and failure are unchanged.
+    public static func outboundKind(_ message: OutboundMessage, previous: OutboundMessage?) -> DiagnosticKind? {
+        if let previous, previous.state == message.state, previous.attempts == message.attempts,
+            previous.failure == message.failure {
+            return nil
+        }
+        return .outbound(
+            msgId: DiagnosticMsgId(message.msgId), bytes: message.text.utf8.count, state: message.state,
+            attempt: message.attempts, failure: message.failure.map(code(for:)))
+    }
+
+    public static func code(for failure: DeliveryFailure) -> DiagnosticCode {
+        DiagnosticCode(sanitising: "delivery." + DiagnosticCode.snake(failure.rawValue))
+    }
+
+    /// `DeliveryUpdate.dropped` carries a free `String` that is in fact an `EnvelopeError` or
+    /// `ReplayVerdict` raw value or `storageFailed`. Only those are passed on, as codes; any other
+    /// text becomes `other.unknown_reason`.
+    public static func dropCode(_ reason: String) -> DiagnosticCode {
+        if let error = EnvelopeError(rawValue: reason) { return DiagnosticCode(describing: error) }
+        if let verdict = ReplayVerdict(rawValue: reason) {
+            return DiagnosticCode(sanitising: "replay." + DiagnosticCode.snake(verdict.rawValue))
+        }
+        if reason == "storageFailed" { return DiagnosticCode("delivery.storage_failed") }
+        return DiagnosticCode("other.unknown_reason")
+    }
+
+    // MARK: Packet sender
+
+    public static func kinds(for event: PacketSenderEvent) -> [DiagnosticKind] {
+        switch event {
+        case .state(let state):
+            if case .ready = state { return [.senderAvailability(ready: true)] }
+            return [.senderAvailability(ready: false)]
+        case .result(let packetId, let outcome):
+            return [.packetResult(packetId: packetId, outcome: code(for: outcome))]
+        }
+    }
+
+    /// `rejectedByNode` and `failed` keep their numeric code (`packet.rejected.5`), not the name.
+    public static func code(for outcome: PacketOutcome) -> DiagnosticCode {
+        switch outcome {
+        case .handedToNode: return DiagnosticCode("packet.handed_to_node")
+        case .heardOnMesh: return DiagnosticCode("packet.heard_on_mesh")
+        case .rejectedByNode(let code): return DiagnosticCode(sanitising: "packet.rejected.\(code)")
+        case .tooLarge: return DiagnosticCode("packet.too_large")
+        case .failed(let code, _): return DiagnosticCode(sanitising: "packet.failed.\(code)")
+        case .linkLost: return DiagnosticCode("packet.link_lost")
+        }
+    }
+
+    // MARK: Node configuration
+
+    public static func kinds(for event: NodeConfigGuardEvent) -> [DiagnosticKind] {
+        switch event {
+        case .removed(let report):
+            return [.guardRemoved(written: report.written.count)]
+        case .notConfiguredForCrew:
+            return [.guardNotConfiguredForCrew]
+        case .failed(let error):
+            return [.guardFailed(code: DiagnosticCode(describing: error))]
+        }
+    }
+
+    public static func kind(for status: NodeConfigStatus) -> DiagnosticKind {
+        .executorStatus(
+            busy: status.busy, transactionOpen: status.transactionOpen, nodeRestarting: status.nodeRestarting,
+            markedNodes: status.markedNodes.count)
+    }
+}
+
+/// Remembers the last record per message id, so `DeliveryUpdate`s can go through
+/// `DiagnosticMapper` without repeating an unchanged outbound state. Holds no text: it keeps
+/// only (state, attempt, failure) per id, and at most `capacity` ids.
+public struct DiagnosticOutboundTracker: Sendable {
+    private struct Seen: Equatable {
+        var state: DeliveryState
+        var attempts: Int
+        var failure: DeliveryFailure?
+    }
+
+    private var seen: [UInt64: Seen] = [:]
+    private var order: [UInt64] = []
+    public let capacity: Int
+
+    public init(capacity: Int = 500) {
+        self.capacity = max(1, capacity)
+    }
+
+    public mutating func kinds(for update: DeliveryUpdate, memberCount: Int? = nil) -> [DiagnosticKind] {
+        guard case .outbound(let message) = update else {
+            return DiagnosticMapper.kinds(for: update, memberCount: memberCount)
+        }
+        let now = Seen(state: message.state, attempts: message.attempts, failure: message.failure)
+        if seen[message.msgId] == now { return [] }
+        if seen[message.msgId] == nil {
+            order.append(message.msgId)
+            if order.count > capacity { seen[order.removeFirst()] = nil }
+        }
+        seen[message.msgId] = now
+        return DiagnosticMapper.outboundKind(message, previous: nil).map { [$0] } ?? []
+    }
+}

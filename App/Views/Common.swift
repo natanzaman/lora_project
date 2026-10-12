@@ -1,5 +1,6 @@
 import MeshKit
 import SwiftUI
+import UIKit
 
 /// Shared bits for the screens. Nothing here knows about MeshKit logic: it lays out plain values.
 
@@ -317,4 +318,19 @@ struct RefreshWhileVisible: ViewModifier {
 
 extension View {
     func refreshesAges(_ model: AppModel) -> some View { modifier(RefreshWhileVisible(model: model)) }
+}
+
+/// `UIActivityViewController` for a string. `onFinish` runs when the sheet is done (shared or
+/// cancelled), so the caller can close it.
+struct ActivitySheet: UIViewControllerRepresentable {
+    let items: [Any]
+    let onFinish: () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in onFinish() }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

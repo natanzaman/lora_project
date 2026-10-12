@@ -107,9 +107,14 @@ extension SessionCollector where Element == SessionEvent {
         items.compactMap { if case .queueStatus(let f, let m) = $0 { return (f, m) } else { return nil } }
     }
 
-    /// Everything except diagnostics, for order assertions.
+    /// Everything except diagnostics (`.log` and its typed twin `.note`), for order assertions.
     var nonLog: [SessionEvent] {
-        items.filter { if case .log = $0 { return false } else { return true } }
+        items.filter {
+            switch $0 {
+            case .log, .note: return false
+            default: return true
+            }
+        }
     }
 
     func hasLog(containing text: String) -> Bool {

@@ -129,18 +129,3 @@ struct InviteReveal: View {
         unavailable = false
     }
 }
-
-/// `UIActivityViewController` for a string. `onFinish` runs when the sheet is done (shared or
-/// cancelled), so the caller can close it.
-private struct ActivitySheet: UIViewControllerRepresentable {
-    let items: [Any]
-    let onFinish: () -> Void
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        controller.completionWithItemsHandler = { _, _, _, _ in onFinish() }
-        return controller
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}

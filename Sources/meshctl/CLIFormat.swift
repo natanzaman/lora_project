@@ -325,6 +325,8 @@ enum CLIFormat {
             return debug ? "node: " + clean(text) : nil
         case .log(let message):
             return "log: " + clean(message)
+        case .note:
+            return nil  // the typed twin of a .log, for the phone's diagnostic log only
         }
     }
 
@@ -377,6 +379,8 @@ enum CLIFormat {
         case .log(let message):
             d["event"] = "log"
             d["message"] = message
+        case .note:
+            return nil  // the typed twin of a .log, for the phone's diagnostic log only
         }
         return d
     }

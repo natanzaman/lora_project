@@ -469,6 +469,12 @@ public actor Session: PacketSender {
         emit(.log(message))
     }
 
+    /// The typed twin of `log` for the phone's diagnostic log: a code, a node and an error
+    /// code, never the free text (it holds full node ids and the firmware's own log text).
+    private func note(_ code: SessionNote.Code, node: UInt32? = nil, error: Error? = nil) {
+        emit(.note(SessionNote(code: code, node: node, error: error.map { DiagnosticCode(describing: $0) })))
+    }
+
     private func emitResult(_ id: UInt32, _ outcome: PacketOutcome) {
         senderFanout.yield(.result(packetId: id, outcome: outcome))
     }
@@ -519,6 +525,7 @@ public actor Session: PacketSender {
             // Without a live link it is the echo of an earlier failure or of `stop()`.
             guard linkUp else { return }
             log("link down: \(reason ?? "disconnected")")
+            note(.linkDown)
             let delay = endOfLink()
             linkEnded = true
             nextReconnectDelay = delay
@@ -531,6 +538,7 @@ public actor Session: PacketSender {
                 await handleFromRadio(data)
             } else if running {
                 log("ignored \(data.count) bytes received before the link was up")
+                note(.ignoredBeforeLink)
             }
         case .debugText(let text):
             if linkUp { emit(.debugText(text)) }
@@ -561,6 +569,7 @@ public actor Session: PacketSender {
             } catch {
                 guard generation == gen else { return }
                 log("connect failed: \(Self.describe(error))")
+                note(.connectFailed, error: error)
                 connectAttempt = false
                 delay = endOfLink()
             }
@@ -644,6 +653,7 @@ public actor Session: PacketSender {
         } catch {
             guard token == handshakeToken, linkUp else { return }
             log("want_config write failed: \(Self.describe(error))")
+            note(.wantConfigWriteFailed, error: error)
             await failLink()
         }
     }
@@ -651,6 +661,7 @@ public actor Session: PacketSender {
     private func handshakeTimedOut(token: Int) async {
         guard token == handshakeToken, handshake != nil, linkUp else { return }
         log("handshake timed out after \(config.handshakeTimeoutMs) ms")
+        note(.handshakeTimeout)
         await failLink()
     }
 
@@ -674,14 +685,17 @@ public actor Session: PacketSender {
     private func handleConfigComplete(_ nonce: UInt32) async {
         guard let hs = handshake else {
             log("ignored config_complete \(nonce): no handshake in progress")
+            note(.unexpectedConfigComplete)
             return
         }
         guard nonce == hs.nonce else {
             log("ignored config_complete with nonce \(nonce) (waiting for \(hs.nonce))")
+            note(.staleConfigComplete)
             return
         }
         guard let myInfo = hs.myInfo else {
             log("handshake finished without my_info; dropping the link")
+            note(.handshakeWithoutMyInfo)
             await failLink()
             return
         }
@@ -726,6 +740,7 @@ public actor Session: PacketSender {
     /// queue and our pending packets is gone, so start over on the same link.
     private func handleRebooted() async {
         log("node rebooted in place; restarting the handshake")
+        note(.rebootedInPlace)
         resetLinkState()
         // State first: PacketSender must read `.unavailable` before any `.linkLost`.
         setState(.handshaking)
@@ -759,6 +774,7 @@ public actor Session: PacketSender {
             try await writeControl(toRadio)
         } catch {
             log("heartbeat failed: \(Self.describe(error))")
+            note(.heartbeatFailed, error: error)
         }
     }
 
@@ -778,6 +794,7 @@ public actor Session: PacketSender {
             message = try FromRadio(serializedBytes: data)
         } catch {
             log("malformed FromRadio (\(data.count) bytes): \(error)")
+            note(.malformedFromRadio, error: error)
             return
         }
         switch message.payloadVariant {
@@ -788,6 +805,7 @@ public actor Session: PacketSender {
                 handshake?.myInfo = info
             } else {
                 log("ignored my_info outside a handshake")
+                note(.ignoredMyInfo)
             }
         case .nodeInfo(let info)?:
             handle(nodeInfo: info)
@@ -803,6 +821,7 @@ public actor Session: PacketSender {
             handle(queueStatus: status)
         case .logRecord(let record)?:
             log("node log [\(record.level)] \(record.source): \(record.message)")
+            note(.nodeLogRecord)
         case .config(let config)?:
             handle(config: config)
         case .moduleConfig(let module)?:
@@ -813,6 +832,7 @@ public actor Session: PacketSender {
             break
         case nil:
             log("empty FromRadio")
+            note(.emptyFromRadio)
         default:
             break
         }
@@ -902,6 +922,7 @@ public actor Session: PacketSender {
     private func handle(packet p: MeshPacket) {
         guard case .decoded(let data)? = p.payloadVariant else {
             log("ignored packet \(p.id) from \(SessionProtoNames.hex(p.from)): not decoded by the node")
+            note(.ignoredPacket, node: p.from)
             return
         }
         let now = clock.nowMs()
@@ -918,15 +939,20 @@ public actor Session: PacketSender {
             do {
                 let decoded = try Position(serializedBytes: data.payload)
                 position = NodePosition(nodeNum: p.from, position: decoded, receivedAtMs: now)
-                if position == nil { log("ignored position without a fix from \(SessionProtoNames.hex(p.from))") }
+                if position == nil {
+                    log("ignored position without a fix from \(SessionProtoNames.hex(p.from))")
+                    note(.positionWithoutFix, node: p.from)
+                }
             } catch {
                 log("undecodable POSITION_APP from \(SessionProtoNames.hex(p.from)): \(error)")
+                note(.undecodablePosition, node: p.from, error: error)
             }
         case .nodeinfoApp:
             do {
                 user = MeshUser(try User(serializedBytes: data.payload))
             } catch {
                 log("undecodable NODEINFO_APP from \(SessionProtoNames.hex(p.from)): \(error)")
+                note(.undecodableNodeInfo, node: p.from, error: error)
             }
         case .telemetryApp:
             do {
@@ -934,6 +960,7 @@ public actor Session: PacketSender {
                 if case .deviceMetrics(let m)? = telemetry.variant { metrics = m }
             } catch {
                 log("undecodable TELEMETRY_APP from \(SessionProtoNames.hex(p.from)): \(error)")
+                note(.undecodableTelemetry, node: p.from, error: error)
             }
         default:
             break
@@ -966,11 +993,13 @@ public actor Session: PacketSender {
             routing = try Routing(serializedBytes: data.payload)
         } catch {
             log("undecodable ROUTING_APP from \(SessionProtoNames.hex(p.from)): \(error)")
+            note(.undecodableRouting, node: p.from, error: error)
             return
         }
         switch routing.variant {
         case .routeRequest?, .routeReply?:
             log("ignored route discovery message from \(SessionProtoNames.hex(p.from))")
+            note(.ignoredRouteDiscovery, node: p.from)
             return
         default:
             break
@@ -979,6 +1008,7 @@ public actor Session: PacketSender {
         prunePending()
         guard id != 0, let index = pending.firstIndex(where: { $0.id == id }) else {
             log("routing result for unknown packet \(id) from \(SessionProtoNames.hex(p.from))")
+            note(.unknownRoutingResult, node: p.from)
             return
         }
         let reason = routing.errorReason

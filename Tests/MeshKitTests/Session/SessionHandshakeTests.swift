@@ -14,6 +14,7 @@ private func sessionTag(_ event: SessionEvent) -> String {
     case .queueStatus: return "queueStatus"
     case .debugText: return "debugText"
     case .log: return "log"
+    case .note: return "note"
     }
 }
 

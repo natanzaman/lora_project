@@ -1,0 +1,215 @@
+import Foundation
+
+public enum DiagnosticLevel: String, Sendable, Codable, Equatable, CaseIterable {
+    case info, warning, error
+}
+
+public enum DiagnosticArea: String, Sendable, Codable, Equatable, CaseIterable {
+    case app, link, pairing, delivery, position, nodeConfig, storage, user
+}
+
+public enum DiagnosticScenePhase: String, Sendable, Codable, Equatable {
+    case active, inactive, background
+}
+
+public enum DiagnosticLocationPermission: String, Sendable, Codable, Equatable {
+    case notDetermined, denied, restricted, whenInUse, always
+}
+
+/// `SessionState` without its payloads (the node number is in `handshakeComplete`).
+public enum DiagnosticLinkState: String, Sendable, Codable, Equatable {
+    case stopped, connecting, handshaking, ready, waitingToReconnect
+}
+
+public enum DiagnosticDirection: String, Sendable, Codable, Equatable {
+    case sent, received
+}
+
+/// The steps of setting up a node (the Setup flow of the app).
+public enum DiagnosticSetupStage: String, Sendable, Codable, Equatable {
+    case check, apply, restartAndSetUp, fixGps
+}
+
+/// Which of the app's files a storage failure was about. Kinds, never paths.
+public enum DiagnosticStorageFile: String, Sendable, Codable, Equatable {
+    case appState, deliveryQueue, nodeMarks, secrets, diagnostics
+}
+
+public enum DiagnosticStorageOperation: String, Sendable, Codable, Equatable {
+    case load, save
+}
+
+/// What happened, as a closed value. Every associated value is one of the allowed field types:
+/// `NodeTag`, `DiagnosticMsgId`, counts, byte sizes, ages, attempt numbers, enum states,
+/// `DiagnosticCode` and `DiagnosticVersion`. There is no `String`, `Data`, coordinate or full
+/// node number anywhere in this enum, so nothing a user wrote or a place can be logged by
+/// accident. Add a case here only with that rule.
+public enum DiagnosticKind: Sendable, Codable, Equatable {
+    // MARK: app
+    case appLaunch(appVersion: DiagnosticVersion, build: DiagnosticVersion, os: DiagnosticVersion)
+    case scenePhase(phase: DiagnosticScenePhase)
+    case bluetoothState(state: BLECentralState)
+    case locationPermission(permission: DiagnosticLocationPermission)
+    case logsShared
+    case logsDeleted
+    case manualSnapshot
+
+    // MARK: link
+    /// `attempt` is the reconnect attempt of `waitingToReconnect`.
+    case sessionState(state: DiagnosticLinkState, attempt: Int?)
+    case handshakeComplete(node: NodeTag)
+    case nodesReloaded(count: Int)
+    /// A `Session` note: the code, the node it was about and the failure behind it.
+    case sessionNote(code: SessionNote.Code, node: NodeTag?, error: DiagnosticCode?)
+    /// Whether the packet sender can hand packets to the node.
+    case senderAvailability(ready: Bool)
+
+    // MARK: pairing
+    case pairingStarted
+    case pairingFailed(code: DiagnosticCode)
+
+    // MARK: delivery
+    /// An outbound text changed state. `bytes` is the size of the text, not the text.
+    case outbound(msgId: DiagnosticMsgId, bytes: Int, state: DeliveryState, attempt: Int, failure: DiagnosticCode?)
+    case incomingText(from: NodeTag, msgId: DiagnosticMsgId, bytes: Int, isReply: Bool)
+    /// A receipts envelope: counts of receipts and of reads in it.
+    case receiptsEnvelope(direction: DiagnosticDirection, node: NodeTag, receipts: Int, reads: Int)
+    case rosterAnnounce(from: NodeTag, memberCount: Int?)
+    case droppedEnvelope(from: NodeTag, reason: DiagnosticCode)
+    case memberHeard(node: NodeTag)
+    case packetResult(packetId: UInt32, outcome: DiagnosticCode)
+
+    // MARK: position
+    /// A position arrived (or a packet without a fix did). Never a coordinate; `ageSec` is how
+    /// old the fix was when it arrived.
+    case positionReceived(node: NodeTag, present: Bool, ageSec: Int?)
+
+    // MARK: nodeConfig
+    case setupStarted(stage: DiagnosticSetupStage)
+    case setupResult(stage: DiagnosticSetupStage, ok: Bool, code: DiagnosticCode, differing: Int?)
+    case guardRemoved(written: Int)
+    case guardNotConfiguredForCrew
+    case guardFailed(code: DiagnosticCode)
+    case executorStatus(busy: Bool, transactionOpen: Bool, nodeRestarting: Bool, markedNodes: Int)
+
+    // MARK: storage
+    case storageFailure(file: DiagnosticStorageFile, operation: DiagnosticStorageOperation, code: DiagnosticCode)
+
+    // MARK: error
+    /// A general failure the app wants on record: the area it belongs to and a code.
+    case error(area: DiagnosticArea, code: DiagnosticCode)
+}
+
+/// One line of the log. `wallMs` is ms since epoch (retention), `monoMs` is ms on a
+/// monotonic clock since launch (snapshot windows), `launch` is 8 random hex characters per
+/// launch, and `seq` counts events in the launch.
+public struct DiagnosticEvent: Sendable, Codable, Equatable {
+    public var seq: UInt64
+    public var wallMs: Int64
+    public var monoMs: Int64
+    public var launch: String
+    public var level: DiagnosticLevel
+    public var area: DiagnosticArea
+    public var kind: DiagnosticKind
+
+    public init(
+        seq: UInt64, wallMs: Int64, monoMs: Int64, launch: String,
+        level: DiagnosticLevel, area: DiagnosticArea, kind: DiagnosticKind
+    ) {
+        self.seq = seq
+        self.wallMs = wallMs
+        self.monoMs = monoMs
+        self.launch = launch
+        self.level = level
+        self.area = area
+        self.kind = kind
+    }
+}
+
+extension DiagnosticKind {
+    /// The area a kind belongs to.
+    public var area: DiagnosticArea {
+        switch self {
+        case .appLaunch, .scenePhase, .bluetoothState, .locationPermission, .logsShared, .logsDeleted,
+            .manualSnapshot:
+            return .app
+        case .sessionState, .handshakeComplete, .nodesReloaded, .sessionNote, .senderAvailability:
+            return .link
+        case .pairingStarted, .pairingFailed:
+            return .pairing
+        case .outbound, .incomingText, .receiptsEnvelope, .rosterAnnounce, .droppedEnvelope, .memberHeard,
+            .packetResult:
+            return .delivery
+        case .positionReceived:
+            return .position
+        case .setupStarted, .setupResult, .guardRemoved, .guardNotConfiguredForCrew, .guardFailed, .executorStatus:
+            return .nodeConfig
+        case .storageFailure:
+            return .storage
+        case .error(let area, _):
+            return area
+        }
+    }
+
+    // MARK: Level rule
+
+    /// THE LEVEL RULE. The one place that decides what is an error, and so what opens a
+    /// snapshot. Reviewers check this switch and nothing else.
+    ///
+    /// error   a connect or handshake failure (`connectFailed`, `wantConfigWriteFailed`,
+    ///         `handshakeTimeout`, `handshakeWithoutMyInfo`), a link down nobody asked for
+    ///         (`linkDown`: `Session` notes it only while the link was up and the app had not
+    ///         called `stop()`), a failed text (`outbound` in state `failed`), a failed pairing
+    ///         or setup stage, a storage failure, a guard failure, and the app's own `error`.
+    /// warning something odd that the app copes with: a node still reconnecting, a node
+    ///         restart, a packet the node refused, a dropped envelope, parse failures,
+    ///         Bluetooth or location unusable.
+    /// info    everything else.
+    public var level: DiagnosticLevel {
+        switch self {
+        // error
+        case .pairingFailed, .storageFailure, .guardFailed, .error:
+            return .error
+        case .outbound(_, _, let state, _, _):
+            return state == .failed ? .error : .info
+        case .setupResult(_, let ok, _, _):
+            return ok ? .info : .error
+        case .sessionNote(let code, _, _):
+            switch code {
+            case .linkDown, .connectFailed, .wantConfigWriteFailed, .handshakeTimeout, .handshakeWithoutMyInfo:
+                return .error
+            case .heartbeatFailed, .malformedFromRadio, .rebootedInPlace, .staleConfigComplete,
+                .undecodablePosition, .undecodableNodeInfo, .undecodableTelemetry, .undecodableRouting,
+                .unexpectedConfigComplete:
+                return .warning
+            case .ignoredBeforeLink, .ignoredMyInfo, .nodeLogRecord, .emptyFromRadio, .ignoredPacket,
+                .positionWithoutFix, .ignoredRouteDiscovery, .unknownRoutingResult:
+                return .info
+            }
+        // warning
+        case .sessionState(let state, _):
+            return state == .waitingToReconnect ? .warning : .info
+        case .bluetoothState(let state):
+            switch state {
+            case .poweredOff, .unauthorized, .unsupported, .resetting: return .warning
+            case .unknown, .poweredOn: return .info
+            }
+        case .locationPermission(let permission):
+            return permission == .denied || permission == .restricted ? .warning : .info
+        case .droppedEnvelope, .guardNotConfiguredForCrew:
+            return .warning
+        case .packetResult(_, let outcome):
+            return DiagnosticKind.packetOutcomeIsInfo(outcome) ? .info : .warning
+        // info
+        case .appLaunch, .scenePhase, .logsShared, .logsDeleted, .manualSnapshot, .handshakeComplete,
+            .nodesReloaded, .senderAvailability, .pairingStarted, .incomingText, .receiptsEnvelope,
+            .rosterAnnounce, .memberHeard, .positionReceived, .setupStarted, .guardRemoved, .executorStatus:
+            return .info
+        }
+    }
+
+    /// The two packet outcomes that are normal progress; every other outcome is a warning.
+    static func packetOutcomeIsInfo(_ outcome: DiagnosticCode) -> Bool {
+        outcome == DiagnosticCode("packet.handed_to_node") || outcome == DiagnosticCode("packet.heard_on_mesh")
+    }
+}

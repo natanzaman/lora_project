@@ -14,6 +14,7 @@ Where tests and their helpers live (`Tests/MeshKitTests/`), so an agent can pick
 | `meshctl` | `CLI/` | `CLIPty` and `CLINodeDriver` in `CLI/CLINodeDriver.swift` (a pty plays the node; never a real port) |
 | Several layers together, soak | `Integration/` | `IntegrationMesh`; the 200-seed sweep is `IntegrationSoakSweepTests` |
 | Demo-app helpers (airtime, app state and secrets, timeline, explanations, status) | `AppSupport/`, `Delivery/DeliveryAirtimeLimitTests` | none needed; pure or in-memory stores |
+| Phone logs (P3-14: redaction, mapper, recorder, snapshots, retention, leak test; benchmark only with `MESHKIT_BENCH=1`) | `Diagnostics/` | `InMemoryDiagnosticStore` (in `Sources/`), helpers in `Diagnostics/DiagnosticTestSupport.swift` |
 | Simulated node (the app's no-hardware mode) | `Simulation/` | `SimRig` in `Simulation/SimulatedNodeTestSupport.swift` |
 | Executor marks and status, position request, peripheral cache | `NodeConfig/NodeConfigMarkStoreTests`, `NodeConfigStatusTests`, `Session/SessionPositionRequestTests`, `BLE/PeripheralCacheTests` | `InMemoryNodeMarkStore`, `FakeBLE` types |
 | Real captures | `Tests/Fixtures/real/`, replayed by `NodeConfig/NodeConfigRealCaptureTests` | redacted; see `Tests/Fixtures/real/README.md` |

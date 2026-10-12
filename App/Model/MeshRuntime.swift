@@ -84,6 +84,8 @@ final class MeshRuntime {
         var discovery: NodeDiscovery
         var phone: PhoneLocationProvider
         var clock: MeshClock
+        /// The recorder of this run (one per launch).
+        var log: DiagnosticLog
         #if DEBUG
         var world: SimulatedWorld?
         var driver: SimulationDriver?
@@ -133,6 +135,11 @@ final class MeshRuntime {
     /// When the phone's Bluetooth last turned on (P3-15), and the timer that re-checks the link error.
     var bluetoothOnSinceMs: Int64?
     var linkErrorTask: Task<Void, Never>?
+    /// Only real state changes of a text reach the log (an update repeats on every receipt).
+    var outboundTracker = DiagnosticOutboundTracker()
+    /// The last phone-location permission and Bluetooth state written to the log: only changes are.
+    var loggedLocationPermission: DiagnosticLocationPermission?
+    var loggedBluetoothState: BLECentralState?
 
     init(model: AppModel, services: Services) {
         self.model = model
@@ -142,6 +149,7 @@ final class MeshRuntime {
     }
 
     var clock: MeshClock { services.clock }
+    var log: DiagnosticLog { services.log }
     var secrets: AppSecrets { services.secrets }
     var storage: AppStorage { services.storage }
 
@@ -152,6 +160,7 @@ final class MeshRuntime {
         do {
             try storage.prepare()
         } catch {
+            logStorage(.appState, .save, error)
             model.report(error, id: "storage.prepare", kind: .error, persistent: true)
         }
         watchBluetooth()
@@ -177,6 +186,7 @@ final class MeshRuntime {
         } catch {
             // Unreadable, or written by a newer app: run on defaults and leave the file alone.
             stateWritable = false
+            logStorage(.appState, .load, error)
             model.report(error, id: "state.load", kind: .error, persistent: true)
         }
         model.locationPreference = appState.locationPreference
@@ -189,6 +199,7 @@ final class MeshRuntime {
             invite = try await secrets.loadInvite()
         } catch {
             invite = nil
+            logStorage(.secrets, .load, error)
             model.report(error, id: "invite.load", kind: .error, persistent: true)
         }
         if let invite {
@@ -229,14 +240,19 @@ final class MeshRuntime {
             marksUnknown = false
         } catch {
             marksUnknown = true
+            logStorage(.nodeMarks, .load, error)
         }
     }
 
     /// The queue the engine will resume, shown while no node is paired.
     private func loadStoredQueue() async {
         guard let keyId = appState.crewKeyId else { return }
-        if let snapshot = try? await FileDeliveryStore(url: storage.deliveryURL(keyId: keyId)).load() {
-            outbound = Dictionary(snapshot.outbound.map { ($0.msgId, $0) }, uniquingKeysWith: { _, new in new })
+        do {
+            if let snapshot = try await FileDeliveryStore(url: storage.deliveryURL(keyId: keyId)).load() {
+                outbound = Dictionary(snapshot.outbound.map { ($0.msgId, $0) }, uniquingKeysWith: { _, new in new })
+            }
+        } catch {
+            logStorage(.deliveryQueue, .load, error)
         }
     }
 
@@ -264,10 +280,13 @@ final class MeshRuntime {
     func pair(_ id: String, name: String?) async {
         if context != nil { await unpair() }
         reconnectOfferedFor = nil
+        // No name and no peripheral id: only that a pairing began.
+        log.record(.pairingStarted)
         stopScan()
         model.link = .connecting
         model.linkNotice = .none
         guard let transport = services.discovery.transport(for: id, crew: invite?.crewKey, firstPairing: true) else {
+            log.record(.pairingFailed(code: DiagnosticCode("pairing.node_not_found")))
             model.link = .failed(Explanation(
                 title: "Node not found", detail: "This node is not known to the phone any more.",
                 advice: ["Scan again and pick it from the list"]))
@@ -469,6 +488,10 @@ final class MeshRuntime {
                     self.bluetoothOnSinceMs = self.clock.nowMs()
                     if let ctx = self.context { self.updateLinkProblem(ctx) }
                 }
+                if self.loggedBluetoothState != state {
+                    self.loggedBluetoothState = state
+                    self.log.record(.bluetoothState(state: state))
+                }
                 self.model.bluetoothState = state
                 if let problem = self.model.bluetoothProblem {
                     self.model.setBanner(Banner(
@@ -495,6 +518,7 @@ final class MeshRuntime {
         locationTasks.removeAll()
         await selector?.stop()
         selector = nil
+        await log.flush()
     }
 
     /// What the model shows about a node, cleared when the node goes.
@@ -619,9 +643,15 @@ final class MeshRuntime {
             do {
                 try await store.save(snapshot)
             } catch {
+                self?.logStorage(.appState, .save, error)
                 self?.model.report(error, id: "state.save", kind: .error, persistent: false)
             }
         }
+    }
+
+    /// A load or save that failed: the file kind and the code of the error, never a path or message.
+    func logStorage(_ file: DiagnosticStorageFile, _ operation: DiagnosticStorageOperation, _ error: Error) {
+        log.record(.storageFailure(file: file, operation: operation, code: DiagnosticCode(describing: error)))
     }
 
     func publishCrew() {
