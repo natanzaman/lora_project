@@ -132,6 +132,13 @@ struct SimulatedFirmware: Sendable, Equatable {
         return fw
     }
 
+    /// A button triple press: the mode changes in RAM and in flash (also in the copy a
+    /// transaction keeps, so a reboot does not undo it).
+    mutating func setGpsMode(_ mode: Config.PositionConfig.GpsMode) {
+        position.gpsMode = mode
+        saved?.position.gpsMode = mode
+    }
+
     // MARK: Boot (NodeDB.cpp constructor)
 
     /// The default-channel minimums: if the first channel with a non-zero position

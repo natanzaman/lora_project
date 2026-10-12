@@ -72,6 +72,8 @@ public actor Session: PacketSender {
         var nodes: [UInt32: MeshNode] = [:]
         var channels: [Int: ChannelSummary] = [:]
         var config = NodeConfigState()
+        /// A `position` config section arrived in this dump (else `config.position` is a default).
+        var positionSeen = false
     }
 
     private var handshake: Handshake?
@@ -88,6 +90,9 @@ public actor Session: PacketSender {
     /// From the last config dump, plus our own channel writes. Holds PSKs and the
     /// BLE PIN in memory only; never logged or persisted. Nil before a handshake.
     private var configState: NodeConfigState?
+    /// The dump behind `configState` carried a `position` section, so its `gps_mode` is real and not
+    /// the DISABLED default of an absent section.
+    private var positionSectionSeen = false
     /// Admin `set_channel` writes waiting for their QueueStatus, by packet id.
     private var channelWrites: [UInt32: Channel] = [:]
     /// The crew this session acts for (send gate, spec 13.5); nil: no gate.
@@ -264,6 +269,14 @@ public actor Session: PacketSender {
 
     /// The node's configuration as last read (for `NodeConfigExecutor`).
     func nodeConfigState() -> NodeConfigState? { configState }
+
+    /// The node's raw `position.gps_mode` (0 disabled, 1 enabled, 2 not present, other: a value we do
+    /// not know) for `NodeGpsState`. Nil unless the session is `.ready` and the last dump carried a
+    /// position section: an absent section is not "off". Nothing else of the configuration is public.
+    public func nodeGpsModeRaw() -> Int? {
+        guard case .ready = sessionState, positionSectionSeen, let configState else { return nil }
+        return configState.position.gpsMode.rawValue
+    }
 
     /// Re-reads the node's configuration on the live link with a fresh `want_config`
     /// (the firmware restarts its dump without a reboot). Pending packets are kept.
@@ -676,6 +689,7 @@ public actor Session: PacketSender {
         nodeTable = table
         channelTable = hs.channels.values.sorted { $0.index < $1.index }
         configState = hs.config
+        positionSectionSeen = hs.positionSeen
         var hwModel: String?
         if let md = hs.metadata, md.hwModel != .unset {
             hwModel = SessionProtoNames.hardwareModel(md.hwModel)
@@ -830,7 +844,9 @@ public actor Session: PacketSender {
         switch config.payloadVariant {
         case .device(let c)?: updateConfigState { $0.device = c }
         case .lora(let c)?: updateConfigState { $0.lora = c }
-        case .position(let c)?: updateConfigState { $0.position = c }
+        case .position(let c)?:
+            updateConfigState { $0.position = c }
+            if handshake != nil { handshake?.positionSeen = true } else if configState != nil { positionSectionSeen = true }
         case .bluetooth(let c)?: updateConfigState { $0.bluetooth = c }
         default: break
         }

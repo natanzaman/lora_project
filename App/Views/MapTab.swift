@@ -69,6 +69,21 @@ struct MapTab: View {
                     systemImage: "location.slash")
                     .font(.footnote)
             }
+            // The node's GPS state; one tap opens the node card on the Crew tab (P3-18).
+            if let line = model.gps.mapLine {
+                Button {
+                    model.nodeCardRequested = true
+                } label: {
+                    HStack {
+                        Label(line, systemImage: model.gps.isWarning ? "exclamationmark.triangle.fill" : "dot.radiowaves.left.and.right")
+                        Spacer()
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(model.gps.isWarning ? Color.orange : Color.secondary)
+                }
+                .buttonStyle(.plain)
+            }
             Picker("My position from", selection: preferenceBinding) {
                 Text("Node").tag(LocationPreference.node)
                 Text("Phone").tag(LocationPreference.phone)

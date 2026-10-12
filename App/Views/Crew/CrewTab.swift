@@ -2,7 +2,7 @@ import MeshKit
 import SwiftUI
 
 /// Pairing, the crew, and the node setup. Banner actions ask for the setup or join step through
-/// `setupRequested` / `joinRequested`; this tab scrolls to it and clears the flag.
+/// `setupRequested` / `joinRequested` / `nodeCardRequested`; this tab scrolls to it and clears the flag.
 struct CrewTab: View {
     let model: AppModel
     @State private var confirmRestart = false
@@ -42,13 +42,14 @@ struct CrewTab: View {
                             }
                         }
                     }
-                    NodeSection(model: model)
+                    NodeSection(model: model).id("node")
                     CrewSection(model: model).id("crew")
                     SetupSection(model: model).id("setup")
                 }
                 .onAppear { consumeRequests(proxy) }
                 .onChange(of: model.setupRequested) { _, _ in consumeRequests(proxy) }
                 .onChange(of: model.joinRequested) { _, _ in consumeRequests(proxy) }
+                .onChange(of: model.nodeCardRequested) { _, _ in consumeRequests(proxy) }
             }
             .navigationTitle("Crew")
         }
@@ -58,6 +59,10 @@ struct CrewTab: View {
         if model.setupRequested {
             model.setupRequested = false
             withAnimation { proxy.scrollTo("setup", anchor: .top) }
+        }
+        if model.nodeCardRequested {
+            model.nodeCardRequested = false
+            withAnimation { proxy.scrollTo("node", anchor: .top) }
         }
         if model.joinRequested {
             model.joinRequested = false

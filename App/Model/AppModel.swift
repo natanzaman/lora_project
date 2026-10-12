@@ -35,6 +35,12 @@ import Observation
 //                                      `joinRequested` flip to true when a banner action wants the
 //                                      Crew tab's setup or join step shown: read, act, then set false.
 //   nodeNeedsSetup                     The paired node is not configured for this crew.
+//   gps                                `NodeGpsState` of the paired node (`.unknown` without a ready link): drives the Crew
+//                                      card line, the Map row and the Status row. Read-only, no PIN needed.
+//   fixGpsRequested                    Memory only: Fix GPS ran Check node and wants the Apply dialog shown
+//                                      when it finds differences. `SetupSection` reads and clears it.
+//   nodeCardRequested                  Flips to true when the Map row wants the Crew tab's node card: read, act,
+//                                      then set false (like `setupRequested`).
 //   unsavedTransactionWarning          Non-nil while a node may hold an unsaved change: show a
 //                                      persistent card (with a Restart button that asks first).
 //   members, myLocation, locationSource, locationPreference
@@ -64,6 +70,8 @@ import Observation
 //                                              PINs stay (the node keeps its PIN, P3-11).
 //   revealInvite() -> String?                  The invite link, for the moment the user asks. Never keep it.
 //   checkNode() / applyNode(confirming:)       Check first; apply only with the ids the model is showing.
+//   fixGps()                                   The Crew card's "Fix GPS": asks for the setup section and runs
+//                                              `checkNode()`; the Apply dialog then follows the check. No new write.
 //   applyUnconfirmedNode()                     Only from the confirmation dialog (`.needsRestart` or a node mark): restarts the node and sets it up.
 //   setupBusy                                  A check/apply/restart runs: disable Unpair, Leave crew, Reconnect.
 //   resetSetup()
@@ -110,6 +118,11 @@ final class AppModel {
     var setupNote: String?
     var setupRequested = false
     var joinRequested = false
+    var nodeCardRequested = false
+    /// The paired node's GPS as the phone can know it (P3-18).
+    var gps: NodeGpsState = .unknown
+    /// Fix GPS started a check and wants the Apply dialog when it finds differences. Memory only.
+    var fixGpsRequested = false
     var nodeNeedsSetup = false
     var unsavedTransactionWarning: StatusCard?
     /// The paired node holds an unsaved change (or the marks are unreadable): the setup section
@@ -223,6 +236,18 @@ final class AppModel {
     func applyUnconfirmedNode() async { await runtime?.applyUnconfirmedNode() }
     func resetSetup() { runtime?.resetSetup() }
 
+    /// "Fix GPS": the existing Check node, with the setup section scrolled into view. When the check finds
+    /// something to apply, `SetupSection` shows its usual Apply dialog; nothing is written before the user confirms.
+    func fixGps() async {
+        guard let runtime else { return }
+        fixGpsRequested = true
+        setupRequested = true
+        await runtime.checkNode()
+        // Any outcome but differences to apply: the section may not have seen it (the state did not change).
+        if case .differences(let ids) = setup, !ids.isEmpty { return }
+        fixGpsRequested = false
+    }
+
     /// A check, an apply or a node restart is running: Unpair, Leave crew and Reconnect wait.
     var setupBusy: Bool {
         switch setup {
@@ -320,6 +345,7 @@ extension AppModel {
         if withCrew { model.crew = CrewSummary(name: "Demo crew", keyIdHex: "0badcafe", keyLost: false) }
         model.crewMatch = withCrew
         model.pinSaved = true
+        model.gps = .onFix(sats: 7, fixAgeMs: 5_000)
         model.scanState = .scanning
         model.scanList = [
             NodeListing(id: "a", name: "FSTA (simulated)", rssi: -52, signalBars: 4, isSimulated: true),

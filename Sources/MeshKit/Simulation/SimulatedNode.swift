@@ -38,18 +38,22 @@ public final class SimulatedNode: @unchecked Sendable {
         public var lat: Double
         public var lng: Double
         public var altitudeM: Int32
+        /// Satellites in view, sent with the position; nil sends none (as the node does when it has no count).
+        public var satsInView: UInt32?
 
-        public init(lat: Double, lng: Double, altitudeM: Int32 = 10) {
+        public init(lat: Double, lng: Double, altitudeM: Int32 = 10, satsInView: UInt32? = nil) {
             self.lat = lat
             self.lng = lng
             self.altitudeM = altitudeM
+            self.satsInView = satsInView
         }
 
         /// The fix with lat in -90...90 and lng in -180...180; nil when either is NaN. The wire
         /// position is a scaled `Int32`, which traps outside that range.
         func clamped() -> Fix? {
             guard !lat.isNaN, !lng.isNaN else { return nil }
-            return Fix(lat: min(90, max(-90, lat)), lng: min(180, max(-180, lng)), altitudeM: altitudeM)
+            return Fix(lat: min(90, max(-90, lat)), lng: min(180, max(-180, lng)), altitudeM: altitudeM,
+                       satsInView: satsInView)
         }
     }
 
@@ -279,11 +283,31 @@ public final class SimulatedNode: @unchecked Sendable {
 
     /// The node's own position, reported to the phone as its own `POSITION_APP` broadcast (the
     /// real node's own broadcasts come back to the client, `docs/hardware.md`).
-    public func setOwnPosition(lat: Double, lng: Double, altitudeM: Int32 = 10) {
-        guard let fix = Fix(lat: lat, lng: lng, altitudeM: altitudeM).clamped() else { return }  // NaN: ignored
+    /// `satsInView` nil sends none, so the packet is the same as before the parameter existed.
+    public func setOwnPosition(lat: Double, lng: Double, altitudeM: Int32 = 10, satsInView: UInt32? = nil) {
+        guard let fix = Fix(lat: lat, lng: lng, altitudeM: altitudeM, satsInView: satsInView).clamped()
+        else { return }  // NaN: ignored
         locked { state.ownPosition = fix }
         emitIfLinked([.fromRadio(positionPacket(from: Self.ownNodeNum, to: MeshKit.broadcastNode, fix: fix))])
     }
+
+    /// "GPS on, no fix yet": the node has no position of its own. Later handshakes carry none, and on
+    /// a live link it broadcasts 0/0 like the firmware before its first fix (the session ignores
+    /// that, so a position it already holds stays until the next handshake).
+    public func clearOwnPosition() {
+        locked { state.ownPosition = nil }
+        emitIfLinked([.fromRadio(positionPacket(from: Self.ownNodeNum, to: MeshKit.broadcastNode, fix: Fix(lat: 0, lng: 0)))])
+    }
+
+    /// The node's GPS mode as a triple press on the button sets it: the live and the saved value
+    /// change, so a reboot keeps it. Nothing is sent to a connected phone; it shows at the next
+    /// handshake, as on a real node. The node's own position is left as it is.
+    public func setGpsMode(_ mode: Config.PositionConfig.GpsMode) {
+        locked { state.firmware.setGpsMode(mode) }
+    }
+
+    /// The node's GPS mode now (the live value).
+    public var gpsMode: Config.PositionConfig.GpsMode { locked { state.firmware.position.gpsMode } }
 
     /// The node's own device metrics, reported as a `TELEMETRY_APP` packet from the node itself,
     /// so `MeshNode.batteryLevel`, `voltage`, `channelUtilization` and `airUtilTx` change.

@@ -101,6 +101,48 @@ private struct PairedNode: View {
         return false
     }
 
+    private var fixGate: (visible: Bool, enabled: Bool, caption: String?) {
+        FixGpsGate.evaluate(
+            state: model.gps, linkReady: model.link == .ready,
+            crewPresent: model.crew != nil && model.crew?.keyLost != true, pinSaved: model.pinSaved,
+            nodeMarked: model.pairedNodeMarked, busy: model.setupBusy)
+    }
+
+    /// The node's GPS under the link row (P3-18), the sharing note once, and Fix GPS while it is off.
+    /// Fix GPS only runs Check node; the Apply dialog and its restart wording are the setup section's.
+    @ViewBuilder private var gpsRows: some View {
+        if let line = model.gps.crewCardLine {
+            Label(line, systemImage: model.gps.isWarning ? "exclamationmark.triangle.fill" : "location")
+                .font(.subheadline)
+                .foregroundStyle(model.gps.isWarning ? Color.orange : Color.secondary)
+            if showsSharingNote {
+                Text(NodeGpsState.sharingNote()).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        let gate = fixGate
+        if gate.visible {
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    Task { await model.fixGps() }
+                } label: {
+                    Label("Fix GPS", systemImage: "location.fill")
+                }
+                .buttonStyle(.bordered)
+                .disabled(!gate.enabled)
+                if let caption = gate.caption {
+                    Text(caption).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var showsSharingNote: Bool {
+        switch model.gps {
+        case .onNoFix, .onFix: true
+        default: false
+        }
+    }
+
     var body: some View {
         Section("Node") {
             HStack {
@@ -113,6 +155,7 @@ private struct PairedNode: View {
                 }
             }
             .accessibilityElement(children: .combine)
+            gpsRows
             if isReconnecting {
                 // A clear state, not a small caption (P3-15); the error comes only if it stays down.
                 HStack(spacing: 10) {

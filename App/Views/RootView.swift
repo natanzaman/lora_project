@@ -38,6 +38,7 @@ struct RootView: View {
         // A banner action ("Set up this node", "Join again") asks for the Crew tab; the tab clears the flag.
         .onChange(of: model.setupRequested) { _, wanted in if wanted { selection = .crew } }
         .onChange(of: model.joinRequested) { _, wanted in if wanted { selection = .crew } }
+        .onChange(of: model.nodeCardRequested) { _, wanted in if wanted { selection = .crew } }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active: Task { await model.appDidBecomeActive() }

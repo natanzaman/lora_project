@@ -13,6 +13,9 @@ final class SimulationDriver {
     private var node: SimulatedNode?
     private var story: Task<Void, Never>?
     private var telemetry: Task<Void, Never>?
+    private var gpsRefresh: Task<Void, Never>?
+    /// `-SimGps`: the GPS scenario, set up before the session connects (a new mode shows at the next handshake).
+    private let simGps = LaunchOptions.current.simGps
     /// What the telemetry loop reports as channel utilization.
     private var utilization: Float = 10
     private var textIndex = 0
@@ -32,6 +35,32 @@ final class SimulationDriver {
     func paired(nodeID: String?) {
         stopAll()
         node = nodeID.flatMap { world.entry($0)?.node }
+        if let node, let simGps { applyGps(simGps, to: node) }
+    }
+
+    /// With `off` or `nofix` nothing may set the own position (the auto script and telemetry check this).
+    private var mayReportOwnPosition: Bool { simGps != .off && simGps != .nofix }
+
+    private func applyGps(_ scenario: SimGpsName, to node: SimulatedNode) {
+        switch scenario {
+        case .off:
+            node.setGpsMode(.disabled)
+            node.clearOwnPosition()
+        case .nofix:
+            node.setGpsMode(.enabled)
+            node.clearOwnPosition()
+        case .fix:
+            node.setGpsMode(.enabled)
+            node.setOwnPosition(lat: 37.7749, lng: -122.4194, satsInView: 7)
+            // The node keeps reporting its fix, so "fix N s ago" stays fresh.
+            gpsRefresh = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    if Task.isCancelled { return }
+                    node.setOwnPosition(lat: 37.7749, lng: -122.4194, satsInView: 7)
+                }
+            }
+        }
     }
 
     /// The node now matches the crew (setup done, or it was configured already).
@@ -45,6 +74,8 @@ final class SimulationDriver {
         story = nil
         telemetry?.cancel()
         telemetry = nil
+        gpsRefresh?.cancel()
+        gpsRefresh = nil
     }
 
     // MARK: Story
@@ -54,7 +85,7 @@ final class SimulationDriver {
         // The first friend answers the phone's first text as a reply, so the quote shows (P3-17).
         node.replyToFirstText = "Sounds good, see you there"
         node.answerPositionRequests = true
-        node.setOwnPosition(lat: 37.7749, lng: -122.4194)
+        if mayReportOwnPosition { node.setOwnPosition(lat: 37.7749, lng: -122.4194) }
         startTelemetry(node)
         var tick = 0
         var secondsOfStory = 0
@@ -82,7 +113,7 @@ final class SimulationDriver {
                 node.setOwnTelemetry(
                     battery: 83, voltage: 3.9, channelUtilization: self.utilization, airUtilTx: 1.2)
                 // The node keeps reporting its fix, so "fix N s ago" stays fresh.
-                if self.autoScript { node.setOwnPosition(lat: 37.7749, lng: -122.4194) }
+                if self.autoScript, self.mayReportOwnPosition { node.setOwnPosition(lat: 37.7749, lng: -122.4194) }
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
             }
         }

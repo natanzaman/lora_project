@@ -59,7 +59,7 @@ struct StatusTab: View {
         if let name = status.nodeName { row("Node", name) }
         if let firmware = status.firmwareVersion { row("Firmware", firmware) }
         row("Node battery", status.battery ?? "unknown")
-        row("GPS fix", status.gpsFix)
+        row("GPS", model.gps.statusValue)
         row("Channel utilization", status.channelUtilization ?? "unknown")
         row("Airtime on air", status.airUtilTx ?? "unknown")
         row("Hops away", status.hopsAway.map(String.init) ?? "unknown")

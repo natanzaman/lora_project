@@ -263,6 +263,7 @@ extension MeshRuntime {
         if case .restarting = model.setup { return }
         model.setup = .notStarted
         model.setupNote = nil
+        model.fixGpsRequested = false
     }
 
     private func currentPIN() async -> Int? {

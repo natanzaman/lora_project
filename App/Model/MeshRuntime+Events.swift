@@ -339,6 +339,8 @@ extension MeshRuntime {
             model.status = StatusSummary.make(
                 session: .stopped, me: nil, myNode: nil, active: activeSource, crewMatch: nil, nowMs: now)
             model.crewMatch = nil
+            model.gps = .unknown
+            model.fixGpsRequested = false
             applyLocationPermission(nil)
             return
         }
@@ -348,6 +350,9 @@ extension MeshRuntime {
         model.status = StatusSummary.make(
             session: ctx.sessionState, me: me, myNode: ctx.myNode, active: activeSource, crewMatch: match, nowMs: now)
         model.crewMatch = match
+        let rawGps = await ctx.session.nodeGpsModeRaw()
+        guard context === ctx else { return }
+        model.gps = NodeGpsState.make(rawGpsMode: rawGps, ownPosition: me?.position, nowMs: now)
         applyLocationPermission(ctx)
         if match == true {
             model.nodeNeedsSetup = false

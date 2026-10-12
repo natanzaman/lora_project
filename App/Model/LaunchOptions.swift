@@ -11,6 +11,8 @@ struct LaunchOptions {
     var autoScript = false
     /// `-SimQuickJoin 1`: create a throwaway crew and configure the simulated node by itself.
     var quickJoin = false
+    /// `-SimGps off|nofix|fix`: nil keeps the simulator's default GPS behaviour.
+    var simGps: SimGpsName?
 
     var runMode: RunMode { simulated ? .simulated(scenario) : .real }
 
@@ -32,6 +34,9 @@ struct LaunchOptions {
            let scenario = SimScenarioName(rawValue: arguments[i + 1].lowercased())
         {
             options.scenario = scenario
+        }
+        if let i = arguments.firstIndex(of: "-SimGps"), i + 1 < arguments.count {
+            options.simGps = SimGpsName(rawValue: arguments[i + 1].lowercased())
         }
         #endif
         return options

@@ -20,6 +20,11 @@ enum SimScenarioName: String, Equatable {
     case factory, configured, othercrew
 }
 
+/// `-SimGps off|nofix|fix`: the simulated node's GPS at pairing (Debug only).
+enum SimGpsName: String, Equatable {
+    case off, nofix, fix
+}
+
 /// The link to the paired node, as one value for the Crew and Status screens.
 enum LinkState: Equatable {
     case notPaired

@@ -42,6 +42,22 @@ struct SetupSection: View {
         .onChange(of: scenePhase) { _, phase in if phase != .active { hidePIN() } }
         .onDisappear { hidePIN(); clearGeneratedNotice() }
         .onChange(of: model.setup) { _, state in if state != .notStarted { clearGeneratedNotice() } }
+        .onChange(of: model.setup) { _, state in presentFixGpsApply(for: state) }
+    }
+
+    /// Fix GPS ran Check node (P3-18): when it found something to apply, scroll to this section and show
+    /// the same Apply dialog. Any other outcome just clears the flag. The row is built lazily, so the
+    /// dialog waits a moment after the scroll (the user still confirms; Cancel leaves the differences).
+    private func presentFixGpsApply(for state: SetupState) {
+        guard model.fixGpsRequested else { return }
+        if case .checking = state { return }
+        model.fixGpsRequested = false
+        guard case .differences(let ids) = state, !ids.isEmpty else { return }
+        model.setupRequested = true
+        Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if case .differences(let now) = model.setup, now == ids { confirmApply = true }
+        }
     }
 
     private func clearGeneratedNotice() {

@@ -409,6 +409,7 @@ extension SimulatedNode {
         p.altitude = fix.altitudeM
         p.time = UInt32(clamping: max(0, nowMs / 1000))
         p.precisionBits = 32
+        if let sats = fix.satsInView { p.satsInView = sats }
         return p
     }
 }
