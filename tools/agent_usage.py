@@ -6,7 +6,7 @@ JSONL, including each subagent's run. This totals the tokens per agent (the orch
 plus each subagent type) and per model, so a phase run under one agent setup can be
 compared with another. Read-only; standard library only.
 
-  python3 tools/agent_usage.py                  # every session for this repo, oldest first
+  python3 tools/agent_usage.py                  # every session for the current folder, oldest first
   python3 tools/agent_usage.py --last 3         # the 3 most recent sessions
   python3 tools/agent_usage.py --since 2026-10-07
   python3 tools/agent_usage.py --session 3f2a   # one session (an id prefix is enough)
@@ -231,9 +231,9 @@ class Session:
             if e.get("agentId"):
                 groups[("id", str(e["agentId"]))].append(e)
                 continue
-            root, seen = e, set()
-            while root.get("parentUuid") in by_uuid and root.get("uuid") not in seen:
-                seen.add(root.get("uuid"))
+            root, visited = e, set()
+            while root.get("parentUuid") in by_uuid and root.get("uuid") not in visited:
+                visited.add(root.get("uuid"))
                 root = by_uuid[root["parentUuid"]]
             groups[("root", root.get("uuid"))].append(e)
         for (kind, key), group in groups.items():
@@ -354,7 +354,7 @@ def parse_weights(s):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Token usage per agent from Claude Code session logs.")
-    ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]), help="repo path (default: this repo)")
+    ap.add_argument("--repo", default=os.getcwd(), help="repo path (default: the current folder)")
     ap.add_argument("--logs", help="Claude Code project log folder (default: found from --repo)")
     ap.add_argument("--session", help="only the session whose id starts with this")
     ap.add_argument("--since", help="only sessions that started on or after this date (YYYY-MM-DD)")
@@ -391,7 +391,7 @@ def main(argv=None):
     if a.last:
         sessions = sessions[-a.last:]
     if not sessions:
-        print("No matching sessions.", file=sys.stderr)
+        print(f"No matching sessions in {project_dir}.", file=sys.stderr)
         return 1
     weights = parse_weights(a.weights)
 
@@ -491,6 +491,7 @@ def self_test():
         r = sessions[-1]
         check(r.sid.startswith("2222") and r.agents["orchestrator"]["sonnet"].calls == 1 and r.agents["orchestrator"]["sonnet"].out == 7,
               "resumed session counts only its new call")
+        check(set(r.agents) == {"orchestrator"}, f"resumed session repeats no subagent calls, got {sorted(r.agents)}")
         check(len(load_sessions(d, match="nothing-like-this")) == 0 and len(load_sessions(d, match="REVIEW crew/")) == 2, "--match filter")
         check(len(load_sessions(d, exclude="new1")) == 1, "--exclude filter")
         orch = s.agents["orchestrator"]["sonnet"]
