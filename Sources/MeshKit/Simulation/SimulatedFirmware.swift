@@ -104,7 +104,7 @@ struct SimulatedFirmware: Sendable, Equatable {
         fw.lora.channelNum = 20
         fw.position.gpsMode = .enabled
         fw.position.gpsUpdateInterval = 120
-        fw.position.positionBroadcastSecs = 600
+        fw.position.positionBroadcastSecs = 120
         fw.position.positionBroadcastSmartEnabled = true
         fw.position.broadcastSmartMinimumDistance = 25
         fw.bluetooth.enabled = true
@@ -127,7 +127,7 @@ struct SimulatedFirmware: Sendable, Equatable {
         crew.settings.psk = Data((0..<32).map { UInt8(($0 &* 5) &+ 11) })
         crew.settings.moduleSettings.positionPrecision = 32
         fw.channels[0] = crew
-        fw.position.positionBroadcastSecs = 600
+        fw.position.positionBroadcastSecs = 120
         fw.bluetooth.fixedPin = 100_000 + 7_777
         return fw
     }

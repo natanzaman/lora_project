@@ -463,7 +463,7 @@ struct NodeConfigPlan: Sendable, Equatable {
             NodeConfigSectionWrite(section: .position, settings: [
                 NodeConfigSetting(field: .positionGpsMode, value: .enumRaw(Config.PositionConfig.GpsMode.enabled.rawValue)),
                 NodeConfigSetting(field: .positionGpsUpdateInterval, value: .uint(120)),
-                NodeConfigSetting(field: .positionBroadcastSecs, value: .uint(600)),
+                NodeConfigSetting(field: .positionBroadcastSecs, value: .uint(120)),
                 NodeConfigSetting(field: .positionSmartEnabled, value: .bool(true)),
                 NodeConfigSetting(field: .positionSmartMinimumDistance, value: .uint(25)),
             ]),

@@ -70,7 +70,7 @@ SOS: the app adds the public LongFast channel at index 1 (name `LongFast`, PSK `
    lora.channel_num 20
    position.gps_mode ENABLED
    position.gps_update_interval 120
-   position.position_broadcast_secs 600
+   position.position_broadcast_secs 120   (600 until P3-18, 2026-10-12; the measurements below were made at 600)
    position.position_broadcast_smart_enabled true
    position.broadcast_smart_minimum_distance 25
    telemetry.environment_measurement_enabled false

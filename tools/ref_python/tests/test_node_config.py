@@ -282,7 +282,7 @@ class DiffTests(unittest.TestCase):
         self.assertEqual([(w["op"], w.get("section")) for w in writes],
                          [("begin_edit_settings", None), ("set_config", "device"), ("set_config", "position"),
                           ("set_module_config", "telemetry"), ("commit_edit_settings", None)])
-        self.assertEqual(writes[2]["fields"]["position_broadcast_secs"], 600)
+        self.assertEqual(writes[2]["fields"]["position_broadcast_secs"], 120)
         self.assert_idempotent(DEV_KEEP_PIN, node)
 
     def test_idempotent_for_mixed_states(self) -> None:

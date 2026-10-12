@@ -141,8 +141,8 @@ final class NodeGpsStateTests: XCTestCase {
     func testSharingNoteFollowsTheBroadcastValue() {
         XCTAssertEqual(
             NodeGpsState.sharingNote(),
-            "Your node shares its position about every 10 min, or sooner after moving 25 m, so the crew may not see you move at once.")
-        XCTAssertEqual(AirtimePolicy().normalPositionBroadcastSecs, 600)
+            "Your node shares its position about every 2 min, or sooner after moving 25 m, so the crew may not see you move at once.")
+        XCTAssertEqual(AirtimePolicy().normalPositionBroadcastSecs, 120)
         XCTAssertTrue(NodeGpsState.sharingNote(broadcastSecs: 120).contains("about every 2 min,"))
         XCTAssertTrue(NodeGpsState.sharingNote(broadcastSecs: 90).contains("about every 90 s,"))
         XCTAssertTrue(NodeGpsState.sharingNote(broadcastSecs: 600, smartDistanceM: 40).contains("moving 40 m"))

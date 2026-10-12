@@ -9,7 +9,7 @@ public struct AirtimePolicy: Sendable, Equatable {
     public var relaxAtOrBelowPercent: Float = 20
     /// No level change sooner than this after the last one.
     public var minDwellMs: Int64 = 120_000
-    public var normalPositionBroadcastSecs: UInt32 = 600
+    public var normalPositionBroadcastSecs: UInt32 = 120
     public var raisedPositionBroadcastSecs: UInt32 = 1_800
     public var normalPingMinIntervalMs: Int64 = 30_000
     /// The node answers a position request at most every 3 min (docs/hardware.md step 5).

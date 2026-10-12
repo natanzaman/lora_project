@@ -34,7 +34,7 @@ MESHCTL="${MESHCTL:-}"
 
 # US LongFast: djb2("LongFast") % 104 slots + 1 = 20 (906.875 MHz), per RadioInterface.cpp v2.7.26.
 US_LONGFAST_SLOT=20
-BROADCAST_SECS=600
+BROADCAST_SECS=120
 SMART_MIN_DISTANCE_M=25
 GPS_UPDATE_SECS=120
 # Battery and device metrics on channel 0, which is the crew channel in layout crew-only.
@@ -255,7 +255,7 @@ if [ "$CHECK_ONLY" = "1" ]; then exit 1; fi
 
 # Channels go first: at boot the firmware raises position_broadcast_secs to at least 3600 and saves
 # it when the first channel with a non-zero position precision is the public default channel
-# (NodeDB.cpp, v2.7.26), so the 600 s interval only survives once the crew channel carries positions.
+# (NodeDB.cpp, v2.7.26), so the 120 s interval only survives once the crew channel carries positions.
 echo "configure-node: writing channels (layout $LAYOUT)"
 case "$LAYOUT" in
     crew-only)

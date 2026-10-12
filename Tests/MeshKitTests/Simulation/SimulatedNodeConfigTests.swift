@@ -70,7 +70,7 @@ final class SimulatedNodeConfigTests: XCTestCase {
     }
 
     func testAFactoryNodeIsNotCoercedWhenTheCrewChannelIsWrittenFirst() async throws {
-        // Spec 13.3 "Order is normative": 600 s must survive the boot after the commit.
+        // Spec 13.3 "Order is normative": 120 s must survive the boot after the commit.
         let rig = await SimRig.make(.factory, crew: crewKey)
         let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
         await rig.startAndWaitReady()

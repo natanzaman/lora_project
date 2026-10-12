@@ -40,7 +40,7 @@ _SECTIONS: tuple[tuple[str, str, tuple[tuple[str, Any], ...]], ...] = (
     ("set_config", "lora", (("region", "US"), ("use_preset", True), ("modem_preset", "LONG_FAST"),
                             ("hop_limit", 3), ("channel_num", 20))),
     ("set_config", "position", (("gps_mode", "ENABLED"), ("gps_update_interval", 120),
-                                ("position_broadcast_secs", 600), ("position_broadcast_smart_enabled", True),
+                                ("position_broadcast_secs", 120), ("position_broadcast_smart_enabled", True),
                                 ("broadcast_smart_minimum_distance", 25))),
     ("set_config", "bluetooth", (("enabled", True), ("mode", "FIXED_PIN"))),
     ("set_module_config", "telemetry", (("environment_measurement_enabled", False),

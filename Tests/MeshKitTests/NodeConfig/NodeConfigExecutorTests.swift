@@ -77,7 +77,7 @@ final class NodeConfigExecutorTests: XCTestCase {
         let fw = rig.node.firmware
         XCTAssertEqual(fw.channels[0].settings.name, crewKey.channelName)
         XCTAssertEqual(fw.channels[0].settings.psk, crewKey.channelPSK)
-        XCTAssertEqual(fw.position.positionBroadcastSecs, 600, "the boot check must not have raised it")
+        XCTAssertEqual(fw.position.positionBroadcastSecs, 120, "the boot check must not have raised it")
         XCTAssertEqual(fw.lora.channelNum, 20)
         XCTAssertEqual(fw.bluetooth.fixedPin, UInt32(pin))
         XCTAssertTrue(fw.telemetry.deviceTelemetryEnabled)
@@ -96,6 +96,31 @@ final class NodeConfigExecutorTests: XCTestCase {
         }
     }
 
+    /// P3-18 Part 4: a node set up before the broadcast interval went from 600 s to 120 s differs
+    /// in exactly that one setting, and apply fixes it with one position write in one transaction.
+    func testNodeConfiguredWithTheOldSixHundredSecondPlanGetsOnlyThePositionSection() async throws {
+        let (first, firstExecutor) = await makeRig()
+        await first.startAndWaitReady()
+        _ = try await driving(first) { [crewKey, options] in try await firstExecutor.apply(crewKey: crewKey, options: options) }
+        var oldFirmware = first.node.firmware
+        XCTAssertEqual(oldFirmware.position.positionBroadcastSecs, 120)
+        oldFirmware.position.positionBroadcastSecs = 600
+
+        let (rig, executor) = await makeRig { $0.firmware = oldFirmware }
+        await rig.startAndWaitReady()
+        let check = try await executor.check(crewKey: crewKey, options: options)
+        XCTAssertEqual(check.differs, ["position.position_broadcast_secs"])
+        XCTAssertEqual(rig.node.adminReceived.count, 0, "check writes nothing")
+
+        let report = try await driving(rig) { [crewKey, options] in try await executor.apply(crewKey: crewKey, options: options) }
+        XCTAssertEqual(report.differs, ["position.position_broadcast_secs"])
+        XCTAssertEqual(report.written, ["begin_edit_settings", "set_config position", "commit_edit_settings"])
+        XCTAssertEqual(report.remaining, [])
+        XCTAssertEqual(adminVariants(rig.node), ["begin", "config position", "commit"])
+        XCTAssertEqual(rig.node.firmware.position.positionBroadcastSecs, 120)
+        XCTAssertNil(rig.node.firmware.saved, "committed")
+    }
+
     func testSecondApplyWritesNothing() async throws {
         let (rig, executor) = await makeRig()
         await rig.startAndWaitReady()
@@ -107,11 +132,11 @@ final class NodeConfigExecutorTests: XCTestCase {
     }
 
     /// Regression for the order rule: channels written after the commit would let the
-    /// firmware's boot check turn 600 s into 3600 s.
+    /// firmware's boot check turn 120 s into 3600 s.
     func testWritingChannelsAfterTheCommitWouldBeCoerced() {
         var fw = MockFirmware.factory()
         var position = fw.position
-        position.positionBroadcastSecs = 600
+        position.positionBroadcastSecs = 120
         var config = Config()
         config.position = position
         var admin = AdminMessage()

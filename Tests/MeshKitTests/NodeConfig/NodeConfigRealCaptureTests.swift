@@ -13,6 +13,8 @@ import XCTest
 /// - `telemetry.device_telemetry_enabled`, `telemetry.device_update_interval`: the
 ///   capture predates spec 13.3 operation 8 (device telemetry 1800 s), so the node
 ///   still had the values `configure-node.sh` left at the time.
+/// - `position.position_broadcast_secs`: the capture predates P3-18 Part 4, so the node
+///   still broadcasts every 600 s and the plan now says 120 s.
 final class NodeConfigRealCaptureTests: XCTestCase {
     private let crewKey = try! CrewKey(bytes: Data((0..<32).map { UInt8($0) }))
     private let nodeA: UInt32 = 0xF1B1_CEFE
@@ -46,9 +48,18 @@ final class NodeConfigRealCaptureTests: XCTestCase {
         return rig
     }
 
+    private func state0Broadcast(_ handshake: [FromRadio]) -> UInt32? {
+        for frame in handshake {
+            if case .config(let c)? = frame.payloadVariant, case .position(let p)? = c.payloadVariant {
+                return p.positionBroadcastSecs
+            }
+        }
+        return nil
+    }
+
     private static let deviceTelemetry = ["telemetry.device_telemetry_enabled", "telemetry.device_update_interval"]
 
-    func testRealCrewOnlyNodeDiffersOnlyInTheRedactedChannelAndDeviceTelemetry() async throws {
+    func testRealCrewOnlyNodeDiffersOnlyInTheRedactedChannelTheOldBroadcastIntervalAndDeviceTelemetry() async throws {
         let (handshake, _) = try split(captureFrames("handshake-and-traffic"))
         let rig = await readyRig(handshake)
         let me = await rig.session.myNode()
@@ -56,10 +67,13 @@ final class NodeConfigRealCaptureTests: XCTestCase {
 
         let executor = NodeConfigExecutor(session: rig.session, clock: rig.clock)
         let report = try await executor.check(crewKey: crewKey, options: NodeConfigOptions(developmentKeepNodePin: true))
-        XCTAssertEqual(report.differs, ["channel[0].name", "channel[0].psk"] + Self.deviceTelemetry)
+        let broadcast = "position.position_broadcast_secs"
+        XCTAssertEqual(state0Broadcast(handshake), 600, "as recorded, before P3-18 Part 4")
+        XCTAssertEqual(report.differs, ["channel[0].name", "channel[0].psk", broadcast] + Self.deviceTelemetry)
         XCTAssertTrue(report.written.isEmpty)
         let withPin = try await executor.check(crewKey: crewKey, options: NodeConfigOptions(blePin: 104_711))
-        XCTAssertEqual(withPin.differs, ["channel[0].name", "channel[0].psk", "bluetooth.fixed_pin"] + Self.deviceTelemetry)
+        XCTAssertEqual(
+            withPin.differs, ["channel[0].name", "channel[0].psk", broadcast, "bluetooth.fixed_pin"] + Self.deviceTelemetry)
         XCTAssertTrue(rig.node.adminReceived.isEmpty, "check-only writes nothing")
 
         let current = await rig.session.nodeConfigState()
@@ -75,17 +89,26 @@ final class NodeConfigRealCaptureTests: XCTestCase {
     }
 
     /// The same download with the capture's own channel values put back as the plan's,
-    /// and device telemetry as operation 8 now writes it: nothing differs, so the rest of
+    /// device telemetry as operation 8 now writes it and the broadcast interval at 120 s:
+    /// nothing differs, so the rest of
     /// the plan matches what `configure-node.sh` wrote on a real node.
     func testRealCrewOnlyNodeMatchesThePlanWhenTheChannelMatches() async throws {
         var (handshake, _) = try split(captureFrames("handshake-and-traffic"))
         var patchedTelemetry = 0
+        var patchedPosition = 0
         for i in handshake.indices {
             switch handshake[i].payloadVariant {
             case .channel(var c)? where c.index == 0:
                 c.settings.name = crewKey.channelName
                 c.settings.psk = crewKey.channelPSK
                 handshake[i].channel = c
+            case .config(var c)?:
+                guard case .position(var p)? = c.payloadVariant else { continue }
+                XCTAssertEqual(p.positionBroadcastSecs, 600, "the capture is a 600 s node")
+                p.positionBroadcastSecs = 120
+                c.position = p
+                handshake[i].config = c
+                patchedPosition += 1
             case .moduleConfig(var m)?:
                 guard case .telemetry(var t)? = m.payloadVariant else { continue }
                 t.deviceTelemetryEnabled = true
@@ -98,6 +121,7 @@ final class NodeConfigRealCaptureTests: XCTestCase {
             }
         }
         XCTAssertEqual(patchedTelemetry, 1)
+        XCTAssertEqual(patchedPosition, 1)
         let rig = await readyRig(handshake)
         let report = try await NodeConfigExecutor(session: rig.session, clock: rig.clock)
             .check(crewKey: crewKey, options: NodeConfigOptions(developmentKeepNodePin: true))

@@ -9,7 +9,7 @@ final class AirtimeGovernorTests: XCTestCase {
         XCTAssertEqual(p.raiseAbovePercent, 25)
         XCTAssertEqual(p.relaxAtOrBelowPercent, 20)
         XCTAssertEqual(p.minDwellMs, 120_000)
-        XCTAssertEqual(p.normalPositionBroadcastSecs, 600)
+        XCTAssertEqual(p.normalPositionBroadcastSecs, 120)
         XCTAssertEqual(p.raisedPositionBroadcastSecs, 1_800)
         XCTAssertEqual(p.normalPingMinIntervalMs, 30_000)
         XCTAssertEqual(p.raisedPingMinIntervalMs, 180_000)
@@ -21,7 +21,7 @@ final class AirtimeGovernorTests: XCTestCase {
         var g = governor()
         let d = g.update(channelUtilizationPercent: 5, nowMs: 0)
         XCTAssertEqual(d.level, .normal)
-        XCTAssertEqual(d.positionBroadcastSecs, 600)
+        XCTAssertEqual(d.positionBroadcastSecs, 120)
         XCTAssertEqual(d.pingMinIntervalMs, 30_000)
         XCTAssertEqual(d.retryLimits, DeliveryRetryLimits())
     }

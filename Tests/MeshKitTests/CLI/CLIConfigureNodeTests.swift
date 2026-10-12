@@ -78,7 +78,7 @@ final class CLIConfigureNodeTests: XCTestCase {
         XCTAssertEqual(fw.channels[0].settings.name, crewKey.channelName)
         XCTAssertEqual(fw.bluetooth.fixedPin, UInt32(pin))
         XCTAssertEqual(fw.owner.longName, "Crew tracker A")
-        XCTAssertEqual(fw.position.positionBroadcastSecs, 600)
+        XCTAssertEqual(fw.position.positionBroadcastSecs, 120)
     }
 
     func testCheckOnlyReportsAndWritesNothing() async throws {
