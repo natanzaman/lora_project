@@ -88,3 +88,20 @@ Conductor: Claude; the user held the phone and node A, node B stayed on the Mac.
 Brief section 6 acceptance list, all five items checked on the phone: node off 60 s (1a, 1b), tap a card and the button does not move (5, 9 to 11), force-quit during Apply with the Restart button visible at once (3, 12, 13), Generate PIN then Check node shows the "Saved PIN differs" card (2, 8 to 11), location off with a node paired shows the crew-sharing line (7). R5 of the earlier run is answered: yes, the Restart button is visible at once after a kill, without Check node.
 
 Open items from this run (all minor, none blocks): the "Node restarting" card lingers briefly after the node already reads Connected; the Setup section briefly says "This node is not set up for your crew" while the node restarts; the location banner's third line wraps oddly beside the X; the red unsaved-change card sits in its own lighter row (double border); "Check again" after Done is plain blue text; the closed orange Bluetooth card staying closed was only confirmed by the user's report. The slide animation was judged by eye only (the Simulator video captured too few frames to measure it).
+
+## P3-17 chat UI, acceptance and festival evidence, 2026-10-10 evening (commit `62809b5`)
+
+Build: the committed tree, installed on Jewsy (19:55) and the iPhone 13 "Otters (2)" (20:08); node A with Jewsy, node B first on the Mac (crew peer, `--read-after 20`), then paired by Bluetooth to the iPhone 13. Evidence is the user's report, B's log (`~/lora_hw_private/phase3b/watch-chatui.log`, outside the repo) and Jewsy's saved files (`~/lora_hw_private/phase3c/jewsy/`, read by structure only). The iPhone 13's files were not reachable.
+
+| Check | What was done | Result | Status |
+| --- | --- | --- | --- |
+| H4 | Jewsy sent a text at about 20:05:32; B received it, marked it read 20.1 s later (20:05:52.7) | B's log and state agree (readPairs, nothing pending); the user saw the text go to read | VERIFIED |
+| H2 | Festival text delivered and read in the same packet | Jewsy's delivery file: recipient B, delivered 23:46:46 and read 23:46:46 | VERIFIED (from saved state) |
+| H3 | Receipt first, read later | Same file: delivered 23:47:07, read 00:02:28; later pairs read within seconds to 10 min | VERIFIED (from saved state) |
+| Once per text, old texts local only | 10 incoming, 10 read times, 10 `readPairs`, none pending; a text received 20:51 read at 23:46 | no extra packet for texts older than 30 min | VERIFIED (from saved state) |
+| H1, H5, H6, H7, H8 | not reported | no reply-to in either saved file | UNVERIFIED |
+| Delivery quality | 7 sent, all delivered; some needed 2 to 3 attempts (up to about 2 min to be heard); one text arrived 15 min late | same family as P3-13; no logs to explain | OPEN (P3-13, P3-14) |
+| GPS | both T1000-E found no location unless their buttons were pressed | cause unknown | OPEN (P3-18) |
+
+Simulator checks 1 to 8 of the brief: 1, 3, 5, 6, 7, 8 PASS after three UI fixes by the orchestrator (container width measured 0, the back chevron under the swipe-back strip, drag coordinate space); 2 and 4 PARTIAL (ticks and the quote flash too fast to capture; the coloured tick cannot appear in the simulator because only one of three friends reads).
+
