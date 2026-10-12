@@ -65,7 +65,8 @@ struct MapTab: View {
                     .font(.footnote)
             } else {
                 Label(
-                    MapPositionText.noFix(nodePaired: model.pairedNodeName != nil, phoneDenied: model.locationDenied),
+                    MapPositionText.noFix(nodePaired: model.pairedNodeName != nil, phoneDenied: model.locationDenied,
+                    nodeGpsOff: model.gps == .off),
                     systemImage: "location.slash")
                     .font(.footnote)
             }

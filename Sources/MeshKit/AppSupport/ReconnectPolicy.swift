@@ -112,8 +112,10 @@ public enum InviteHidePolicy {
 
 /// The Map's "no position" line (P3-15).
 public enum MapPositionText {
-    public static func noFix(nodePaired: Bool, phoneDenied: Bool) -> String {
+    public static func noFix(nodePaired: Bool, phoneDenied: Bool, nodeGpsOff: Bool = false) -> String {
         if nodePaired {
+            // A node with GPS off will never get a fix, so say that instead of "go outdoors".
+            if nodeGpsOff { return "No position yet. Your node's GPS is off; open the node card to turn it on." }
             return "No position yet. Your node needs a GPS fix, which usually means being outdoors."
         }
         if phoneDenied { return "Turn on location in Settings to see your position." }

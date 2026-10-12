@@ -78,6 +78,19 @@ final class ReconnectPolicyTests: XCTestCase {
             "No position fix yet. The node needs a GPS fix outdoors, or allow the phone's location when no node is paired.")
     }
 
+    func testMapNoFixTextWhenNodeGpsIsOff() {
+        let off = "No position yet. Your node's GPS is off; open the node card to turn it on."
+        XCTAssertEqual(MapPositionText.noFix(nodePaired: true, phoneDenied: false, nodeGpsOff: true), off)
+        XCTAssertEqual(MapPositionText.noFix(nodePaired: true, phoneDenied: true, nodeGpsOff: true), off)
+        // No node paired: the flag is ignored.
+        XCTAssertEqual(
+            MapPositionText.noFix(nodePaired: false, phoneDenied: true, nodeGpsOff: true),
+            "Turn on location in Settings to see your position.")
+        XCTAssertEqual(
+            MapPositionText.noFix(nodePaired: false, phoneDenied: false, nodeGpsOff: true),
+            "No position fix yet. The node needs a GPS fix outdoors, or allow the phone's location when no node is paired.")
+    }
+
     // MARK: Link row rule (P3-16)
 
     private func row(_ now: Int64, down: Int64?, on: Int64? = nil, _ phase: LinkPhase) -> LinkRowState {
