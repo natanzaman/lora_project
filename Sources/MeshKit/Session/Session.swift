@@ -278,6 +278,13 @@ public actor Session: PacketSender {
         return configState.position.gpsMode.rawValue
     }
 
+    /// The node's `position.position_broadcast_secs` from the last dump, gated like `nodeGpsModeRaw()`
+    /// (a node set up before P3-18 may still hold 600, not the plan's 120).
+    public func nodePositionBroadcastSecsRaw() -> UInt32? {
+        guard case .ready = sessionState, positionSectionSeen, let configState else { return nil }
+        return configState.position.positionBroadcastSecs
+    }
+
     /// Re-reads the node's configuration on the live link with a fresh `want_config`
     /// (the firmware restarts its dump without a reboot). Pending packets are kept.
     /// Returns once the request is written; `.handshakeComplete` follows.

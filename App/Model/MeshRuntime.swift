@@ -416,6 +416,7 @@ final class MeshRuntime {
     func attachCurrentCrew() async {
         guard let ctx = context else { return }
         model.setup = .notStarted
+        model.fixGpsApplyIds = nil
         model.setupNote = nil
         model.nodeNeedsSetup = false
         model.textsHeldReason = nil
@@ -497,6 +498,8 @@ final class MeshRuntime {
         model.status = nil
         model.crewMatch = nil
         model.setup = .notStarted
+        model.fixGpsApplyIds = nil
+        model.nodeBroadcastSecs = nil
         model.setupNote = nil
         model.nodeNeedsSetup = false
         model.textsHeldReason = nil

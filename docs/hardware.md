@@ -168,7 +168,7 @@ What it applies (all through the meshtastic CLI 2.7.11; equivalent commands):
 # then one transaction (one reboot):
 --set device.role CLIENT --set device.rebroadcast_mode ALL
 --set lora.region US --set lora.use_preset true --set lora.modem_preset LONG_FAST --set lora.hop_limit 3 --set lora.channel_num 20
---set position.gps_mode ENABLED --set position.gps_update_interval 120 --set position.position_broadcast_secs 600
+--set position.gps_mode ENABLED --set position.gps_update_interval 120 --set position.position_broadcast_secs 120
 --set position.position_broadcast_smart_enabled true --set position.broadcast_smart_minimum_distance 25
 --set telemetry.environment_measurement_enabled false --set telemetry.environment_screen_enabled false
 --set bluetooth.enabled true --set bluetooth.mode FIXED_PIN --set bluetooth.fixed_pin <from PIN file>

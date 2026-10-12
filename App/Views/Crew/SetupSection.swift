@@ -13,6 +13,7 @@ struct SetupSection: View {
     @State private var confirmApply = false
     @State private var showGeneratedNotice = false
     @State private var noticeTask: Task<Void, Never>?
+    @State private var isShown = false
 
     private let pinShownSeconds: UInt64 = 10
 
@@ -42,21 +43,25 @@ struct SetupSection: View {
         .onChange(of: scenePhase) { _, phase in if phase != .active { hidePIN() } }
         .onDisappear { hidePIN(); clearGeneratedNotice() }
         .onChange(of: model.setup) { _, state in if state != .notStarted { clearGeneratedNotice() } }
-        .onChange(of: model.setup) { _, state in presentFixGpsApply(for: state) }
+        .onChange(of: model.fixGpsApplyIds) { _, _ in presentFixGpsApply() }
+        .onAppear { isShown = true; presentFixGpsApply() }
+        .onDisappear { isShown = false }
     }
 
-    /// Fix GPS ran Check node (P3-18): when it found something to apply, scroll to this section and show
-    /// the same Apply dialog. Any other outcome just clears the flag. The row is built lazily, so the
-    /// dialog waits a moment after the scroll (the user still confirms; Cancel leaves the differences).
-    private func presentFixGpsApply(for state: SetupState) {
-        guard model.fixGpsRequested else { return }
-        if case .checking = state { return }
-        model.fixGpsRequested = false
-        guard case .differences(let ids) = state, !ids.isEmpty else { return }
-        model.setupRequested = true
+    /// Fix GPS's check found the GPS mode among the differences (P3-18): show the same Apply dialog once.
+    /// The request is cleared at once, so it cannot fire later. The row is built lazily, so the dialog
+    /// waits a moment after the scroll; it is dropped if this tab is gone by then. The user still
+    /// confirms; Cancel leaves the differences.
+    private func presentFixGpsApply() {
+        guard let ids = model.fixGpsApplyIds else { return }
+        var current: [String]?
+        if case .differences(let now) = model.setup { current = now }
+        model.fixGpsApplyIds = nil
+        guard FixGpsRequest.shouldPresent(requested: ids, currentDifferences: current) else { return }
         Task {
             try? await Task.sleep(nanoseconds: 600_000_000)
-            if case .differences(let now) = model.setup, now == ids { confirmApply = true }
+            guard isShown, case .differences(let now) = model.setup, now == ids else { return }
+            confirmApply = true
         }
     }
 

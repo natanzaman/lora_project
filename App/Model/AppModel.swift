@@ -37,8 +37,11 @@ import Observation
 //   nodeNeedsSetup                     The paired node is not configured for this crew.
 //   gps                                `NodeGpsState` of the paired node (`.unknown` without a ready link): drives the Crew
 //                                      card line, the Map row and the Status row. Read-only, no PIN needed.
-//   fixGpsRequested                    Memory only: Fix GPS ran Check node and wants the Apply dialog shown
-//                                      when it finds differences. `SetupSection` reads and clears it.
+//   nodeBroadcastSecs                  The node's own position_broadcast_secs from its last dump (nil: unknown): the
+//                                      Crew card's sharing note. Not the plan's value: older setups hold 600.
+//   fixGpsApplyIds                     Memory only: the ids Fix GPS's check found (only if they include position.gps_mode);
+//                                      `SetupSection` shows the Apply dialog and clears it. Dropped when `setup` moves
+//                                      to anything else (`FixGpsRequest.surviving`), and on crew or node changes.
 //   nodeCardRequested                  Flips to true when the Map row wants the Crew tab's node card: read, act,
 //                                      then set false (like `setupRequested`).
 //   unsavedTransactionWarning          Non-nil while a node may hold an unsaved change: show a
@@ -114,15 +117,24 @@ final class AppModel {
     /// A PIN was just generated and no Check or Apply has run since: the node cannot have it yet.
     /// Memory only; never the PIN.
     var generatedPinNotApplied = false
-    var setup: SetupState = .notStarted
+    var setup: SetupState = .notStarted {
+        didSet {
+            guard fixGpsApplyIds != nil else { return }
+            var current: [String]?
+            if case .differences(let ids) = setup { current = ids }
+            fixGpsApplyIds = FixGpsRequest.surviving(requested: fixGpsApplyIds, currentDifferences: current)
+        }
+    }
     var setupNote: String?
     var setupRequested = false
     var joinRequested = false
     var nodeCardRequested = false
     /// The paired node's GPS as the phone can know it (P3-18).
     var gps: NodeGpsState = .unknown
-    /// Fix GPS started a check and wants the Apply dialog when it finds differences. Memory only.
-    var fixGpsRequested = false
+    /// The node's own `position_broadcast_secs` (nil: unknown).
+    var nodeBroadcastSecs: UInt32?
+    /// Fix GPS's check found these ids, including the GPS mode: show the Apply dialog once. Memory only.
+    var fixGpsApplyIds: [String]?
     var nodeNeedsSetup = false
     var unsavedTransactionWarning: StatusCard?
     /// The paired node holds an unsaved change (or the marks are unreadable): the setup section
@@ -240,12 +252,11 @@ final class AppModel {
     /// something to apply, `SetupSection` shows its usual Apply dialog; nothing is written before the user confirms.
     func fixGps() async {
         guard let runtime else { return }
-        fixGpsRequested = true
+        fixGpsApplyIds = nil
         setupRequested = true
         await runtime.checkNode()
-        // Any outcome but differences to apply: the section may not have seen it (the state did not change).
-        if case .differences(let ids) = setup, !ids.isEmpty { return }
-        fixGpsRequested = false
+        // Only differences that include the GPS mode ask for the dialog; others stay listed on screen.
+        if case .differences(let ids) = setup { fixGpsApplyIds = FixGpsRequest.idsToRequest(afterCheck: ids) }
     }
 
     /// A check, an apply or a node restart is running: Unpair, Leave crew and Reconnect wait.

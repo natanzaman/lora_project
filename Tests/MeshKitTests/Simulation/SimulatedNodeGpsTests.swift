@@ -64,11 +64,11 @@ final class SimulatedNodeGpsTests: XCTestCase {
         rig.node.setOwnPosition(lat: 37.7, lng: -122.4, satsInView: 7)
         await rig.startAndWaitReady()
         let state = await gpsState(rig)
-        XCTAssertEqual(state, .onFix(sats: 7, fixAgeMs: 0))
+        XCTAssertEqual(state, .onFix(sats: 7, fixAgeMs: 0, ageIsSendTime: true))
         await rig.clock.advance(byMs: 120_000)
         let later = await gpsState(rig)
-        XCTAssertEqual(later, .onFix(sats: 7, fixAgeMs: 120_000))
-        XCTAssertEqual(later.crewCardLine, "GPS on, fix 2 min ago, 7 satellites")
+        XCTAssertEqual(later, .onFix(sats: 7, fixAgeMs: 120_000, ageIsSendTime: true))
+        XCTAssertEqual(later.crewCardLine, "GPS on, position sent 2 min ago, 7 satellites")
         await rig.stop()
     }
 
@@ -77,7 +77,7 @@ final class SimulatedNodeGpsTests: XCTestCase {
         rig.node.setOwnPosition(lat: 37.7, lng: -122.4)
         await rig.startAndWaitReady()
         let state = await gpsState(rig)
-        XCTAssertEqual(state, .onFix(sats: nil, fixAgeMs: 0))
+        XCTAssertEqual(state, .onFix(sats: nil, fixAgeMs: 0, ageIsSendTime: true))
         await rig.stop()
     }
 
@@ -87,7 +87,7 @@ final class SimulatedNodeGpsTests: XCTestCase {
         rig.node.setOwnPosition(lat: 37.7, lng: -122.4, satsInView: 9)
         await sessionWaitFor { await rig.meshNode(SimulatedNode.ownNodeNum)?.position?.satsInView == 9 }
         let state = await gpsState(rig)
-        XCTAssertEqual(state, .onFix(sats: 9, fixAgeMs: 0))
+        XCTAssertEqual(state, .onFix(sats: 9, fixAgeMs: 0, ageIsSendTime: true))
         await rig.stop()
     }
 
@@ -178,6 +178,8 @@ final class SimulatedNodeGpsTests: XCTestCase {
             try await executor.apply(crewKey: crewKey, options: options)
         }
         XCTAssertTrue(applied.isConfigured, "\(applied)")
+        XCTAssertEqual(applied.written, ["begin_edit_settings", "set_config position", "commit_edit_settings"])
+        XCTAssertEqual(nodeConfigAdminNames(rig.node.adminMessages), ["begin", "config position", "commit"])
         XCTAssertEqual(rig.node.settingIdsWritten, ["position.gps_mode"])
         XCTAssertEqual(rig.node.gpsMode, .enabled)
 

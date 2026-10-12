@@ -340,7 +340,8 @@ extension MeshRuntime {
                 session: .stopped, me: nil, myNode: nil, active: activeSource, crewMatch: nil, nowMs: now)
             model.crewMatch = nil
             model.gps = .unknown
-            model.fixGpsRequested = false
+            model.nodeBroadcastSecs = nil
+            model.fixGpsApplyIds = nil
             applyLocationPermission(nil)
             return
         }
@@ -352,7 +353,13 @@ extension MeshRuntime {
         model.crewMatch = match
         let rawGps = await ctx.session.nodeGpsModeRaw()
         guard context === ctx else { return }
-        model.gps = NodeGpsState.make(rawGpsMode: rawGps, ownPosition: me?.position, nowMs: now)
+        let broadcastSecs = await ctx.session.nodePositionBroadcastSecsRaw()
+        guard context === ctx else { return }
+        // An open transaction dumps unsaved values (spec 13.4): do not report them as the node's state.
+        let unsettled = model.pairedNodeMarked || ctx.executorStatus.nodeRestarting
+        model.gps = NodeGpsState.make(
+            rawGpsMode: rawGps, ownPosition: me?.position, nowMs: now, nodeUnsettled: unsettled)
+        model.nodeBroadcastSecs = unsettled ? nil : broadcastSecs
         applyLocationPermission(ctx)
         if match == true {
             model.nodeNeedsSetup = false

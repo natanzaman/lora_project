@@ -104,7 +104,7 @@ private struct PairedNode: View {
     private var fixGate: (visible: Bool, enabled: Bool, caption: String?) {
         FixGpsGate.evaluate(
             state: model.gps, linkReady: model.link == .ready,
-            crewPresent: model.crew != nil && model.crew?.keyLost != true, pinSaved: model.pinSaved,
+            crewPresent: model.crew != nil && model.crew?.keyLost != true, crewMatch: model.crewMatch, pinSaved: model.pinSaved,
             nodeMarked: model.pairedNodeMarked, busy: model.setupBusy)
     }
 
@@ -115,8 +115,8 @@ private struct PairedNode: View {
             Label(line, systemImage: model.gps.isWarning ? "exclamationmark.triangle.fill" : "location")
                 .font(.subheadline)
                 .foregroundStyle(model.gps.isWarning ? Color.orange : Color.secondary)
-            if showsSharingNote {
-                Text(NodeGpsState.sharingNote()).font(.footnote).foregroundStyle(.secondary)
+            if showsSharingNote, let secs = model.nodeBroadcastSecs {
+                Text(NodeGpsState.sharingNote(broadcastSecs: secs)).font(.footnote).foregroundStyle(.secondary)
             }
         }
         let gate = fixGate

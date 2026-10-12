@@ -23,9 +23,10 @@ final class SessionGpsModeTests: XCTestCase {
         return false
     }
 
-    private static func positionFrame(rawMode: Int) -> FromRadio {
+    private static func positionFrame(rawMode: Int, broadcastSecs: UInt32 = 0) -> FromRadio {
         var p = Config.PositionConfig()
         p.gpsMode = Config.PositionConfig.GpsMode(rawValue: rawMode) ?? .disabled
+        p.positionBroadcastSecs = broadcastSecs
         var c = Config()
         c.position = p
         var m = FromRadio()
@@ -134,6 +135,42 @@ final class SessionGpsModeTests: XCTestCase {
         rig.emit([.fromRadio(Self.positionFrame(rawMode: 1))])
         await sessionWaitFor { await rig.session.nodeGpsModeRaw() == 1 }
         await rig.stop()
+    }
+
+    func testBroadcastSecsRawComesFromTheDump() async {
+        let rig = await SessionRig.make()
+        let node = rig.node
+        rig.transport.responder = { toRadio in
+            let replies = node.respond(to: toRadio)
+            guard Fixtures.wantConfigId(from: toRadio) != nil else { return replies }
+            return replies.compactMap { reply in
+                guard Self.isPositionSection(reply) else { return reply }
+                return .fromRadio(Self.positionFrame(rawMode: 1, broadcastSecs: 600))
+            }
+        }
+        let before = await rig.session.nodePositionBroadcastSecsRaw()
+        XCTAssertNil(before, "handshaking")
+        await rig.startAndWaitReady()
+        let value = await rig.session.nodePositionBroadcastSecsRaw()
+        XCTAssertEqual(value, 600)
+        await rig.stop()
+    }
+
+    func testBroadcastSecsRawIsNilWithoutAPositionSectionAndWhileNotReady() async {
+        let rig = await makeRig(DumpMode(nil))
+        await rig.startAndWaitReady()
+        let none = await rig.session.nodePositionBroadcastSecsRaw()
+        XCTAssertNil(none)
+        await rig.stop()
+
+        let rig2 = await makeRig(DumpMode(1))
+        await rig2.startAndWaitReady()
+        rig2.transport.connectError = "no radio"
+        rig2.transport.simulateDrop(reason: "walked away")
+        await rig2.waitState(.waitingToReconnect(attempt: 1))
+        let reconnecting = await rig2.session.nodePositionBroadcastSecsRaw()
+        XCTAssertNil(reconnecting)
+        await rig2.stop()
     }
 
     func testNothingIsSentToTheNodeToReadIt() async {

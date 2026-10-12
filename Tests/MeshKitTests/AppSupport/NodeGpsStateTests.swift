@@ -8,15 +8,18 @@ final class NodeGpsStateTests: XCTestCase {
     private let own: UInt32 = 0xA1
 
     private func fix(
-        fixTimeMs: Int64 = 0, receivedAtMs: Int64 = 0, sats: UInt32? = nil
+        fixTimeMs: Int64 = 0, receivedAtMs: Int64 = 0, sats: UInt32? = nil, gpsTimestampMs: Int64? = nil,
+        sendTimeOnly: Bool = false
     ) -> NodePosition {
-        NodePosition(
+        // By default the node says when the GPS solution was taken, as `fixTimeMs`.
+        let gpsTimestampMs = gpsTimestampMs ?? (sendTimeOnly || fixTimeMs == 0 ? nil : fixTimeMs)
+        return NodePosition(
             nodeNum: own, lat: 37.1, lng: -122.2, fixTimeMs: fixTimeMs, receivedAtMs: receivedAtMs,
-            satsInView: sats)
+            satsInView: sats, gpsTimestampMs: gpsTimestampMs)
     }
 
-    private func state(_ raw: Int?, _ position: NodePosition?) -> NodeGpsState {
-        NodeGpsState.make(rawGpsMode: raw, ownPosition: position, nowMs: now)
+    private func state(_ raw: Int?, _ position: NodePosition?, unsettled: Bool = false) -> NodeGpsState {
+        NodeGpsState.make(rawGpsMode: raw, ownPosition: position, nowMs: now, nodeUnsettled: unsettled)
     }
 
     // MARK: Derivation
@@ -62,9 +65,44 @@ final class NodeGpsStateTests: XCTestCase {
         XCTAssertEqual(state(1, fix(fixTimeMs: now - 5_000)), .onFix(sats: nil, fixAgeMs: 5_000))
     }
 
-    func testFixAgeFallsBackToReceivedTimeWhenTheNodeHadNoTime() {
-        XCTAssertEqual(
-            state(1, fix(fixTimeMs: 0, receivedAtMs: now - 30_000)), .onFix(sats: nil, fixAgeMs: 30_000))
+    func testReceivedTimeIsNeverUsedAsAnAge() {
+        // receivedAtMs is reset at each handshake: "just now" would be a lie.
+        let st = state(1, fix(fixTimeMs: 0, receivedAtMs: now))
+        XCTAssertEqual(st, .onFix(sats: nil, fixAgeMs: nil))
+        XCTAssertEqual(st.crewCardLine, "GPS on, fix")
+        XCTAssertFalse(st.crewCardLine?.contains("ago") ?? true)
+    }
+
+    func testTheGpsTimestampBeatsTheSendTime() {
+        let st = state(1, fix(fixTimeMs: now, gpsTimestampMs: now - 7_200_000))
+        XCTAssertEqual(st, .onFix(sats: nil, fixAgeMs: 7_200_000))
+        XCTAssertEqual(st.crewCardLine, "GPS on, last fix 2 h ago")
+    }
+
+    func testOnlyASendTimeSaysPositionSent() {
+        let st = state(1, fix(fixTimeMs: now - 300_000, sendTimeOnly: true))
+        XCTAssertEqual(st, .onFix(sats: nil, fixAgeMs: 300_000, ageIsSendTime: true))
+        XCTAssertEqual(st.crewCardLine, "GPS on, position sent 5 min ago")
+        XCTAssertEqual(st.mapLine, "Node GPS: position sent 5 min ago")
+        let old = state(1, fix(fixTimeMs: now - 7_200_000, sendTimeOnly: true))
+        XCTAssertEqual(old.crewCardLine, "GPS on, last position sent 2 h ago")
+        XCTAssertTrue(old.isOldFix)
+    }
+
+    func testNodePositionSetsTheGpsTimestampFromThePacket() {
+        var p = Position()
+        p.latitudeI = 100
+        p.longitudeI = 100
+        p.time = 1_000
+        XCTAssertNil(NodePosition(nodeNum: own, position: p, receivedAtMs: 1)?.gpsTimestampMs)
+        p.timestamp = 500
+        XCTAssertEqual(NodePosition(nodeNum: own, position: p, receivedAtMs: 1)?.gpsTimestampMs, 500_000)
+    }
+
+    func testAnUnsettledNodeIsUnknown() {
+        XCTAssertEqual(state(0, nil, unsettled: true), .unknown)
+        XCTAssertEqual(state(1, fix(fixTimeMs: now), unsettled: true), .unknown)
+        XCTAssertEqual(state(0, nil, unsettled: false), .off)
     }
 
     func testFixAgeIsNilWhenBothTimesAreZero() {
@@ -148,14 +186,23 @@ final class NodeGpsStateTests: XCTestCase {
         XCTAssertTrue(NodeGpsState.sharingNote(broadcastSecs: 600, smartDistanceM: 40).contains("moving 40 m"))
     }
 
+    func testSharingNoteForANodeStillAtTheOldInterval() {
+        let note = NodeGpsState.sharingNote(broadcastSecs: 600)
+        XCTAssertTrue(note.contains("about every 10 min,"))
+        XCTAssertTrue(note.hasSuffix("\nCheck node to update it."))
+        XCTAssertFalse(NodeGpsState.sharingNote(broadcastSecs: 120).contains("Check node"))
+        XCTAssertFalse(NodeGpsState.sharingNote().contains("Check node"))
+    }
+
     // MARK: Fix GPS gate
 
     private func gate(
         _ state: NodeGpsState = .off, link: Bool = true, crew: Bool = true, pin: Bool = true,
-        marked: Bool = false, busy: Bool = false
+        marked: Bool = false, busy: Bool = false, match: Bool? = true
     ) -> (visible: Bool, enabled: Bool, caption: String?) {
         FixGpsGate.evaluate(
-            state: state, linkReady: link, crewPresent: crew, pinSaved: pin, nodeMarked: marked, busy: busy)
+            state: state, linkReady: link, crewPresent: crew, crewMatch: match, pinSaved: pin,
+            nodeMarked: marked, busy: busy)
     }
 
     func testGateIsHiddenUnlessTheGpsIsOff() {
@@ -172,6 +219,15 @@ final class NodeGpsStateTests: XCTestCase {
         let g = gate()
         XCTAssertTrue(g.enabled)
         XCTAssertNil(g.caption)
+    }
+
+    func testGateIsDisabledForAnotherCrewsNodeOrAnUnknownMatch() {
+        for match in [false, nil] as [Bool?] {
+            let g = gate(match: match)
+            XCTAssertTrue(g.visible)
+            XCTAssertFalse(g.enabled)
+            XCTAssertEqual(g.caption, "Set up this node for your crew first.")
+        }
     }
 
     func testGateCaptionsAndTheirOrder() {
