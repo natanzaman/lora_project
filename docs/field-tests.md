@@ -1,6 +1,6 @@
 # Phase 4 field tests
 
-The Phase 4 test matrix with pass criteria (plan.md "Phase 4"). Written 2026-10-13. Nothing here has been run; every row is **UNVERIFIED** until its session record says otherwise. Pass thresholds marked *proposed* are the orchestrator's starting numbers; the user confirms or changes them before the session that runs the row.
+The Phase 4 test matrix with pass criteria (plan.md "Phase 4"). Written 2026-10-13. Nothing here has been run; every row is **UNVERIFIED** until its session record says otherwise. Pass thresholds marked *proposed* are the orchestrator's starting numbers, accepted by the user on 2026-10-13 (P4-3); a session may still change one, and says so in its record.
 
 Standing rules: `docs/hardware.md` (raw output to `lora_hw_private/`, never print or screenshot an invite, PIN or key, ask before every connection to a real device, never confirm the SOS sheet). Phone logs are pulled from the app's Logs section (Share) and analysed with `tools/field_report.py` (Phase 4a).
 

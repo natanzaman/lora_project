@@ -44,6 +44,6 @@ Reads one or more pulled JSONL logs (rolling logs and snapshots, deduplicated by
 - Simulator check (`-SimulatedNode -SimReset -SimQuickJoin 1 -SimAutoScript 1`): the new kinds appear in an exported log, no coordinate in any file, field-test mode on and off, `field_report.py` runs on the exported log.
 - Handoff lists what stays UNVERIFIED (everything on a real node and phone).
 
-## Open for the user at the start of chat 1
+## Gate
 
-- Whether `tools/check.sh` should also run `tools/field_report_test.py` (editing the gate needs the user; recommended: yes).
+- `tools/check.sh` also runs `tools/field_report_test.py` (stdlib `python3`, not the reference venv), as its own PASS/FAIL line (user, 2026-10-13, P4-4). The orchestrator makes that edit; it belongs to no implementer brief.
