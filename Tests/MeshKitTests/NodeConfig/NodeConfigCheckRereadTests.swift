@@ -153,6 +153,139 @@ final class NodeConfigCheckRereadTests: XCTestCase {
         guard case .timedOut? = error as? NodeConfigError else { return XCTFail("\(String(describing: error))") }
     }
 
+    // MARK: N48: the turn is not handed on while the session still re-reads
+
+    private func makeGatedRig(
+        timeouts: NodeConfigExecutor.Timeouts = .init()
+    ) async -> (SessionRig, NodeConfigExecutor, SendGate) {
+        let gate = SendGate()
+        let rig = await SessionRig.make(sendGate: gate)
+        rig.node.emulatesAdmin = true
+        var fw = rig.node.firmware
+        fw.channels[0] = Channel()
+        NodeConfigStep.apply(
+            NodeConfigChannelWrite(
+                index: 0, role: .primary, name: crewKey.channelName, psk: crewKey.channelPSK, positionPrecision: 32),
+            to: &fw.channels[0])
+        rig.node.firmware = fw
+        return (rig, NodeConfigExecutor(session: rig.session, clock: rig.clock, timeouts: timeouts), gate)
+    }
+
+    /// Parks the check's `want_config`: the session reads `.handshaking` until `releaseAll`.
+    private func parkReRead(_ rig: SessionRig, _ gate: SendGate) async {
+        gate.hold { toRadio in
+            if case .wantConfigID? = toRadio.payloadVariant { return true } else { return false }
+        }
+    }
+
+    func testACheckGivesUpAfterCheckRefreshMsNotRefreshMs() async throws {
+        let (rig, slow, _) = await makeGatedRig(timeouts: .init(refreshMs: 60_000, checkRefreshMs: 2_000))
+        await rig.startAndWaitReady()
+        rig.node.configure { $0.neverComplete = true }
+        let start = rig.clock.nowMs()
+        let error = await sessionThrownError {
+            try await nodeConfigDriving(rig) { [crewKey, options] in
+                try await slow.check(crewKey: crewKey, options: options)
+            }
+        }
+        guard case .timedOut? = error as? NodeConfigError else { return XCTFail("\(String(describing: error))") }
+        XCTAssertLessThan(rig.clock.nowMs() - start, 10_000, "refreshMs (60 s) was used for the check")
+    }
+
+    func testASOSQueuedBehindACancelledCheckWaitsForTheHandshake() async throws {
+        let (rig, executor, gate) = await makeGatedRig()
+        await rig.startAndWaitReady()
+        await parkReRead(rig, gate)
+        let check = Task { [crewKey, options] in try await executor.check(crewKey: crewKey, options: options) }
+        await sessionWaitFor { gate.heldCount == 1 }
+        let sos = Task { try await executor.sendSOS("help") }
+        await rig.settle()
+        check.cancel()
+        await rig.settle()
+        let early = await rig.session.state()
+        XCTAssertEqual(early, .handshaking)
+        XCTAssertEqual(rig.node.adminReceived.count, 0, "the SOS must wait")
+        gate.releaseAll()
+        let report = try await nodeConfigDriving(rig) { try await sos.value }
+        XCTAssertTrue(report.sent, "\(report)")
+        let checkResult = await check.result
+        XCTAssertThrowsError(try checkResult.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+    }
+
+    func testASOSQueuedBehindACheckWhoseReReadTimedOutSeesReady() async throws {
+        let (rig, executor, _) = await makeGatedRig(timeouts: .init(refreshMs: 60_000, checkRefreshMs: 2_000))
+        await rig.startAndWaitReady()
+        let before = rig.node.wantConfigNonces.count
+        rig.node.configure { $0.neverComplete = true }  // the dump stalls before its last frame
+        let check = Task { [crewKey, options] in try await executor.check(crewKey: crewKey, options: options) }
+        await sessionWaitFor { rig.node.wantConfigNonces.count == before + 1 }
+        let sos = Task { try await executor.sendSOS("help") }
+        await rig.settle()
+        await rig.advance(2_000)  // the check's re-read gives up
+        await rig.settle()
+        let early = await rig.session.state()
+        XCTAssertEqual(early, .handshaking)
+        let flag = NodeConfigDoneFlag()
+        Task { _ = await check.result; flag.value = true }
+        await rig.settle()
+        XCTAssertFalse(flag.value, "the check handed the turn on mid-handshake")
+        XCTAssertEqual(rig.node.adminReceived.count, 0, "the SOS must wait for the handshake")
+        rig.node.configure { $0.neverComplete = false }
+        rig.emit([.fromRadio(Fixtures.configComplete(nonce: try XCTUnwrap(rig.node.wantConfigNonces.last)))])
+        let report = try await nodeConfigDriving(rig) { try await sos.value }
+        XCTAssertTrue(report.sent, "\(report)")
+        let checkResult = await check.result
+        XCTAssertThrowsError(try checkResult.get()) { error in
+            guard case .timedOut? = error as? NodeConfigError else { return XCTFail("\(error)") }
+        }
+    }
+
+    /// The link goes down while the check waits for the handshake to end: the wait ends at once,
+    /// with no clock advance (the exit is `!linkUp`).
+    func testALinkThatWentDownDuringTheReReadAddsNoWait() async throws {
+        let (rig, executor, _) = await makeGatedRig(timeouts: .init(refreshMs: 60_000, checkRefreshMs: 2_000))
+        await rig.startAndWaitReady()
+        let before = rig.node.wantConfigNonces.count
+        rig.node.configure { $0.neverComplete = true }
+        let check = Task { [crewKey, options] in try await executor.check(crewKey: crewKey, options: options) }
+        await sessionWaitFor { rig.node.wantConfigNonces.count == before + 1 }
+        await rig.settle()
+        check.cancel()  // the re-read wait ends; the settle wait starts while handshaking
+        await rig.settle()
+        let flag = NodeConfigDoneFlag()
+        Task { _ = await check.result; flag.value = true }
+        await rig.settle()
+        XCTAssertFalse(flag.value, "the check must still be waiting for the handshake")
+        await rig.stop()
+        let result = await check.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+    }
+
+    /// A cancelled check's re-read zeroes the guard's own-re-read count: the handshake that ends it
+    /// is then checked like a connect (nothing is lost for the node's extra channel).
+    func testACancelledChecksLateHandshakeIsStillCheckedByTheGuard() async throws {
+        let (rig, executor, gate) = await makeGatedRig()
+        await rig.startAndWaitReady()
+        let events = SessionCollector(await executor.startConnectGuard(crewKey: crewKey))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        var fw = rig.node.firmware
+        fw.channels[4].role = .secondary
+        fw.channels[4].settings.name = "x4"
+        fw.channels[4].settings.psk = Data([0x01])
+        rig.node.firmware = fw
+        await parkReRead(rig, gate)
+        let check = Task { [crewKey, options] in try await executor.check(crewKey: crewKey, options: options) }
+        await sessionWaitFor { gate.heldCount == 1 }
+        check.cancel()
+        await rig.settle()
+        gate.releaseAll()
+        _ = await check.result
+        await sessionWaitFor { events.items.count >= 1 }
+        guard case .removed(let removed)? = events.items.first else { return XCTFail("\(events.items)") }
+        XCTAssertEqual(removed.differs, ["channel[4].role"])
+        await executor.stopConnectGuard()
+    }
+
     /// The guard sees the check's re-read as the executor's own: it neither runs a second removal
     /// for it, nor loses the check for the restart that follows.
     func testTheConnectGuardIgnoresTheChecksReReadButStillChecksARestart() async throws {

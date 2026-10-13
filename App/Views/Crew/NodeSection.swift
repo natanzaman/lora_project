@@ -123,6 +123,7 @@ private struct PairedNode: View {
         let gate = fixGate
         if gate.visible {
             VStack(alignment: .leading, spacing: 4) {
+                Text(FixGpsGate.buttonHint).font(.footnote).foregroundStyle(.secondary)
                 Button {
                     Task { await model.fixGps() }
                 } label: {

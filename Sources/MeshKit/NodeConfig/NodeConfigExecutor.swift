@@ -142,13 +142,19 @@ public actor NodeConfigExecutor {
         public var reconnectMs: Int64
         /// For a fresh config dump on a live link.
         public var refreshMs: Int64
+        /// For a check's re-read: it gives up sooner than other re-reads (N48). A queued SOS waits
+        /// for the re-read's timeout plus the wait for the handshake to end (about twice this, three
+        /// times with the spec 13.4 second re-read); the session's own 30 s handshake timeout drops
+        /// the link sooner.
+        public var checkRefreshMs: Int64
 
         public init(writeMs: Int64 = 10_000, rebootStartMs: Int64 = 20_000, reconnectMs: Int64 = 90_000,
-                    refreshMs: Int64 = 30_000) {
+                    refreshMs: Int64 = 30_000, checkRefreshMs: Int64 = 15_000) {
             self.writeMs = writeMs
             self.rebootStartMs = rebootStartMs
             self.reconnectMs = reconnectMs
             self.refreshMs = refreshMs
+            self.checkRefreshMs = checkRefreshMs
         }
     }
 
@@ -370,6 +376,8 @@ public actor NodeConfigExecutor {
     /// while one is open it reports `transactionPending`, and for a node marked unconfirmed
     /// `transactionUnconfirmed`, both without comparing anything (the dump would show unsaved values).
     /// Otherwise it re-reads the node first (one `want_config`, no reboot), unless a restart hold is on.
+    /// If the re-read fails (or the check is cancelled) it still waits, bounded, for the handshake to
+    /// end before the turn goes on (N48).
     public func check(crewKey: CrewKey, options: NodeConfigOptions) async throws -> NodeConfigReport {
         let plan = try NodeConfigPlan(crewKey: crewKey, options: options)
         try await loadMarksOrFail()
@@ -394,12 +402,21 @@ public actor NodeConfigExecutor {
             // used and never re-read. Defensive: production does not reach a hold here (a timed hold
             // comes with a mark, answered above; an untimed one exists only inside an apply).
             let fresh = await self.session.activeSendHold() == nil
-            if fresh { try await self.refresh(watcher: watcher) }
-            let (node, state) = try await self.completeState(watcher: watcher, mayReread: fresh)
-            // The link may have come back to another node during the re-read (spec 13.4: a marked
-            // node is never reported as matching).
-            guard node == checkedNode else { throw NodeConfigError.notReady }
-            let differs = plan.diff(against: state).differs
+            let differs: [String]
+            do {
+                if fresh { try await self.refresh(watcher: watcher, timeoutMs: self.timeouts.checkRefreshMs) }
+                let (node, state) = try await self.completeState(
+                    watcher: watcher, mayReread: fresh, refreshMs: self.timeouts.checkRefreshMs)
+                // The link may have come back to another node during the re-read (spec 13.4: a marked
+                // node is never reported as matching).
+                guard node == checkedNode else { throw NodeConfigError.notReady }
+                differs = plan.diff(against: state).differs
+            } catch {
+                // N48: the turn must not go on while the session still re-reads (a queued SOS
+                // would see `notReady`), cancelled or not.
+                await self.settleHandshake(watcher: watcher)
+                throw error
+            }
             return NodeConfigReport(
                 differs: differs, remaining: differs, checkOnly: true, developmentKeepNodePin: !plan.pinGiven)
         }
@@ -1189,12 +1206,12 @@ public actor NodeConfigExecutor {
     /// user: planning against defaults could disable nothing or reset `is_licensed`.
     /// `mayReread` false: an incomplete dump is final (a re-read would end a restart hold).
     private func completeState(
-        watcher: NodeConfigWatcher, mayReread: Bool = true
+        watcher: NodeConfigWatcher, mayReread: Bool = true, refreshMs: Int64? = nil
     ) async throws -> (UInt32, NodeConfigState) {
         let first = try await readyState()
         if first.1.isComplete { return first }
         if !mayReread { throw NodeConfigError.incompleteConfig }
-        try await refresh(watcher: watcher)
+        try await refresh(watcher: watcher, timeoutMs: refreshMs)
         let second = try await readyState()
         guard second.1.isComplete else { throw NodeConfigError.incompleteConfig }
         return second
@@ -1264,7 +1281,22 @@ public actor NodeConfigExecutor {
         }
     }
 
-    private func refresh(watcher: NodeConfigWatcher) async throws {
+    /// Waits, at most `checkRefreshMs`, until the session is no longer `.handshaking` (ready again,
+    /// or the link is gone). Not cut short by a cancel: the wait runs in an unstructured task, so a
+    /// cancelled check still keeps the turn until the handshake is over (N48).
+    private func settleHandshake(watcher: NodeConfigWatcher) async {
+        // Counted before the state read: a handshake that ends in that hop must still be seen.
+        let base = watcher.snapshot().handshakes
+        guard case .handshaking = await session.state() else { return }
+        let ms = timeouts.checkRefreshMs
+        _ = await Task { () -> Bool? in
+            await watcher.wait(timeoutMs: ms) { s in
+                (s.handshakes > base && s.isReady) || !s.linkUp ? true : nil
+            }
+        }.value
+    }
+
+    private func refresh(watcher: NodeConfigWatcher, timeoutMs: Int64? = nil) async throws {
         let before = watcher.snapshot()
         // Counted before asking, so the guard cannot see the handshake first.
         if guardTask != nil { guardRereads += 1 }
@@ -1274,7 +1306,7 @@ public actor NodeConfigExecutor {
             if guardTask != nil { guardRereads = max(0, guardRereads - 1) }
             throw NodeConfigError.notReady
         }
-        let done = await watcher.wait(timeoutMs: timeouts.refreshMs) { s in
+        let done = await watcher.wait(timeoutMs: timeoutMs ?? timeouts.refreshMs) { s in
             s.handshakes > before.handshakes && s.isReady ? true : nil
         }
         guard done != nil else {

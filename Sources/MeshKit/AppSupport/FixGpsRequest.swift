@@ -5,6 +5,10 @@ import Foundation
 public enum FixGpsRequest {
     public static let gpsModeId = "position.gps_mode"
 
+    /// Only the GPS mode differs (N49): a button toggle on the node. Check node then shows a notice and
+    /// no Apply, which would turn the GPS back on and restart the node.
+    public static func isGpsOnly(_ ids: [String]) -> Bool { ids == [gpsModeId] }
+
     /// The ids to remember after Fix GPS's check, or nil: nothing to present (the differences do not
     /// concern the GPS, so they stay on screen for the user).
     public static func idsToRequest(afterCheck ids: [String]) -> [String]? {

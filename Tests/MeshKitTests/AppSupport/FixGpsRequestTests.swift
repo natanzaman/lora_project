@@ -2,6 +2,13 @@ import XCTest
 @testable import MeshKit
 
 final class FixGpsRequestTests: XCTestCase {
+    func testIsGpsOnlyIsTrueOnlyForExactlyTheGpsModeId() {
+        XCTAssertTrue(FixGpsRequest.isGpsOnly(["position.gps_mode"]))
+        XCTAssertFalse(FixGpsRequest.isGpsOnly(["position.gps_mode", "lora.region"]))
+        XCTAssertFalse(FixGpsRequest.isGpsOnly([]))
+        XCTAssertFalse(FixGpsRequest.isGpsOnly(["lora.region"]))
+    }
+
     func testOnlyDifferencesWithGpsModeAreRequested() {
         XCTAssertEqual(
             FixGpsRequest.idsToRequest(afterCheck: ["lora.region", "position.gps_mode"]),

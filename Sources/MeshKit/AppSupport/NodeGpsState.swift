@@ -135,6 +135,9 @@ public enum NodeGpsState: Sendable, Equatable {
 /// The "Fix GPS" button on the Crew card: shown only while the GPS is off, and it runs the existing
 /// Check node then Apply flow, so it needs what that flow needs. Pure; one grey caption at most.
 public enum FixGpsGate {
+    /// The way to turn the GPS back on without a restart (N49); the example is only an example.
+    public static let buttonHint =
+        "Turn it on with the node's button (on a T1000-E, press it 3 times). No restart needed."
     public static let noCrewCaption = "Create or join a crew first."
     public static let notConnectedCaption = "Connect to the node first."
     public static let markedCaption = "Restart the node first (card above)."

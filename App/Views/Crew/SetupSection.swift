@@ -10,7 +10,8 @@ struct SetupSection: View {
     @State private var pinProblem: Explanation?
     @State private var shownPIN: String?
     @State private var hideTask: Task<Void, Never>?
-    @State private var confirmApply = false
+    /// The ids the Apply dialog is open for (nil: closed).
+    @State private var applyIds: [String]?
     @State private var showGeneratedNotice = false
     @State private var noticeTask: Task<Void, Never>?
     @State private var isShown = false
@@ -40,9 +41,21 @@ struct SetupSection: View {
         } footer: {
             Text("Setup changes only the crew's radio settings on the node. Values are never shown, only which settings differ.")
         }
+        // On the section, not the Apply button: the GPS-only case has no button, and Fix GPS opens it too.
+        .confirmationDialog(
+            "Apply \(applyIds?.count ?? 0) setting\(applyIds?.count == 1 ? "" : "s") to the node?", isPresented: dialogOpen, titleVisibility: .visible, presenting: applyIds
+        ) { ids in
+            Button("Apply and restart the node") { Task { await model.applyNode(confirming: ids) } }
+        } message: { _ in
+            Text("The node saves the change and restarts, which takes about a minute. Keep the phone close.")
+        }
         .onChange(of: scenePhase) { _, phase in if phase != .active { hidePIN() } }
         .onDisappear { hidePIN(); clearGeneratedNotice() }
-        .onChange(of: model.setup) { _, state in if state != .notStarted { clearGeneratedNotice() } }
+        .onChange(of: model.setup) { _, state in
+            if state != .notStarted { clearGeneratedNotice() }
+            // A link drop or a new check must not leave a dialog for ids that are gone.
+            if let open = applyIds, case .differences(let now) = state, now == open {} else { applyIds = nil }
+        }
         .onChange(of: model.fixGpsApplyIds) { _, _ in presentFixGpsApply() }
         .onAppear { isShown = true; presentFixGpsApply() }
         .onDisappear { isShown = false }
@@ -61,7 +74,7 @@ struct SetupSection: View {
         Task {
             try? await Task.sleep(nanoseconds: 600_000_000)
             guard isShown, case .differences(let now) = model.setup, now == ids else { return }
-            confirmApply = true
+            applyIds = ids
         }
     }
 
@@ -159,7 +172,9 @@ struct SetupSection: View {
     /// The setup state below already says the node matches ("Done.", "already matches"): the match
     /// row would repeat it.
     private var setupRowSaysMatch: Bool {
-        model.crewMatch == true && (model.setup == .done || model.setup == .differences([]))
+        guard model.crewMatch == true else { return false }
+        if case .differences(let ids) = model.setup, FixGpsRequest.isGpsOnly(ids) { return true }
+        return model.setup == .done || model.setup == .differences([])
     }
 
     /// The restart warning below contradicts a "set up for your crew" row.
@@ -170,8 +185,12 @@ struct SetupSection: View {
 
     /// A check just found differences: the match row would contradict the result.
     private var setupFoundDifferences: Bool {
-        if case .differences(let ids) = model.setup { return !ids.isEmpty }
+        if case .differences(let ids) = model.setup { return !ids.isEmpty && !FixGpsRequest.isGpsOnly(ids) }
         return false
+    }
+
+    private var dialogOpen: Binding<Bool> {
+        Binding(get: { applyIds != nil }, set: { if !$0 { applyIds = nil } })
     }
 
     @ViewBuilder private var matchRow: some View {
@@ -197,6 +216,12 @@ struct SetupSection: View {
             if ids.isEmpty {
                 Label("The node already matches the crew setup.", systemImage: "checkmark.circle")
                 checkButton
+            } else if FixGpsRequest.isGpsOnly(ids) {
+                // N49: a button toggle on the node; Apply would turn the GPS on and restart the node.
+                Label("The node matches the crew setup.", systemImage: "checkmark.circle")
+                Text("Its GPS is off. \(FixGpsGate.buttonHint) Fix GPS on the Node card turns it on from the phone; the node restarts.")
+                    .font(.footnote)
+                checkButton
             } else {
                 if let card = StatusCards.savedPinDiffers(differences: ids) { StatusCardView(card: card) }
                 Text("\(ids.count) setting\(ids.count == 1 ? "" : "s") differ:").font(.subheadline.bold())
@@ -205,16 +230,8 @@ struct SetupSection: View {
                 }
                 Text("Values are not shown here. Apply writes the crew's values to these settings only.")
                     .font(.footnote)
-                Button("Apply\u{2026}") { confirmApply = true }
+                Button("Apply\u{2026}") { applyIds = ids }
                     .buttonStyle(.borderedProminent)
-                    .confirmationDialog(
-                        "Apply \(ids.count) setting\(ids.count == 1 ? "" : "s") to the node?",
-                        isPresented: $confirmApply, titleVisibility: .visible
-                    ) {
-                        Button("Apply and restart the node") { Task { await model.applyNode(confirming: ids) } }
-                    } message: {
-                        Text("The node saves the change and restarts, which takes about a minute. Keep the phone close.")
-                    }
                 Button("Cancel") { model.resetSetup() }
             }
         case .applying:
