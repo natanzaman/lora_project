@@ -243,7 +243,8 @@ public struct DiagnosticVersion: Sendable, Hashable, Codable, CustomStringConver
             || b == 0x2E || b == 0x5F || b == 0x2B || b == 0x2D
     }
 
-    public init(_ text: String) {
+    /// Internal: only MeshKit builds one from text (`DiagnosticAppInfo.current()`); the app cannot.
+    init(_ text: String) {
         let kept = text.utf8.filter(Self.isAllowed).prefix(Self.maxLength)
         value = kept.isEmpty ? "unknown" : String(decoding: kept, as: UTF8.self)
     }

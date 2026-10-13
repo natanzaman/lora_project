@@ -10,7 +10,9 @@ extension MeshRuntime {
     func handle(_ event: SessionEvent, _ ctx: RuntimeContext) async {
         guard context === ctx else { return }
         // Through the mapper: `.log` text and node names never reach the log.
-        log.record(DiagnosticMapper.kinds(for: event))
+        // A link-down while a setup stage restarts the node is the plan, not an error.
+        log.record(DiagnosticMapper.kinds(for: event, expectedRestart: restartWindow.openStage))
+        if case .state(.ready) = event { restartWindow.sessionReady() }
         switch event {
         case .state(let state):
             ctx.sessionState = state
@@ -267,7 +269,8 @@ extension MeshRuntime {
 
     func handle(_ update: DeliveryUpdate, _ ctx: RuntimeContext) {
         guard context === ctx else { return }
-        log.record(outboundTracker.kinds(for: update, memberCount: appState.memberLastHeard.count))
+        // A roster announce carries one member, not a count, so no member count is passed.
+        log.record(outboundTracker.kinds(for: update))
         switch update {
         case .outbound(let message):
             outbound[message.msgId] = message
@@ -422,14 +425,15 @@ extension MeshRuntime {
     /// points to Settings while the phone's position would be the one wanted (the node is not
     /// feeding the dot). Run on every status refresh, so coming back from Settings clears it.
     func applyLocationPermission(_ ctx: RuntimeContext?) {
-        let denied = !services.mode.isSimulated && LocationPermission.isDenied()
+        let permission = services.mode.isSimulated ? nil : phonePermission()
+        let denied = permission == .denied || permission == .restricted
         var nodeReady = false
         if let ctx, case .ready = ctx.sessionState { nodeReady = true }
         // With the phone refused, the node feeds the dot whatever the preference says.
         let feeding = nodeReady && (appState.locationPreference == .node || denied)
         let source = LocationSourceText.sourceInUse(active: activeSource, phoneDenied: denied, nodeFeeding: feeding)
         model.locationDenied = denied
-        logLocationPermission()
+        logLocationPermission(permission)
         model.locationSource = source
         model.status?.locationSource = source
         // Shown whenever refused, unless the user closed it since the permission last changed.
@@ -448,18 +452,24 @@ extension MeshRuntime {
         }
     }
 
-    /// The phone's permission, written when it changes. A simulated run has no real permission.
-    private func logLocationPermission() {
-        guard !services.mode.isSimulated else { return }
-        let permission: DiagnosticLocationPermission
-        switch CLLocationManager().authorizationStatus {
-        case .notDetermined: permission = .notDetermined
-        case .restricted: permission = .restricted
-        case .denied: permission = .denied
-        case .authorizedAlways: permission = .always
-        case .authorizedWhenInUse: permission = .whenInUse
-        @unknown default: return
+    /// The phone's location permission, read from one `CLLocationManager` that is made on first
+    /// use (`PhoneLocationProvider` does not report it). nil for a status this build does not know.
+    private func phonePermission() -> DiagnosticLocationPermission? {
+        let manager = permissionProbe ?? CLLocationManager()
+        permissionProbe = manager
+        switch manager.authorizationStatus {
+        case .notDetermined: return .notDetermined
+        case .restricted: return .restricted
+        case .denied: return .denied
+        case .authorizedAlways: return .always
+        case .authorizedWhenInUse: return .whenInUse
+        @unknown default: return nil
         }
+    }
+
+    /// The phone's permission, written when it changes. A simulated run has no real permission (nil).
+    private func logLocationPermission(_ permission: DiagnosticLocationPermission?) {
+        guard let permission else { return }
         guard loggedLocationPermission != permission else { return }
         loggedLocationPermission = permission
         log.record(.locationPermission(permission: permission))
@@ -475,7 +485,8 @@ extension MeshRuntime {
 
     func makeSelector(session: Session?) async -> LocationSourceSelector {
         let phone = PhoneLocationSource(provider: services.phone)
-        let denied = !services.mode.isSimulated && LocationPermission.isDenied()
+        let permission = services.mode.isSimulated ? nil : phonePermission()
+        let denied = permission == .denied || permission == .restricted
         selectorBuiltDenied = denied
         // Phone chosen but refused: use the node's position for the dot (P3-12 fallback).
         if let session, appState.locationPreference == .node || denied {

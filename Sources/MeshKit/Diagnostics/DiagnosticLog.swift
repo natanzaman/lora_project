@@ -35,6 +35,17 @@ public struct DiagnosticAppInfo: Sendable, Equatable {
         self.os = os
     }
 
+    /// The running app's version and build (`Bundle.main`) and the OS version. The strings pass
+    /// through `DiagnosticVersion`, which keeps only version characters.
+    public static func current(bundle: Bundle = .main, processInfo: ProcessInfo = .processInfo) -> DiagnosticAppInfo {
+        let info = bundle.infoDictionary
+        let os = processInfo.operatingSystemVersion
+        return DiagnosticAppInfo(
+            appVersion: DiagnosticVersion(info?["CFBundleShortVersionString"] as? String ?? ""),
+            build: DiagnosticVersion(info?["CFBundleVersion"] as? String ?? ""),
+            os: DiagnosticVersion("\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"))
+    }
+
     static let unknown = DiagnosticAppInfo(
         appVersion: DiagnosticVersion("unknown"), build: DiagnosticVersion("unknown"), os: DiagnosticVersion("unknown"))
 }
@@ -237,7 +248,6 @@ public actor DiagnosticLog {
     private let config: DiagnosticLogConfig
     private let appInfo: DiagnosticAppInfo
     private let timeZone: TimeZone
-    private let mirror: (@Sendable (DiagnosticEvent, String) -> Void)?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -251,6 +261,8 @@ public actor DiagnosticLog {
     private var writeFailures = 0
     /// Events not written because the current segment hit the size cap.
     private var rollingDropped = 0
+    /// Snapshot files this launch wrote, oldest write first (for pruning, see `pruneSnapshots`).
+    private var writtenOrder: [String] = []
     /// The segment whose writes are paused by the size cap, until events belong to another one.
     private var pausedSegment: String?
     private var gateBusy = false
@@ -259,14 +271,12 @@ public actor DiagnosticLog {
     /// - Parameters:
     ///   - clock: wall time for stamps and retention.
     ///   - monotonicMs: ms on a monotonic clock since launch, for snapshot windows.
-    ///   - mirror: called for each event with its formatted line (the app's `os.Logger`), on the recorder.
     ///   - launchId: for tests; random by default (8 hex characters).
     public init(
         store: DiagnosticStore, clock: MeshClock = SystemClock(),
         monotonicMs: @escaping @Sendable () -> Int64 = DiagnosticLog.continuousMonotonicMs(),
         config: DiagnosticLogConfig = DiagnosticLogConfig(), appInfo: DiagnosticAppInfo? = nil,
-        timeZone: TimeZone = .current, mirror: (@Sendable (DiagnosticEvent, String) -> Void)? = nil,
-        launchId: String? = nil
+        timeZone: TimeZone = .current, launchId: String? = nil
     ) {
         let launch = launchId ?? String(format: "%08x", UInt32.random(in: UInt32.min...UInt32.max))
         self.launchId = launch
@@ -275,7 +285,6 @@ public actor DiagnosticLog {
         self.config = config
         self.appInfo = appInfo ?? .unknown
         self.timeZone = timeZone
-        self.mirror = mirror
         intake = DiagnosticIntake(launch: launch, capacity: config.streamCapacity, clock: clock, monoMs: monotonicMs)
         let stream = intake.stream
         let inbox = intake
@@ -318,7 +327,6 @@ public actor DiagnosticLog {
 
     private func process(_ event: DiagnosticEvent) async {
         if let snapshot = open, event.monoMs > snapshot.endMono { await closeOpen() }
-        mirror?(event, DiagnosticFormat.line(event, timeZone: timeZone))
         recent.append(event, beforeMs: config.windowBeforeMs, cap: config.maxSnapshotEvents)
         pending.append(event)
         if open != nil {
@@ -421,7 +429,7 @@ public actor DiagnosticLog {
                 info = DiagnosticSnapshotInfo(
                     id: name, wallMs: snapshot.wallMs, trigger: snapshot.trigger.rawValue,
                     eventCount: snapshot.events.count, complete: complete)
-                try await pruneSnapshots()
+                try await pruneSnapshots(keeping: name)
             } catch {
                 writeFailures += 1
             }
@@ -429,14 +437,26 @@ public actor DiagnosticLog {
         return info
     }
 
-    private func pruneSnapshots() async throws {
+    /// Keeps `maxSnapshots`, and never removes the one just written (`fresh`). Wall time cannot
+    /// say which snapshot is oldest once the phone's clock was set back (the new ones then sort
+    /// oldest), so the order is: files from earlier launches by their time stamp first, then this
+    /// launch's own in the order they were written.
+    private func pruneSnapshots(keeping fresh: String) async throws {
+        writtenOrder.removeAll { $0 == fresh }
+        writtenOrder.append(fresh)
+        if writtenOrder.count > config.maxSnapshots + 1 { writtenOrder.removeFirst() }
         let files = try await store.list()
-        let incidents = files.compactMap { file in
-            DiagnosticFiles.parseSnapshotName(file.name).map { (name: file.name, wallMs: $0.wallMs) }
+        let others = files.compactMap { file -> (name: String, wallMs: Int64)? in
+            guard file.name != fresh, let parsed = DiagnosticFiles.parseSnapshotName(file.name) else { return nil }
+            return (file.name, parsed.wallMs)
         }
-        let doomed = incidents.sorted { $0.wallMs > $1.wallMs || ($0.wallMs == $1.wallMs && $0.name > $1.name) }
-            .dropFirst(config.maxSnapshots)
-        for incident in doomed { try await store.remove(incident.name) }
+        let mine = Set(writtenOrder)
+        let earlier = others.filter { !mine.contains($0.name) }.sorted { $0.wallMs < $1.wallMs || ($0.wallMs == $1.wallMs && $0.name < $1.name) }
+            .map(\.name)
+        let own = writtenOrder.filter { name in name != fresh && others.contains { $0.name == name } }
+        let room = max(0, config.maxSnapshots - 1)
+        let order = earlier + own
+        for name in order.prefix(max(0, order.count - room)) { try await store.remove(name) }
     }
 
     // MARK: Writing
@@ -510,9 +530,10 @@ public actor DiagnosticLog {
                 let budgetUsed = { (known: [String: Int]) in known.values.reduce(0, +) }
                 let need = group.reduce(0) { $0 + $1.count }
                 if budgetUsed(known) + need > config.maxSegmentBytes {
-                    // Older segments go first; the current one is never removed.
-                    let start = DiagnosticFiles.segmentStartMs(name: name) ?? 0
-                    let older = known.keys.filter { $0 != name && (DiagnosticFiles.segmentStartMs(name: $0) ?? 0) < start }
+                    // Every other segment is a candidate, oldest name first; the current one is never
+                    // removed. (Not only earlier names: after the wall clock was set back, the
+                    // others all sort later than the current one.)
+                    let older = known.keys.filter { $0 != name }
                         .sorted { (DiagnosticFiles.segmentStartMs(name: $0) ?? 0) < (DiagnosticFiles.segmentStartMs(name: $1) ?? 0) }
                     for old in older where budgetUsed(known) + need > config.maxSegmentBytes {
                         do {
@@ -534,7 +555,7 @@ public actor DiagnosticLog {
                     rollingDropped += group.count - fit
                     group = Array(group.prefix(fit))
                     pausedSegment = name
-                    intake.record(.packetResult(packetId: 0, outcome: DiagnosticCode("log.rolling_full")))
+                    intake.record(.rollingLogPaused)
                 }
                 sizes = known
             }
@@ -548,22 +569,24 @@ public actor DiagnosticLog {
                 writeFailures += 1
             }
         }
-        if !failed { await pruneSegments() }
+        if !failed { await pruneSegments(protecting: Set(order)) }
     }
 
-    private func pruneSegments() async {
+    /// `protecting` are the segments this batch wrote: a wall clock set back makes them sort
+    /// oldest, and they must not be the ones retention or the cap removes.
+    private func pruneSegments(protecting written: Set<String>) async {
         do {
             let segments = try await store.list().compactMap { file in
                 DiagnosticFiles.segmentStartMs(name: file.name).map { (name: file.name, start: $0, size: file.size) }
             }.sorted { $0.start < $1.start }
             let cutoff = clock.nowMs() - config.retentionMs
-            var kept = segments.filter { $0.start + DiagnosticFiles.hourMs >= cutoff }
-            for segment in segments where segment.start + DiagnosticFiles.hourMs < cutoff {
+            var kept = segments.filter { $0.start + DiagnosticFiles.hourMs >= cutoff || written.contains($0.name) }
+            for segment in segments where segment.start + DiagnosticFiles.hourMs < cutoff && !written.contains(segment.name) {
                 try await store.remove(segment.name)
             }
             var total = kept.reduce(0) { $0 + $1.size }
-            while total > config.maxSegmentBytes, kept.count > 1 {
-                let oldest = kept.removeFirst()
+            while total > config.maxSegmentBytes, let index = kept.firstIndex(where: { !written.contains($0.name) }) {
+                let oldest = kept.remove(at: index)
                 try await store.remove(oldest.name)
                 total -= oldest.size
             }
@@ -580,6 +603,9 @@ public actor DiagnosticLog {
         await syncStream()
         await writePending()
         if let snapshot = open { _ = await persist(snapshot, complete: false) }
+        // `writePending` takes the batch and leaves; a write started earlier (the flush timer) may
+        // still be in the gate. The gate is FIFO, so an empty turn returns after it.
+        await withGate {}
     }
 
     /// A snapshot of the last `windowBeforeMs` (5 min), written at once and complete.
@@ -608,6 +634,10 @@ public actor DiagnosticLog {
         recent.removeAll()
         open = nil
         pausedSegment = nil
+        written = 0
+        writeFailures = 0
+        rollingDropped = 0
+        writtenOrder.removeAll()
         await withGate {
             do { try await store.removeAll() } catch { writeFailures += 1 }
         }
@@ -644,6 +674,7 @@ public actor DiagnosticLog {
     public func rollingEvents(limit: Int? = nil) async -> DiagnosticReadResult {
         await syncStream()
         await writePending()
+        await withGate {}
         guard let files = try? await store.list() else { return DiagnosticReadResult() }
         let names = files.map(\.name).filter { DiagnosticFiles.segmentStartMs(name: $0) != nil }.sorted()
         var result = DiagnosticReadResult()

@@ -68,6 +68,7 @@ extension MeshRuntime {
     /// Stops the engine, removes the invite and every PIN from the Keychain and the crew's texts
     /// from the phone. Keeps nothing.
     func leaveCrew() async {
+        log.record(.leftCrew)
         let oldKeyId = appState.crewKeyId
         // Before the files go: stopping the engine saves its queue. The link stays up.
         if let ctx = context { await detachCrew(from: ctx) }
@@ -177,6 +178,7 @@ extension MeshRuntime {
     func checkNode(stage: DiagnosticSetupStage = .check) async {
         defer { model.generatedPinNotApplied = false }
         guard let ctx = context, let invite else {
+            log.record(.setupSkipped(stage: stage, reason: DiagnosticCode("setup.nothing_to_check")))
             model.setup = .failed(Explanation(
                 title: "Nothing to check",
                 detail: "Checking needs a paired node and a crew.",
@@ -184,6 +186,7 @@ extension MeshRuntime {
             return
         }
         guard let pin = await currentPIN() else {
+            log.record(.setupSkipped(stage: stage, reason: DiagnosticCode("setup.no_pin")))
             model.setup = .failed(FailureExplainer.explain(NodeConfigError.missingPin))
             return
         }
@@ -241,6 +244,7 @@ extension MeshRuntime {
     private func runApply(_ ctx: RuntimeContext, _ invite: CrewInvite, stage: DiagnosticSetupStage) async {
         model.generatedPinNotApplied = false
         guard let pin = await currentPIN() else {
+            log.record(.setupSkipped(stage: stage, reason: DiagnosticCode("setup.no_pin")))
             model.setup = .failed(FailureExplainer.explain(NodeConfigError.missingPin))
             return
         }
@@ -249,9 +253,12 @@ extension MeshRuntime {
         model.setup = .applying
         model.setupNote = nil
         log.record(.setupStarted(stage: stage))
+        // The node restarts during this stage: the link-down that follows is expected.
+        restartWindow.begin(stage: stage)
         do {
             // `developmentKeepNodePin` stays false: the node always gets the PIN the user set.
             let report = try await ctx.executor.apply(crewKey: invite.crewKey, options: NodeConfigOptions(blePin: pin))
+            restartWindow.end()
             ctx.applyRunning = false
             updateLinkProblem(ctx)
             guard context === ctx else { return }
@@ -267,6 +274,7 @@ extension MeshRuntime {
                     advice: ["Check the node again"]))
             }
         } catch {
+            restartWindow.end()
             ctx.applyRunning = false
             updateLinkProblem(ctx)
             guard context === ctx else { return }
@@ -403,7 +411,10 @@ extension MeshRuntime {
     /// Reachable only through `AppModel.sendSOS()`, which the UI calls after its confirmation.
     /// Nothing else calls it. In a simulated run the text goes to the simulated node only.
     func sendSOS() async {
+        // The user confirmed (the hold button). Never the text: it is fixed, and not logged.
+        log.record(.sosStarted)
         guard let ctx = context else {
+            log.record(.error(area: .user, code: DiagnosticCode(describing: NodeConfigError.notReady)))
             model.sos = .failed(FailureExplainer.explain(NodeConfigError.notReady))
             return
         }
@@ -411,8 +422,10 @@ extension MeshRuntime {
         do {
             let report = try await ctx.executor.sendSOS(SOS.text)
             if report.sent {
+                log.record(.sosSent(channelRemoved: report.channelRemoved))
                 model.sos = .sent(channelRemoved: report.channelRemoved)
             } else {
+                log.record(.error(area: .user, code: DiagnosticCode("sos.not_sent")))
                 model.sos = .failed(Explanation(
                     title: "The SOS was not sent",
                     detail: "The node did not accept the SOS text.",
@@ -431,6 +444,7 @@ extension MeshRuntime {
                     actions: invite == nil ? [] : [.retryRemoval], isPersistent: true))
             }
         } catch {
+            log.record(.error(area: .user, code: DiagnosticCode(describing: error)))
             model.sos = .failed(FailureExplainer.explain(error))
         }
         await syncMarks(ctx)

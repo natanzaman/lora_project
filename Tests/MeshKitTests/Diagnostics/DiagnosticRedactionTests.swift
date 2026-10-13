@@ -158,4 +158,15 @@ final class DiagnosticRedactionTests: XCTestCase {
         XCTAssertEqual(DiagnosticVersion(String(repeating: "9", count: 100)).value.count, 24)
         XCTAssertEqual(DiagnosticVersion("").value, "unknown")
     }
+
+    /// Review minor 6: the app gets its version strings from MeshKit, not by building versions from text.
+    func testTheCurrentAppInfoCarriesTheOsVersionAndOnlyVersionCharacters() {
+        let info = DiagnosticAppInfo.current()
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        XCTAssertEqual(info.os.value, "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
+        for version in [info.appVersion, info.build, info.os] {
+            XCTAssertLessThanOrEqual(version.value.utf8.count, DiagnosticVersion.maxLength)
+            XCTAssertNoThrow(try JSONDecoder().decode(DiagnosticVersion.self, from: JSONEncoder().encode(version)))
+        }
+    }
 }

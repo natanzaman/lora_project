@@ -57,7 +57,7 @@ if [ "${1:-}" = "--quick" ]; then
     if swift test --scratch-path "$SCRATCH" -Xswiftc -warnings-as-errors "${sel[@]}" >"$log" 2>&1; then
         summary=$(grep -E "Executed [0-9]+ tests" "$log" | tail -1 | sed 's/^[[:space:]]*//')
         echo "    $summary"
-        if grep -qE "with 0 failures" <<<"$summary" && ! grep -qE "Executed 0 tests" <<<"$summary"; then pass "swift test x1 ($scope)"
+        if grep -qE "(with|and) 0 failures" <<<"$summary" && ! grep -qE "Executed 0 tests" <<<"$summary"; then pass "swift test x1 ($scope)"
         else fail "swift test: no tests ran or a failure (see $log)"; fi
     else
         grep -E "error:|failed" "$log" | head -20
@@ -130,7 +130,7 @@ for i in $(seq 1 "$RUNS"); do
     if swift test --scratch-path "$SCRATCH" -Xswiftc -warnings-as-errors ${skip[@]+"${skip[@]}"} >"$log" 2>&1; then
         summary=$(grep -E "Executed [0-9]+ tests" "$log" | tail -1 | sed 's/^[[:space:]]*//')
         echo "    run $i: $summary"
-        if ! grep -qE "with 0 failures" <<<"$summary"; then test_ok=0; fi
+        if ! grep -qE "(with|and) 0 failures" <<<"$summary"; then test_ok=0; fi
         if [ "$i" = "1" ] && ! grep -qE "Test Suite '$SWEEP' passed" "$log"; then
             echo "    run 1: $SWEEP did not run"
             test_ok=0

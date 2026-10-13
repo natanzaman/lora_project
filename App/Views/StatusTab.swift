@@ -111,6 +111,14 @@ struct SOSSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var understood = false
     @State private var submitted = false
+    @State private var cancelRecorded = false
+
+    /// Records the cancellation once, whether by the Cancel button or a swipe down, never after a submit.
+    private func recordCancelIfNeeded() {
+        guard !submitted, !cancelRecorded else { return }
+        cancelRecorded = true
+        model.sosCancelled()
+    }
 
     var body: some View {
         NavigationStack {
@@ -125,9 +133,13 @@ struct SOSSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(submitted ? "Close" : "Cancel") { dismiss() }
+                    Button(submitted ? "Close" : "Cancel") {
+                        recordCancelIfNeeded()
+                        dismiss()
+                    }
                 }
             }
+            .onDisappear { recordCancelIfNeeded() }
         }
     }
 

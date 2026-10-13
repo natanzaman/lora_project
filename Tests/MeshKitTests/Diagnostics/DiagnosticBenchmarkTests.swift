@@ -6,8 +6,7 @@ import XCTest
 /// `MESHKIT_BENCH=1 swift test --scratch-path .build-impl-1 --filter DiagnosticBenchmark`
 final class DiagnosticBenchmarkTests: XCTestCase {
     func testRecordFiftyThousandEventsIntoAFileStore() async throws {
-        // A plain return, not `XCTSkip`: check.sh reads "with 0 failures", which a skip count breaks.
-        guard ProcessInfo.processInfo.environment["MESHKIT_BENCH"] == "1" else { return }
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MESHKIT_BENCH"] == "1", "set MESHKIT_BENCH=1 to run")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("diag-bench-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

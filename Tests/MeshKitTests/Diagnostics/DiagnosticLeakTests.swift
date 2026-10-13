@@ -9,7 +9,8 @@ import XCTest
 final class DiagnosticLeakTests: XCTestCase {
     private let crewKey = SimRig.crewKey
     private let pin = 987_654
-    private let marker = "ZZMARKER-q7x3"
+    /// Only [a-z0-9], so the sanitised forms (lowercase, separators to `_`) still contain it.
+    private let marker = "zzmarkerq7x3"
     private let crewName = "Zephyr Secret Crew"
     private let longName = "Zebulon Quillfeather"
     private let alexNum: UInt32 = 0x51A0_1001
@@ -83,6 +84,12 @@ final class DiagnosticLeakTests: XCTestCase {
         log.record(.error(area: .app, code: DiagnosticCode(describing: TransportError.connectFailed(leaky))))
         log.record(.storageFailure(file: .appState, operation: .save, code: DiagnosticCode(describing: AppSecretsError.corrupt)))
         log.record(DiagnosticMapper.kinds(for: NodeConfigGuardEvent.failed(.writeRejected(step: leaky, code: 3))))
+        // Kinds the SimRig cannot produce are recorded by hand: they are closed types, so this
+        // checks the redaction rule and that they reach the store and the exports.
+        log.record([
+            .expectedNodeRestart(stage: .apply), .setupSkipped(stage: .check, reason: DiagnosticCode("setup.no_pin")),
+            .rollingLogPaused, .leftCrew, .sosStarted, .sosSent(channelRemoved: false), .sosCancelled,
+        ])
         log.record(.appLaunch(appVersion: DiagnosticVersion("1.0"), build: DiagnosticVersion("1"), os: DiagnosticVersion("17.5")))
         await rig.stop()
 
@@ -108,6 +115,10 @@ final class DiagnosticLeakTests: XCTestCase {
         XCTAssertTrue(kinds.contains { if case .positionReceived(let n, true, _) = $0 { return n == NodeTag(alexNum) } else { return false } })
         XCTAssertTrue(kinds.contains { if case .sessionNote(.linkDown, _, _) = $0 { return true } else { return false } })
         XCTAssertTrue(kinds.contains { if case .handshakeComplete = $0 { return true } else { return false } })
+        XCTAssertTrue(kinds.contains(.expectedNodeRestart(stage: .apply)))
+        XCTAssertTrue(kinds.contains(.setupSkipped(stage: .check, reason: DiagnosticCode("setup.no_pin"))))
+        XCTAssertTrue(kinds.contains(.sosSent(channelRemoved: false)))
+        XCTAssertTrue(kinds.contains(.leftCrew))
 
         // ... and none of what must stay out is in any stored or exported byte.
         var blobs: [(String, Data)] = []
@@ -128,6 +139,12 @@ final class DiagnosticLeakTests: XCTestCase {
             invite, "festymesh", crewName,
             String(pin),
             "51a01001", "51a01002", "51a00001", "51a000fe", "!51a0", "0x51a0",
+            // The same node numbers in decimal (a mapper that printed `UInt32` would leak these).
+            String(alexNum), String(boNum), String(SimulatedNode.ownNodeNum),
+            // The text needles as a sanitiser would write them: lowercase, separators to `_`.
+            "outgoing_one", "reply_from_a_friend", "plain_hello", "\(marker)_outgoing_one",
+            "\(marker)_reply_from_a_friend", "plain_hello_\(marker)", "zephyr_secret_crew", "zebulon_quillfeather",
+            "bo_placeholder",
             "41.31415", "87.27182", "48.85837", "2.29448", "413141592", "872718281", "488583700", "22944812",
             longName, "Quillfeather", "ZQF1", "Bo Placeholder",
             "\"text\"", "\"lat\"", "\"lng\"", "\"latitude\"", "\"longitude\"", "\"altitude\"", "\"name\"",
@@ -171,10 +188,10 @@ final class DiagnosticLeakTests: XCTestCase {
 
     /// The scan itself: a needle in the bytes is found whatever its case, and a near miss is not.
     func testTheByteScanFindsWhatItIsAskedFor() {
-        let data = Data("xx {\"Text\":\"ZZMarker-Q7X3\"} yy".utf8)
-        XCTAssertTrue(data.containsIgnoringCase("zzmarker-q7x3"))
+        let data = Data("xx {\"Text\":\"ZZMarkerQ7X3\"} yy".utf8)
+        XCTAssertTrue(data.containsIgnoringCase("zzmarkerq7x3"))
         XCTAssertTrue(data.containsIgnoringCase("\"text\""))
-        XCTAssertFalse(data.containsIgnoringCase("zzmarker-q7x4"))
+        XCTAssertFalse(data.containsIgnoringCase("zzmarkerq7x4"))
         XCTAssertFalse(Data().containsIgnoringCase("a"))
     }
 }

@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import MeshKit
 
@@ -140,12 +141,17 @@ final class MeshRuntime {
     /// The last phone-location permission and Bluetooth state written to the log: only changes are.
     var loggedLocationPermission: DiagnosticLocationPermission?
     var loggedBluetoothState: BLECentralState?
+    /// Planned node restarts (Apply, Restart and set up): a link-down inside it is not an incident.
+    let restartWindow: ExpectedRestartWindow
+    /// One manager, made on first use, that only reads the phone's location permission.
+    var permissionProbe: CLLocationManager?
 
     init(model: AppModel, services: Services) {
         self.model = model
         self.services = services
         stateStore = FileAppStateStore(url: services.storage.appStateURL)
         markStore = FileNodeMarkStore(url: services.storage.nodeMarksURL)
+        restartWindow = ExpectedRestartWindow(clock: services.clock)
     }
 
     var clock: MeshClock { services.clock }

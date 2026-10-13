@@ -84,4 +84,20 @@ final class DiagnosticFileStoreTests: XCTestCase {
         let counters = await rig.log.counters()
         XCTAssertGreaterThan(counters.writeFailures, 0)
     }
+
+    /// Review finding 3: "Delete logs" must take hidden files too, and the next write must work.
+    func testRemoveAllTakesHiddenFilesAndTheStoreStillWorks() async throws {
+        let store = FileDiagnosticStore(directory: directory)
+        try await store.append(Data("a\n".utf8), to: "log-20260101-00.jsonl")
+        try Data("hidden".utf8).write(to: directory.appendingPathComponent(".hidden-file"))
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent(".hidden-dir"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: directory.appendingPathComponent(".hidden-dir/inner"))
+        try await store.removeAll()
+        let left = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(left, [])
+        try await store.append(Data("b\n".utf8), to: "log-20260101-00.jsonl")
+        let text = String(decoding: try await store.read("log-20260101-00.jsonl"), as: UTF8.self)
+        XCTAssertEqual(text, "b\n")
+    }
 }

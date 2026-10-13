@@ -313,8 +313,8 @@ final class DiagnosticLogTests: XCTestCase {
         await settle(rig)
         counters = await rig.log.counters()
         XCTAssertEqual(counters.written + counters.dropped, 41)
-        let warnings = await rig.log.rollingEvents().events.filter { $0.level == .warning }
-        XCTAssertLessThanOrEqual(warnings.count, 1)
+        // The warning cannot reach the paused rolling log (accepted); it is checked in
+        // testTheRollingLogPausedWarningReachesAnOpenSnapshot.
         // Still paused later in the same hour.
         rig.info(5)
         await rig.log.flush()
@@ -369,8 +369,7 @@ final class DiagnosticLogTests: XCTestCase {
     // MARK: Failures
 
     func testAFailingStoreNeverThrowsNeverRecordsAnErrorAndIsCounted() async throws {
-        let seen = EventBox()
-        let rig = DiagnosticRig(mirror: { event, _ in seen.add(event) })
+        let rig = DiagnosticRig()
         await rig.store.setFailWrites(true)
         rig.info(3)
         rig.error()
@@ -380,15 +379,16 @@ final class DiagnosticLogTests: XCTestCase {
         let counters = await rig.log.counters()
         XCTAssertGreaterThan(counters.writeFailures, 0)
         XCTAssertEqual(counters.written, 0)
-        // Only what the test recorded (4 events and the manual marker): no event about the failure.
-        XCTAssertEqual(seen.events.count, 5)
-        XCTAssertFalse(seen.events.contains { if case .storageFailure = $0.kind { return true } else { return false } })
         // And logging goes on once the store works again.
         await rig.store.setFailWrites(false)
         rig.info(2)
         await rig.log.flush()
         let after = await rig.log.counters()
         XCTAssertEqual(after.written, 2)
+        // Only what the test recorded afterwards is stored: no event about the failure.
+        let stored = await rig.log.rollingEvents().events
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertFalse(stored.contains { if case .storageFailure = $0.kind { return true } else { return false } })
     }
 
     func testATruncatedLastLineIsSkippedAndCounted() async throws {
@@ -485,20 +485,7 @@ final class DiagnosticLogTests: XCTestCase {
         XCTAssertTrue(written)
     }
 
-    // MARK: Mirror, launch id, control
-
-    func testTheMirrorGetsEachEventAndItsLine() async throws {
-        let seen = LineBox()
-        let rig = DiagnosticRig(mirror: { event, line in seen.add(event, line) })
-        rig.log.record(.pairingFailed(code: DiagnosticCode("pairing.timeout")))
-        rig.info()
-        await settle(rig)
-        XCTAssertEqual(seen.pairs.count, 2)
-        let (event, line) = try XCTUnwrap(seen.pairs.first)
-        XCTAssertEqual(event.level, .error)
-        XCTAssertEqual(line, DiagnosticFormat.line(event, timeZone: TimeZone(secondsFromGMT: 0)!))
-        XCTAssertTrue(line.hasSuffix("E pairing pairing_failed code=pairing.timeout"), line)
-    }
+    // MARK: Launch id, control
 
     func testTheLaunchIdIsEightHexCharactersAndDiffersPerInstance() async throws {
         let ids = (0..<6).map { _ in DiagnosticLog(store: InMemoryDiagnosticStore()).launchId }
@@ -583,18 +570,152 @@ final class DiagnosticLogTests: XCTestCase {
             XCTAssertEqual(error as? DiagnosticStoreError, .notFound)
         }
     }
+
+    // MARK: Review fixes (P3-14 exit review)
+
+    /// N44: the "rolling log full" warning is its own kind and reaches an open snapshot.
+    func testTheRollingLogPausedWarningReachesAnOpenSnapshot() async throws {
+        var config = DiagnosticLogConfig()
+        config.maxSegmentBytes = 2000
+        let rig = DiagnosticRig(config: config)
+        rig.error("opens.window")        // the snapshot is open while the cap is hit
+        rig.info(40)
+        await rig.log.flush()            // the cap is hit here and the warning is recorded
+        await rig.log.flush()            // the warning has joined the open snapshot; write it again
+        let info = try await firstSnapshot(rig)
+        let events = try await readSnapshot(rig, info.id).events
+        let paused = events.filter { $0.kind == .rollingLogPaused }
+        XCTAssertEqual(paused.count, 1)
+        XCTAssertEqual(paused.first?.level, .warning)
+        XCTAssertEqual(paused.first?.area, .app)
+        XCTAssertFalse(events.contains { if case .packetResult = $0.kind { return true } else { return false } })
+    }
+
+    /// Finding 2: after the wall clock was set back, new snapshots are kept and rolling writes resume.
+    func testNewSnapshotsAndRollingWritesSurviveTheWallClockBeingSetBack() async throws {
+        let h = DiagnosticFiles.hourMs
+        let now = hour0 + 10 * h
+        let clock = SettableWallClock(now)
+        let mono = DiagnosticMono()
+        let store = InMemoryDiagnosticStore()
+        let log = DiagnosticLog(
+            store: store, clock: clock, monotonicMs: mono.closure, timeZone: TimeZone(secondsFromGMT: 0)!,
+            launchId: "0badf00d")
+        // Ten snapshots, a rolling log over the cap.
+        for i in 0..<10 {
+            log.record(.scenePhase(phase: .active))
+            clock.set(now + Int64(i) * 1000)
+            mono.set(Int64(i) * 1000)
+            _ = await log.saveSnapshot()
+        }
+        let big = Data(repeating: 0x20, count: 1_500_000)
+        let names = (1...3).map { DiagnosticFiles.segmentName(wallMs: now - Int64($0) * h) }
+        for name in names { await store.put(big, as: name) }
+        let beforeIds = Set(await log.snapshots().map(\.id))
+        XCTAssertEqual(beforeIds.count, 10)
+
+        let writtenBefore = await log.counters().written
+        // The clock jumps back two days; an error and a manual snapshot follow.
+        clock.set(now - 2 * DiagnosticFiles.dayMs)
+        mono.set(20_000)
+        log.record(.error(area: .app, code: DiagnosticCode("after.setback")))
+        let manual = await log.saveSnapshot()
+        await log.flush()                     // writes the open error snapshot as it is
+        let listed = await log.snapshots()
+        XCTAssertEqual(listed.count, 10)
+        let manualInfo = try XCTUnwrap(manual)
+        XCTAssertTrue(listed.contains { $0.id == manualInfo.id }, "the manual snapshot is gone")
+        XCTAssertTrue(listed.contains { $0.trigger == "after.setback" }, "the error snapshot is gone")
+
+        // Rolling writes went on: the new events are in the log and nothing is paused.
+        let before = await log.counters()
+        XCTAssertGreaterThan(before.written, writtenBefore, "rolling writes stayed paused after the set-back")
+        log.record(.scenePhase(phase: .background))
+        await log.flush()
+        let after = await log.counters()
+        XCTAssertEqual(after.written, before.written + 1)
+        let rolling = await log.rollingEvents().events
+        XCTAssertTrue(rolling.contains { if case .scenePhase(.background) = $0.kind { return true } else { return false } })
+        let kept = await store.files.filter { DiagnosticFiles.segmentStartMs(name: $0.key) != nil }
+        XCTAssertLessThanOrEqual(kept.values.reduce(0) { $0 + $1.count }, 4 * 1024 * 1024)
+        XCTAssertNotNil(kept[DiagnosticFiles.segmentName(wallMs: now - 2 * DiagnosticFiles.dayMs)], "the current segment was removed")
+    }
+
+    /// Finding 4: `flush()` and `rollingEvents()` wait for a write the flush timer already started.
+    func testFlushWaitsForAWriteThatIsAlreadyInFlight() async throws {
+        let latched = LatchedDiagnosticStore()
+        let rig = DiagnosticRig(store: latched)
+        await latched.holdWrites()
+        rig.info()
+        let parked = await eventually { rig.clock.sleeperCount >= 1 }
+        XCTAssertTrue(parked)
+        await rig.advance(2_000)           // the flush timer fires and its append waits on the latch
+        let blocked = await eventually { await latched.blockedWrites >= 1 }
+        XCTAssertTrue(blocked)
+
+        let done = FlagBox()
+        let flushing = Task {
+            await rig.log.flush()
+            done.set()
+        }
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertFalse(done.value, "flush() returned while a write was still in flight")
+        await latched.release()
+        let finished = await eventually { done.value }
+        XCTAssertTrue(finished)
+        await flushing.value
+        let counters = await rig.log.counters()
+        XCTAssertEqual(counters.written, 1)
+    }
+
+    func testRollingEventsWaitForAWriteThatIsAlreadyInFlight() async throws {
+        let latched = LatchedDiagnosticStore()
+        let rig = DiagnosticRig(store: latched)
+        await latched.holdWrites()
+        rig.info()
+        let parked = await eventually { rig.clock.sleeperCount >= 1 }
+        XCTAssertTrue(parked)
+        await rig.advance(2_000)
+        let blocked = await eventually { await latched.blockedWrites >= 1 }
+        XCTAssertTrue(blocked)
+
+        let done = FlagBox()
+        let reading = Task { () -> Int in
+            let events = await rig.log.rollingEvents().events
+            done.set()
+            return events.count
+        }
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertFalse(done.value, "rollingEvents() returned while a write was still in flight")
+        await latched.release()
+        let count = await reading.value
+        XCTAssertEqual(count, 1)
+    }
+
+    /// Minor e: deleting the logs also resets the counters the Logs view shows.
+    func testDeleteAllResetsTheCounters() async throws {
+        var config = DiagnosticLogConfig()
+        config.maxSegmentBytes = 2000
+        let rig = DiagnosticRig(config: config)
+        await rig.store.setFailWrites(true)
+        rig.info()
+        await rig.log.flush()
+        await rig.store.setFailWrites(false)
+        rig.info(40)
+        await rig.log.flush()
+        let dirty = await rig.log.counters()
+        XCTAssertGreaterThan(dirty.written, 0)
+        XCTAssertGreaterThan(dirty.dropped, 0)
+        XCTAssertGreaterThan(dirty.writeFailures, 0)
+        await rig.log.deleteAll()
+        let clean = await rig.log.counters()
+        XCTAssertEqual(clean, DiagnosticCounters())
+    }
 }
 
-final class EventBox: @unchecked Sendable {
+final class FlagBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var stored: [DiagnosticEvent] = []
-    func add(_ e: DiagnosticEvent) { lock.withLock { stored.append(e) } }
-    var events: [DiagnosticEvent] { lock.withLock { stored } }
-}
-
-final class LineBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [(DiagnosticEvent, String)] = []
-    func add(_ e: DiagnosticEvent, _ line: String) { lock.withLock { stored.append((e, line)) } }
-    var pairs: [(DiagnosticEvent, String)] { lock.withLock { stored } }
+    private var flag = false
+    func set() { lock.withLock { flag = true } }
+    var value: Bool { lock.withLock { flag } }
 }

@@ -28,8 +28,9 @@ enum AppServices {
         #endif
     }
 
-    /// One recorder per app run, on its own folder (leaving a crew does not touch it). The launch
-    /// event goes in first; the version strings are the app's own, never user data.
+    /// One recorder per app run, on its own folder (leaving a crew does not touch it). The logs live
+    /// only there (no `os.Logger` copy), so "Delete logs" removes all of them. The launch event goes
+    /// in first; the version strings are the app's own, never user data.
     static func makeLog(storage: AppStorage, clock: MeshClock) -> DiagnosticLog {
         let prepareFailure: Error?
         do {
@@ -38,15 +39,11 @@ enum AppServices {
         } catch {
             prepareFailure = error
         }
-        let info = Bundle.main.infoDictionary
-        let os = ProcessInfo.processInfo.operatingSystemVersion
-        let appInfo = DiagnosticAppInfo(
-            appVersion: DiagnosticVersion(info?["CFBundleShortVersionString"] as? String ?? ""),
-            build: DiagnosticVersion(info?["CFBundleVersion"] as? String ?? ""),
-            os: DiagnosticVersion("\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"))
+        // A share file left by an earlier run (the app was killed with the share sheet open).
+        LogExports.removeAll()
+        let appInfo = DiagnosticAppInfo.current()
         let log = DiagnosticLog(
-            store: FileDiagnosticStore(directory: storage.logsDirectory), clock: clock, appInfo: appInfo,
-            mirror: DiagnosticsMirror.sink)
+            store: FileDiagnosticStore(directory: storage.logsDirectory), clock: clock, appInfo: appInfo)
         log.record(.appLaunch(appVersion: appInfo.appVersion, build: appInfo.build, os: appInfo.os))
         if let prepareFailure {
             log.record(.storageFailure(file: .diagnostics, operation: .save, code: DiagnosticCode(describing: prepareFailure)))

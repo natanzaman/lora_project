@@ -4,6 +4,31 @@ import SwiftUI
 // The Status tab's "Logs" section and its viewers. All logic (what is recorded, redaction, what a
 // snapshot holds) lives in MeshKit's `DiagnosticLog`; this file only lists, shows and shares.
 
+/// Where share files are written: one folder under `tmp/`, so "Delete logs" and the next launch
+/// can remove every export that a closed share sheet or a kill left behind.
+enum LogExports {
+    static var directory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("meshkit-log-exports", isDirectory: true)
+    }
+
+    /// A fresh path inside the folder, which is created (protected until first unlock) if needed.
+    static func newFileURL() throws -> URL {
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmm"
+        return directory.appendingPathComponent(
+            "meshkit-log-\(formatter.string(from: Date()))-\(UUID().uuidString.prefix(6)).jsonl")
+    }
+
+    /// Removes the folder with everything in it.
+    static func removeAll() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
 /// A file prepared for the share sheet. The sheet's end deletes it.
 private struct LogShareItem: Identifiable {
     let id = UUID()
@@ -15,14 +40,15 @@ private struct LogShareItem: Identifiable {
 /// whether the user finished), and after the export, so the exported file does not hold it.
 @MainActor
 private func exportForSharing(_ log: DiagnosticLog, _ source: DiagnosticExportSource) async -> LogShareItem? {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "yyyyMMdd-HHmm"
-    let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("meshkit-log-\(formatter.string(from: Date())).jsonl")
+    let url: URL
     do {
+        url = try LogExports.newFileURL()
         try await log.export(source, to: url)
     } catch {
+        return nil
+    }
+    // The viewer went away while the export ran: nobody will show the sheet, so nothing is left behind.
+    if Task.isCancelled {
         try? FileManager.default.removeItem(at: url)
         return nil
     }
@@ -118,6 +144,7 @@ struct LogsSection: View {
         busy = true
         Task {
             await log.deleteAll()
+            LogExports.removeAll()
             log.record(.logsDeleted)
             await reload()
             busy = false
@@ -180,21 +207,28 @@ private struct LogViewer: View {
 
     let log: DiagnosticLog
     let source: Source
-    @State private var text: String?
+    @State private var lines: [String]?
     @State private var note: String?
     @State private var shareItem: LogShareItem?
     @State private var exportFailed = false
+    @State private var shareTask: Task<Void, Never>?
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
-                    if let text {
-                        Text(text.isEmpty ? "No lines." : text)
-                            .font(.system(size: 10, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    if let lines {
+                        if lines.isEmpty { Text("No lines.").font(.system(size: 10, design: .monospaced)) }
+                        // Lazy, one `Text` per line: 2000 lines are not laid out as one big text.
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
                     } else {
                         ProgressView()
                     }
@@ -203,7 +237,7 @@ private struct LogViewer: View {
                 }
                 .padding()
             }
-            .onChange(of: text) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: lines) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -218,6 +252,14 @@ private struct LogViewer: View {
         }
         .logShareSheet($shareItem)
         .task { await load() }
+        .onDisappear {
+            // An export still running is cancelled and deletes its own file; a prepared file whose
+            // sheet never showed is deleted here.
+            shareTask?.cancel()
+            shareTask = nil
+            if let item = shareItem { try? FileManager.default.removeItem(at: item.url) }
+            shareItem = nil
+        }
     }
 
     private var title: String {
@@ -242,11 +284,11 @@ private struct LogViewer: View {
             result = await log.events(inSnapshot: info.id)
         }
         guard let result else {
-            text = ""
+            lines = []
             note = "This snapshot is gone."
             return
         }
-        text = result.events.map { DiagnosticFormat.line($0) }.joined(separator: "\n")
+        lines = result.events.map { DiagnosticFormat.line($0) }
         var notes: [String] = []
         if more { notes.append("Showing the newest \(Self.maxLines) lines. Share exports all 48 hours.") }
         if result.skippedLines > 0 { notes.append("\(result.skippedLines) unreadable lines were skipped.") }
@@ -259,11 +301,12 @@ private struct LogViewer: View {
         case .rolling: exportSource = .rolling
         case .snapshot(let info): exportSource = .snapshot(info.id)
         }
-        Task {
+        shareTask?.cancel()
+        shareTask = Task {
             exportFailed = false
             if let item = await exportForSharing(log, exportSource) {
                 shareItem = item
-            } else {
+            } else if !Task.isCancelled {
                 exportFailed = true
             }
         }

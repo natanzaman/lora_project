@@ -11,6 +11,8 @@ extension DiagnosticKind {
         case .logsShared: return "logs_shared"
         case .logsDeleted: return "logs_deleted"
         case .manualSnapshot: return "manual_snapshot"
+        case .rollingLogPaused: return "rolling_log_paused"
+        case .leftCrew: return "left_crew"
         case .sessionState: return "session_state"
         case .handshakeComplete: return "handshake_complete"
         case .nodesReloaded: return "nodes_reloaded"
@@ -32,6 +34,11 @@ extension DiagnosticKind {
         case .guardNotConfiguredForCrew: return "guard_not_configured_for_crew"
         case .guardFailed: return "guard_failed"
         case .executorStatus: return "executor_status"
+        case .setupSkipped: return "setup_skipped"
+        case .expectedNodeRestart: return "expected_node_restart"
+        case .sosStarted: return "sos_started"
+        case .sosSent: return "sos_sent"
+        case .sosCancelled: return "sos_cancelled"
         case .storageFailure: return "storage_failure"
         case .error: return "error"
         }
@@ -55,7 +62,9 @@ extension DiagnosticKind {
         case .scenePhase(let phase): out = [("phase", phase.rawValue)]
         case .bluetoothState(let state): out = [("state", state.rawValue)]
         case .locationPermission(let permission): out = [("permission", permission.rawValue)]
-        case .logsShared, .logsDeleted, .manualSnapshot, .pairingStarted, .guardNotConfiguredForCrew: break
+        case .logsShared, .logsDeleted, .manualSnapshot, .pairingStarted, .guardNotConfiguredForCrew,
+            .rollingLogPaused, .leftCrew, .sosStarted, .sosCancelled:
+            break
         case .sessionState(let state, let attempt):
             out = [("state", state.rawValue), attempt.map { ("attempt", String($0)) }]
         case .handshakeComplete(let node): out = [tag(node)]
@@ -97,6 +106,9 @@ extension DiagnosticKind {
                 ("busy", String(busy)), ("transaction_open", String(open)), ("restarting", String(restarting)),
                 ("marked", String(marked)),
             ]
+        case .setupSkipped(let stage, let reason): out = [("stage", stage.rawValue), ("reason", reason.rawValue)]
+        case .expectedNodeRestart(let stage): out = [("stage", stage.rawValue)]
+        case .sosSent(let removed): out = [("channel_removed", String(removed))]
         case .storageFailure(let file, let operation, let code):
             out = [("file", file.rawValue), ("op", operation.rawValue), ("code", code.rawValue)]
         case .error(_, let code): out = [("code", code.rawValue)]
@@ -105,7 +117,7 @@ extension DiagnosticKind {
     }
 }
 
-/// The text form of an event, for the Logs viewer and the `os.Logger` mirror.
+/// The text form of an event, for the Logs viewer.
 public enum DiagnosticFormat {
     /// `14:02:11.204 +812.3 E link link_down reason=transport.connect_failed node=cefe`:
     /// local time of day, seconds since launch, level letter, area, kind and fields.

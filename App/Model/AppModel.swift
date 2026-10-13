@@ -240,7 +240,9 @@ final class AppModel {
         let application = UIApplication.shared
         let box = BackgroundTaskBox()
         box.store(application.beginBackgroundTask(withName: "meshkit.log.flush") {
-            Task { @MainActor in box.finish(on: application) }
+            // iOS calls this on the main thread. End the task now: a `Task` hop could run after
+            // the time is up and the app is suspended.
+            MainActor.assumeIsolated { box.finish(on: application) }
         })
         Task {
             await log.flush()
@@ -346,6 +348,9 @@ final class AppModel {
     /// Sends the fixed SOS text on the PUBLIC channel through the node. Call it only from the
     /// confirmation sheet's final button: no other code path, preview or script calls it.
     func sendSOS() async { await runtime?.sendSOS() }
+
+    /// The user backed out of the SOS sheet without sending (logged; the sheet's Cancel calls it).
+    func sosCancelled() { runtime?.log.record(.sosCancelled) }
 
     func refresh() async { await runtime?.refresh() }
 

@@ -53,6 +53,11 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     case logsShared
     case logsDeleted
     case manualSnapshot
+    /// The rolling log hit its size cap and stops writing until the next UTC hour (N44). It
+    /// cannot reach the paused rolling log itself; open snapshots and the dropped count show it.
+    case rollingLogPaused
+    /// Leaving the crew: nothing about the crew (name, key id) is recorded.
+    case leftCrew
 
     // MARK: link
     /// `attempt` is the reconnect attempt of `waitingToReconnect`.
@@ -91,6 +96,17 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     case guardNotConfiguredForCrew
     case guardFailed(code: DiagnosticCode)
     case executorStatus(busy: Bool, transactionOpen: Bool, nodeRestarting: Bool, markedNodes: Int)
+    /// A setup stage returned early without touching the node (no PIN, nothing to check).
+    case setupSkipped(stage: DiagnosticSetupStage, reason: DiagnosticCode)
+    /// The link went down while a setup stage that restarts the node was running or had just
+    /// ended (`ExpectedRestartWindow`): a planned restart, not an incident.
+    case expectedNodeRestart(stage: DiagnosticSetupStage)
+
+    // MARK: user
+    /// The SOS flow: the user confirmed it, the node took it, the user backed out. Never its text.
+    case sosStarted
+    case sosSent(channelRemoved: Bool)
+    case sosCancelled
 
     // MARK: storage
     case storageFailure(file: DiagnosticStorageFile, operation: DiagnosticStorageOperation, code: DiagnosticCode)
@@ -131,7 +147,7 @@ extension DiagnosticKind {
     public var area: DiagnosticArea {
         switch self {
         case .appLaunch, .scenePhase, .bluetoothState, .locationPermission, .logsShared, .logsDeleted,
-            .manualSnapshot:
+            .manualSnapshot, .rollingLogPaused, .leftCrew:
             return .app
         case .sessionState, .handshakeComplete, .nodesReloaded, .sessionNote, .senderAvailability:
             return .link
@@ -142,8 +158,11 @@ extension DiagnosticKind {
             return .delivery
         case .positionReceived:
             return .position
-        case .setupStarted, .setupResult, .guardRemoved, .guardNotConfiguredForCrew, .guardFailed, .executorStatus:
+        case .setupStarted, .setupResult, .guardRemoved, .guardNotConfiguredForCrew, .guardFailed, .executorStatus,
+            .setupSkipped, .expectedNodeRestart:
             return .nodeConfig
+        case .sosStarted, .sosSent, .sosCancelled:
+            return .user
         case .storageFailure:
             return .storage
         case .error(let area, _):
@@ -159,7 +178,8 @@ extension DiagnosticKind {
     /// error   a connect or handshake failure (`connectFailed`, `wantConfigWriteFailed`,
     ///         `handshakeTimeout`, `handshakeWithoutMyInfo`), a link down nobody asked for
     ///         (`linkDown`: `Session` notes it only while the link was up and the app had not
-    ///         called `stop()`), a failed text (`outbound` in state `failed`), a failed pairing
+    ///         called `stop()`; inside an `ExpectedRestartWindow` the mapper turns it into the
+    ///         info kind `expectedNodeRestart`), a failed text (`outbound` in state `failed`), a failed pairing
     ///         or setup stage, a storage failure, a guard failure, and the app's own `error`.
     /// warning something odd that the app copes with: a node still reconnecting, a node
     ///         restart, a packet the node refused, a dropped envelope, parse failures,
@@ -196,14 +216,15 @@ extension DiagnosticKind {
             }
         case .locationPermission(let permission):
             return permission == .denied || permission == .restricted ? .warning : .info
-        case .droppedEnvelope, .guardNotConfiguredForCrew:
+        case .droppedEnvelope, .guardNotConfiguredForCrew, .rollingLogPaused:
             return .warning
         case .packetResult(_, let outcome):
             return DiagnosticKind.packetOutcomeIsInfo(outcome) ? .info : .warning
         // info
         case .appLaunch, .scenePhase, .logsShared, .logsDeleted, .manualSnapshot, .handshakeComplete,
             .nodesReloaded, .senderAvailability, .pairingStarted, .incomingText, .receiptsEnvelope,
-            .rosterAnnounce, .memberHeard, .positionReceived, .setupStarted, .guardRemoved, .executorStatus:
+            .rosterAnnounce, .memberHeard, .positionReceived, .setupStarted, .guardRemoved, .executorStatus,
+            .setupSkipped, .expectedNodeRestart, .leftCrew, .sosStarted, .sosSent, .sosCancelled:
             return .info
         }
     }

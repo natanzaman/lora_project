@@ -13,7 +13,10 @@ public enum DiagnosticMapper {
 
     /// Kinds for a session event. Dropped: `.log` (free text), `.debugText`, `.packet`,
     /// `.queueStatus` and per-node NodeDB updates; a reloaded NodeDB is only its size.
-    public static func kinds(for event: SessionEvent) -> [DiagnosticKind] {
+    ///
+    /// `expectedRestart` is the stage of an open `ExpectedRestartWindow`: a `.linkDown` note then
+    /// becomes `.expectedNodeRestart`, which is not an error. Every other note is unchanged.
+    public static func kinds(for event: SessionEvent, expectedRestart: DiagnosticSetupStage? = nil) -> [DiagnosticKind] {
         switch event {
         case .state(let state):
             return [.sessionState(state: linkState(state), attempt: attempt(of: state))]
@@ -30,6 +33,9 @@ public enum DiagnosticMapper {
             }
             return [.positionReceived(node: NodeTag(position.nodeNum), present: true, ageSec: age)]
         case .note(let note):
+            if note.code == .linkDown, let stage = expectedRestart {
+                return [.expectedNodeRestart(stage: stage)]
+            }
             if note.code == .positionWithoutFix, let node = note.node {
                 return [.positionReceived(node: NodeTag(node), present: false, ageSec: nil)]
             }

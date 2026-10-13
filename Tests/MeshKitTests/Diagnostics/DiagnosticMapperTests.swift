@@ -246,4 +246,15 @@ final class DiagnosticMapperTests: XCTestCase {
             XCTAssertFalse(DiagnosticFormat.line(event, timeZone: TimeZone(secondsFromGMT: 0)!).isEmpty)
         }
     }
+
+    /// Review minor f: an announce carries one member, so the mapper invents no member count.
+    func testARosterAnnounceHasNoMemberCountUnlessTheCallerGivesOne() {
+        let announce = RosterAnnounce(sentAtMs: 1, uid: "u", displayName: "n", nodeNum: 0x51A0_1001)
+        let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.roster(fromNode: 0x51A0_1001, announce))
+        XCTAssertEqual(kinds, [.rosterAnnounce(from: NodeTag(0x1001), memberCount: nil)])
+        var tracker = DiagnosticOutboundTracker()
+        XCTAssertEqual(
+            tracker.kinds(for: DeliveryUpdate.roster(fromNode: 0x51A0_1001, announce)),
+            [.rosterAnnounce(from: NodeTag(0x1001), memberCount: nil)])
+    }
 }

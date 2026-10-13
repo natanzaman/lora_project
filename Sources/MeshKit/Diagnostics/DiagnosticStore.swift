@@ -160,8 +160,15 @@ public actor FileDiagnosticStore: DiagnosticStore {
         if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
     }
 
+    /// Empties the folder, hidden files and subfolders included (not only the files `list()`
+    /// shows), and keeps the folder itself with its protection and backup exclusion.
     public func removeAll() async throws {
         checkedEnds.removeAll()
-        for info in try await list() { try await remove(info.name) }
+        guard fileManager.fileExists(atPath: directory.path) else { return }
+        var failed = false
+        for item in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: []) {
+            do { try fileManager.removeItem(at: item) } catch { failed = true }
+        }
+        if failed { throw DiagnosticStoreError.ioFailed }
     }
 }

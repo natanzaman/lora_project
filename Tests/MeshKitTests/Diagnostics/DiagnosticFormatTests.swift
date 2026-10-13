@@ -62,4 +62,25 @@ final class DiagnosticFormatTests: XCTestCase {
         XCTAssertEqual(DiagnosticKind.pairingFailed(code: DiagnosticCode("x")).triggerCode.rawValue, "pairing_failed")
         XCTAssertEqual(DiagnosticKind.guardFailed(code: DiagnosticCode("x")).triggerCode.rawValue, "guard_failed")
     }
+
+    func testTheNewKindsHaveNamesFieldsLevelsAndAreas() {
+        let rows: [(DiagnosticKind, String, DiagnosticLevel, DiagnosticArea)] = [
+            (.expectedNodeRestart(stage: .apply), "nodeConfig expected_node_restart stage=apply", .info, .nodeConfig),
+            (.setupSkipped(stage: .check, reason: DiagnosticCode("setup.no_pin")),
+             "nodeConfig setup_skipped stage=check reason=setup.no_pin", .info, .nodeConfig),
+            (.rollingLogPaused, "app rolling_log_paused", .warning, .app),
+            (.leftCrew, "app left_crew", .info, .app),
+            (.sosStarted, "user sos_started", .info, .user),
+            (.sosSent(channelRemoved: true), "user sos_sent channel_removed=true", .info, .user),
+            (.sosCancelled, "user sos_cancelled", .info, .user),
+        ]
+        for (kind, text, level, area) in rows {
+            XCTAssertEqual(kind.level, level, text)
+            XCTAssertEqual(kind.area, area, text)
+            let line = DiagnosticFormat.line(event(wallMs: wall, monoMs: 0, level: kind.level, kind: kind), timeZone: utc)
+            XCTAssertTrue(line.hasSuffix(text), line)
+            let data = try? JSONEncoder().encode(kind)
+            XCTAssertEqual(data.flatMap { try? JSONDecoder().decode(DiagnosticKind.self, from: $0) }, kind)
+        }
+    }
 }
