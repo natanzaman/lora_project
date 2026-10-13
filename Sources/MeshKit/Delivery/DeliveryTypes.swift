@@ -179,6 +179,12 @@ public enum DeliveryUpdate: Sendable, Equatable {
     /// and the replay window, at `atMs` on the engine's clock: that node is in this crew and can
     /// currently respond. Not emitted for duplicates, stale or future envelopes, or the phone's own node.
     case memberHeard(node: UInt32, atMs: Int64)
+    /// A receipts envelope was handed to the sender (not emitted when the send threw or the envelope was
+    /// too large). `fromNode` is our node; counts only, never the pairs.
+    case receiptsSent(fromNode: UInt32, receipts: Int, reads: Int)
+    /// An authentic receipts envelope passed Open and the replay window: the whole batch is counted,
+    /// not only the entries for our texts. Not emitted for duplicates, stale or dropped envelopes.
+    case receiptsReceived(fromNode: UInt32, receipts: Int, reads: Int)
 }
 
 public enum DeliveryError: Error, Sendable, Equatable {

@@ -410,6 +410,10 @@ enum CLIFormat {
             return "dropped envelope from \(nodeId(node)): \(reason)"
         case .memberHeard(let node, _):
             return "crew member heard: \(nodeId(node))"
+        case .receiptsSent(let node, let receipts, let reads):
+            return "receipts sent by \(nodeId(node)): \(receipts) receipts, \(reads) reads"
+        case .receiptsReceived(let node, let receipts, let reads):
+            return "receipts received from \(nodeId(node)): \(receipts) receipts, \(reads) reads"
         }
     }
 
@@ -445,6 +449,16 @@ enum CLIFormat {
             d["event"] = "memberHeard"
             d["from"] = nodeId(node)
             d["atMs"] = atMs
+        case .receiptsSent(let node, let receipts, let reads):
+            d["event"] = "receiptsSent"
+            d["from"] = nodeId(node)
+            d["receipts"] = receipts
+            d["reads"] = reads
+        case .receiptsReceived(let node, let receipts, let reads):
+            d["event"] = "receiptsReceived"
+            d["from"] = nodeId(node)
+            d["receipts"] = receipts
+            d["reads"] = reads
         }
         return d
     }

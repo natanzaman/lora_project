@@ -151,7 +151,8 @@ final class NodeConfigRealCaptureTests: XCTestCase {
         XCTAssertEqual(check as? NodeConfigError, .incompleteConfig)
         let removal = await sessionThrownError { _ = try await executor.removeExtraChannels(crewKey: self.crewKey) }
         XCTAssertEqual(removal as? NodeConfigError, .incompleteConfig)
-        XCTAssertEqual(rig.node.wantConfigNonces.count, 3, "one re-read per operation")
+        // Handshake, the check's fresh read and its one re-read (spec 13.4), the removal's re-read.
+        XCTAssertEqual(rig.node.wantConfigNonces.count, 4)
         XCTAssertTrue(rig.node.adminReceived.isEmpty)
     }
 

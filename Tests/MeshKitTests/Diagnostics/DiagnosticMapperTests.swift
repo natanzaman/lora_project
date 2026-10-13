@@ -96,6 +96,13 @@ final class DiagnosticMapperTests: XCTestCase {
                        [.memberHeard(node: NodeTag(0xCEFE))])
     }
 
+    func testReceiptsEventsMapToTheEnvelopeKindWithDirectionTagAndCounts() {
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.receiptsSent(fromNode: 0xF1B1_CEFE, receipts: 3, reads: 1)),
+                       [.receiptsEnvelope(direction: .sent, node: NodeTag(0xCEFE), receipts: 3, reads: 1)])
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.receiptsReceived(fromNode: 0xF1B1_CEFE, receipts: 0, reads: 4)),
+                       [.receiptsEnvelope(direction: .received, node: NodeTag(0xCEFE), receipts: 0, reads: 4)])
+    }
+
     // MARK: Packet sender
 
     func testPacketOutcomesBecomeCodesWithoutNames() {

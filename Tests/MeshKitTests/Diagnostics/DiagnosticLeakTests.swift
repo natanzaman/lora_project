@@ -90,6 +90,8 @@ final class DiagnosticLeakTests: XCTestCase {
             .expectedNodeRestart(stage: .apply), .setupSkipped(stage: .check, reason: DiagnosticCode("setup.no_pin")),
             .sessionNoteDuringRestart(stage: .apply, code: .connectFailed, node: nil, error: DiagnosticCode("transport.connect_failed")),
             .rollingLogPaused, .leftCrew, .sosStarted, .sosSent(channelRemoved: false), .sosCancelled,
+            .receiptsEnvelope(direction: .sent, node: NodeTag(0xCEFE), receipts: 2, reads: 1),
+            .receiptsEnvelope(direction: .received, node: NodeTag(0xCEFE), receipts: 0, reads: 3),
         ])
         log.record(.appLaunch(appVersion: DiagnosticVersion("1.0"), build: DiagnosticVersion("1"), os: DiagnosticVersion("17.5")))
         await rig.stop()

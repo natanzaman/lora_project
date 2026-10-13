@@ -292,7 +292,7 @@ extension MeshRuntime {
                 if before == nil || atMs - (before ?? 0) >= 60_000 { persistState() }
                 rebuildConversation()
             }
-        case .roster, .dropped:
+        case .roster, .dropped, .receiptsSent, .receiptsReceived:
             break
         }
     }
@@ -383,7 +383,11 @@ extension MeshRuntime {
         let me = ctx.nodes.values.first(where: { $0.isMe }) ?? ctx.myNum.flatMap { ctx.nodes[$0] }
         model.status = StatusSummary.make(
             session: ctx.sessionState, me: me, myNode: ctx.myNode, active: activeSource, crewMatch: match, nowMs: now)
-        model.crewMatch = match
+        // Re-reading (Check node): the session is handshaking and holds no match; keep the last one.
+        var sessionReady = false
+        if case .ready = ctx.sessionState { sessionReady = true }
+        model.crewMatch = CrewMatchDisplay.shown(
+            fresh: match, previous: model.crewMatch, rereading: model.setup == .checking, sessionReady: sessionReady)
         let rawGps = await ctx.session.nodeGpsModeRaw()
         guard context === ctx else { return }
         let broadcastSecs = await ctx.session.nodePositionBroadcastSecsRaw()

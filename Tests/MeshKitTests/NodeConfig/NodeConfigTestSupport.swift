@@ -67,3 +67,21 @@ func nodeConfigAdminNames(_ messages: [AdminMessage]) -> [String] {
         }
     }
 }
+
+extension MockNode {
+    /// The node's current config dump as a scripted handshake that lost channel slot `slot`
+    /// (one dropped BLE frame). Set it as `scriptedHandshake`; clear it to serve a complete dump.
+    func dumpLosingChannel(_ slot: Int) -> [FromRadio] {
+        let fw = firmware
+        var frames = [Fixtures.myInfo(nodeNum: Fixtures.ownNodeNum), fw.ownNodeInfo(num: Fixtures.ownNodeNum)]
+        frames.append(Fixtures.metadata())
+        frames += fw.channelDump.filter { frame in
+            if case .channel(let c)? = frame.payloadVariant { return Int(c.index) != slot }
+            return true
+        }
+        frames += fw.configDump + fw.moduleConfigDump
+        frames += Fixtures.nodeInfoList(count: 3)
+        frames.append(Fixtures.configComplete(nonce: 0))
+        return frames
+    }
+}

@@ -278,6 +278,7 @@ public actor DeliveryEngine {
                     hopsAway: packet.hopsAway, replyTo: body.replyTo)))
                 queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
             case .receipts(let batch):
+                emit(.receiptsReceived(fromNode: packet.from, receipts: batch.receipts.count, reads: batch.reads.count))
                 _ = applyReceipts(batch, from: packet.from, now: now)
             case .rosterAnnounce(let announce):
                 emit(.roster(fromNode: packet.from, announce))
@@ -959,6 +960,7 @@ public actor DeliveryEngine {
             _ = try await sender.send(OutgoingPacket(
                 payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
                 wantAck: false, hopLimit: MeshKit.defaultHopLimit))
+            emit(.receiptsSent(fromNode: myNode, receipts: batch.receipts.count, reads: batch.reads.count))
             inFlightReceipts = []
             sendsInFlight -= 1
             if sendsInFlight == 0 { earlyResults.removeAll() }

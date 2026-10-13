@@ -80,7 +80,8 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     /// An outbound text changed state. `bytes` is the size of the text, not the text.
     case outbound(msgId: DiagnosticMsgId, bytes: Int, state: DeliveryState, attempt: Int, failure: DiagnosticCode?)
     case incomingText(from: NodeTag, msgId: DiagnosticMsgId, bytes: Int, isReply: Bool)
-    /// A receipts envelope: counts of receipts and of reads in it.
+    /// A receipts envelope handed to the sender (`sent`) or accepted from `node` (`received`): counts of
+    /// receipts and of reads in it, never the pairs. Source: `DeliveryUpdate.receiptsSent` / `.receiptsReceived`.
     case receiptsEnvelope(direction: DiagnosticDirection, node: NodeTag, receipts: Int, reads: Int)
     case rosterAnnounce(from: NodeTag, memberCount: Int?)
     case droppedEnvelope(from: NodeTag, reason: DiagnosticCode)

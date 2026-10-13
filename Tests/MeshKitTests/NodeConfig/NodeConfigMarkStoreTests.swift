@@ -317,10 +317,12 @@ final class NodeConfigMarkStoreTests: XCTestCase {
         let (rig, executor, faults) = await makeRig(store: store)
         faults.scriptReboots([], then: .answer(restartAfterMs: 2000))
         await rig.startAndWaitReady()
+        let nonces = rig.node.wantConfigNonces.count
         let report = try await check(executor)
         XCTAssertTrue(report.transactionUnconfirmed)
         XCTAssertEqual(report.differs, [])
         XCTAssertEqual(adminNames(rig), [], "check-only writes nothing")
+        XCTAssertEqual(rig.node.wantConfigNonces.count, nonces, "a marked node is not re-read (N45)")
 
         let applied = try await apply(rig, executor).get()
         XCTAssertTrue(applied.isConfigured)

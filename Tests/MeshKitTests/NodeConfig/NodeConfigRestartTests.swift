@@ -589,6 +589,7 @@ final class NodeConfigRestartTests: XCTestCase {
         let apply = startApply(rig, executor)
         let held = await eventually { gate.heldCount == 1 }
         XCTAssertTrue(held, "the run is inside the transaction")
+        let nonces = rig.node.wantConfigNonces.count
         let (key, options) = (crewKey, options)
         let checking = Running(clock: rig.clock) { try await executor.check(crewKey: key, options: options) }
         let returned = await eventually { checking.done.value }
@@ -596,6 +597,7 @@ final class NodeConfigRestartTests: XCTestCase {
         let report = try XCTUnwrap(checking.value)
         XCTAssertTrue(report.transactionPending)
         XCTAssertTrue(report.checkOnly)
+        XCTAssertEqual(rig.node.wantConfigNonces.count, nonces, "no re-read while the transaction is open (N45)")
         XCTAssertFalse(report.isConfigured)
         XCTAssertEqual(report.differs, [], "nothing was compared")
         XCTAssertFalse(apply.done.value, "it did not wait for the run, nor end it")

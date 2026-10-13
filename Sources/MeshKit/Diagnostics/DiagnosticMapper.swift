@@ -88,6 +88,10 @@ public enum DiagnosticMapper {
             return [.droppedEnvelope(from: NodeTag(fromNode), reason: dropCode(reason))]
         case .memberHeard(let node, _):
             return [.memberHeard(node: NodeTag(node))]
+        case .receiptsSent(let node, let receipts, let reads):
+            return [.receiptsEnvelope(direction: .sent, node: NodeTag(node), receipts: receipts, reads: reads)]
+        case .receiptsReceived(let node, let receipts, let reads):
+            return [.receiptsEnvelope(direction: .received, node: NodeTag(node), receipts: receipts, reads: reads)]
         }
     }
 

@@ -369,6 +369,7 @@ public actor NodeConfigExecutor {
     /// removal). Needs the same inputs as `apply`. It never waits for a transaction (spec 13.4):
     /// while one is open it reports `transactionPending`, and for a node marked unconfirmed
     /// `transactionUnconfirmed`, both without comparing anything (the dump would show unsaved values).
+    /// Otherwise it re-reads the node first (one `want_config`, no reboot), unless a restart hold is on.
     public func check(crewKey: CrewKey, options: NodeConfigOptions) async throws -> NodeConfigReport {
         let plan = try NodeConfigPlan(crewKey: crewKey, options: options)
         try await loadMarksOrFail()
@@ -384,10 +385,20 @@ public actor NodeConfigExecutor {
             let watcher = await NodeConfigWatcher(session: self.session, clock: self.clock)
             defer { watcher.stop() }
             // The mark first: a marked node's dump is not read (and counted as read) at all.
-            if self.isUnconfirmed(try await self.readyState().0) {
+            let checkedNode = try await self.readyState().0
+            if self.isUnconfirmed(checkedNode) {
                 return NodeConfigReport(checkOnly: true, developmentKeepNodePin: !plan.pinGiven, transactionUnconfirmed: true)
             }
-            let (_, state) = try await self.completeState(watcher: watcher)
+            // A fresh dump, so a change made on the node itself (a button toggle) shows (N45). Not
+            // during a restart hold: a re-read there ends a timed hold (N39 d), so the last dump is
+            // used and never re-read. Defensive: production does not reach a hold here (a timed hold
+            // comes with a mark, answered above; an untimed one exists only inside an apply).
+            let fresh = await self.session.activeSendHold() == nil
+            if fresh { try await self.refresh(watcher: watcher) }
+            let (node, state) = try await self.completeState(watcher: watcher, mayReread: fresh)
+            // The link may have come back to another node during the re-read (spec 13.4: a marked
+            // node is never reported as matching).
+            guard node == checkedNode else { throw NodeConfigError.notReady }
             let differs = plan.diff(against: state).differs
             return NodeConfigReport(
                 differs: differs, remaining: differs, checkOnly: true, developmentKeepNodePin: !plan.pinGiven)
@@ -1176,9 +1187,13 @@ public actor NodeConfigExecutor {
 
     /// The ready state, re-read once if the dump lacked a channel slot or our own
     /// user: planning against defaults could disable nothing or reset `is_licensed`.
-    private func completeState(watcher: NodeConfigWatcher) async throws -> (UInt32, NodeConfigState) {
+    /// `mayReread` false: an incomplete dump is final (a re-read would end a restart hold).
+    private func completeState(
+        watcher: NodeConfigWatcher, mayReread: Bool = true
+    ) async throws -> (UInt32, NodeConfigState) {
         let first = try await readyState()
         if first.1.isComplete { return first }
+        if !mayReread { throw NodeConfigError.incompleteConfig }
         try await refresh(watcher: watcher)
         let second = try await readyState()
         guard second.1.isComplete else { throw NodeConfigError.incompleteConfig }

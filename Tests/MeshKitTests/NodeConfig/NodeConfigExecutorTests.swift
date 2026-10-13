@@ -167,12 +167,15 @@ final class NodeConfigExecutorTests: XCTestCase {
         let (rig, executor) = await makeRig()
         await rig.startAndWaitReady()
         let before = rig.sentToRadio.count
+        let nonces = rig.node.wantConfigNonces.count
         let report = try await executor.check(crewKey: crewKey, options: options)
         XCTAssertTrue(report.checkOnly)
         XCTAssertEqual(report.remaining, report.differs)
         XCTAssertFalse(report.differs.isEmpty)
         XCTAssertEqual(report.written, [])
-        XCTAssertEqual(rig.sentToRadio.count, before)
+        // Only the re-read (N45): one want_config, nothing else.
+        XCTAssertEqual(rig.sentToRadio.count, before + 1)
+        XCTAssertEqual(rig.node.wantConfigNonces.count, nonces + 1)
         XCTAssertEqual(rig.node.adminReceived.count, 0)
     }
 
