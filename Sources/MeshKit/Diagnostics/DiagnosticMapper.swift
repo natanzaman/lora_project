@@ -13,6 +13,7 @@ public enum DiagnosticMapper {
 
     /// Kinds for a session event. Dropped: `.log` (free text), `.debugText`, `.packet`,
     /// `.queueStatus` and per-node NodeDB updates; a reloaded NodeDB is only its size.
+    /// `DiagnosticFieldTracker` reads the dropped packet, queue and node events for its own lines.
     ///
     /// `expectedRestart` is the stage of an open `ExpectedRestartWindow`: a `.linkDown` note then
     /// becomes `.expectedNodeRestart`, which is not an error, and the connect and handshake failures
@@ -81,7 +82,7 @@ public enum DiagnosticMapper {
         case .incomingText(let text):
             return [.incomingText(
                 from: NodeTag(text.fromNode), msgId: DiagnosticMsgId(text.msgId), bytes: text.text.utf8.count,
-                isReply: text.replyTo != nil)]
+                isReply: text.replyTo != nil, hops: text.hopsAway)]
         case .roster(let fromNode, _):
             return [.rosterAnnounce(from: NodeTag(fromNode), memberCount: memberCount)]
         case .dropped(let fromNode, let reason):

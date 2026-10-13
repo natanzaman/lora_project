@@ -11,7 +11,7 @@
 # Steps: Swift build with zero warnings (library, CLI and tests, -warnings-as-errors),
 # swift test N times (the soak sweep only in the first), iOS Simulator library build with zero warnings in Sources/,
 # demo app: reproducible xcodegen output and an iOS Simulator build with zero warnings in Sources/ and App/,
-# Python vector checker and unit tests, secret scan of tracked files, and
+# Python vector checker and unit tests, field report tests (stdlib python3), secret scan of tracked files, and
 # festy_app untouched. Logs go to .build-check/logs/.
 set -u -o pipefail
 
@@ -82,6 +82,14 @@ if [ "${1:-}" = "--quick" ]; then
             tail -20 "$LOGS/quick-pytest.log"
             fail "Python unit tests (see $LOGS/quick-pytest.log)"
         fi
+    fi
+
+    step "quick: field report tests"
+    if (cd tools && python3 -m unittest field_report_test) >"$LOGS/quick-field-report.log" 2>&1; then
+        pass "field report tests: $(grep -E '^Ran ' "$LOGS/quick-field-report.log")"
+    else
+        tail -20 "$LOGS/quick-field-report.log"
+        fail "field report tests (see $LOGS/quick-field-report.log)"
     fi
 
     step "quick: secret scan of tracked files"
@@ -212,6 +220,15 @@ else
         tail -20 "$LOGS/pytest.log"
         fail "Python unit tests (see $LOGS/pytest.log)"
     fi
+fi
+
+# 4b. tools/field_report.py (Phase 4 field tests): stdlib python3, not the reference venv (P4-4).
+step "field report tests"
+if (cd tools && python3 -m unittest field_report_test) >"$LOGS/field-report.log" 2>&1; then
+    pass "field report tests: $(grep -E '^Ran ' "$LOGS/field-report.log")"
+else
+    tail -20 "$LOGS/field-report.log"
+    fail "field report tests (see $LOGS/field-report.log)"
 fi
 
 # 5. Secrets: crew keys, channel PSKs, BLE PINs in tracked files.

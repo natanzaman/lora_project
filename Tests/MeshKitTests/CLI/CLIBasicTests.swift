@@ -3,6 +3,7 @@ import MeshProto
 import XCTest
 
 @testable import MeshKit
+@testable import meshctl
 
 /// The built `meshctl` binary, driven as a subprocess without any node attached.
 /// Every run sets `MESHCTL_AUTO_PORTS`, so none of these can touch a real serial port.
@@ -82,6 +83,72 @@ final class CLIBasicTests: XCTestCase {
             let r = try await cliRun(args)
             XCTAssertEqual(r.status, 2, "args \(args): \(r.stderr)")
         }
+    }
+
+    // MARK: send-text bursts (--count, --every, --json)
+
+    private func parseSend(_ extra: [String], crew: Bool = true) throws -> SendTextOptions {
+        var warnings: [String] = []
+        let link = try secretInvite().link
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("meshctl-burst-parse-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("crew.txt")
+        try link.write(to: file, atomically: true, encoding: .utf8)
+        let args = ["send-text", "hi"] + (crew ? ["--crew-file", file.path] : []) + extra
+        guard case .sendText(let o) = try CLIArguments.parse(args, warnings: &warnings).get() else {
+            throw CLIUsageError("not send-text")
+        }
+        return o
+    }
+
+    private func usageMessage(_ extra: [String], crew: Bool = true) -> String? {
+        do { _ = try parseSend(extra, crew: crew); return nil } catch let e as CLIUsageError { return e.message } catch { return "\(error)" }
+    }
+
+    func testBurstFlagsDefaultToOneTextWithoutJSON() throws {
+        let o = try parseSend([])
+        XCTAssertEqual(o.count, 1)
+        XCTAssertEqual(o.everySeconds, 2)
+        XCTAssertFalse(o.json)
+    }
+
+    func testBurstCountRange() throws {
+        XCTAssertEqual(try parseSend(["--count", "1"]).count, 1)
+        XCTAssertEqual(try parseSend(["--count", "50", "--every", "0"]).count, 50)
+        for bad in ["0", "51", "-1", "x", "2.5", ""] {
+            XCTAssertNotNil(usageMessage(["--count", bad]), "--count \(bad)")
+        }
+    }
+
+    func testBurstEveryRangeAndNeedsCountAboveOne() throws {
+        XCTAssertEqual(try parseSend(["--count", "2", "--every", "0"]).everySeconds, 0)
+        XCTAssertEqual(try parseSend(["--count", "2", "--every", "600"]).everySeconds, 600)
+        XCTAssertEqual(try parseSend(["--count", "2", "--every", "0.5"]).everySeconds, 0.5)
+        for bad in ["-1", "601", "x", "nan", "inf"] {
+            XCTAssertNotNil(usageMessage(["--count", "2", "--every", bad]), "--every \(bad)")
+        }
+        XCTAssertEqual(usageMessage(["--every", "3"]), "--every needs --count above 1")
+        XCTAssertEqual(usageMessage(["--count", "1", "--every", "3"]), "--every needs --count above 1")
+        XCTAssertEqual(usageMessage(["--every", "3", "--count", "4"]), nil)
+    }
+
+    func testBurstFlagsNeedACrewFile() {
+        for extra in [["--count", "3"], ["--every", "1"], ["--json"]] {
+            let message = usageMessage(extra, crew: false)
+            XCTAssertTrue(message?.hasSuffix("needs --crew-file") == true, "\(extra): \(message ?? "accepted")")
+        }
+    }
+
+    func testJSONWithASingleTextIsAccepted() throws {
+        let o = try parseSend(["--json"])
+        XCTAssertTrue(o.json)
+        XCTAssertEqual(o.count, 1)
+    }
+
+    func testUsageListsTheBurstFlags() {
+        for flag in ["--count N", "--every SECONDS"] { XCTAssertTrue(CLIUsage.text.contains(flag), flag) }
+        XCTAssertTrue(CLIUsage.text.contains("--json                     Crew mode:"))
     }
 
     private func secretInvite() throws -> (link: String, keyParam: String) {

@@ -28,12 +28,21 @@ enum CLISendTextCommand {
             return "the text contains a crew link, which would broadcast the crew key (pass it with --crew-file)"
         }
         if o.crew != nil {
+            let cap = DraftText.maxBytes(replying: o.replyTo != nil)
+            let reply = o.replyTo != nil ? " in a reply" : ""
             do {
                 try EnvelopeBody.text(TextMessage(sentAtMs: nowMs, text: o.text, replyTo: o.replyTo)).validate()
             } catch {
-                let cap = DraftText.maxBytes(replying: o.replyTo != nil)
-                return "not a valid crew text (\(error)): 1...\(cap) UTF-8 bytes allowed" + (o.replyTo != nil ? " in a reply" : "")
-                    + ", this one has \(size)"
+                return "not a valid crew text (\(error)): 1...\(cap) UTF-8 bytes allowed" + reply + ", this one has \(size)"
+            }
+            if o.count > 1 {
+                // The longest suffix is the last one ("N/N"): check it before anything is sent.
+                let suffix = numberSuffix(o.count, of: o.count)
+                let longest = size + suffix.utf8.count
+                if longest > cap {
+                    return "with --count \(o.count) the longest numbered text (the text plus the suffix \"\(suffix)\", "
+                        + "\(suffix.utf8.count) bytes) is \(longest) UTF-8 bytes; a crew text holds at most \(cap)" + reply
+                }
             }
             return nil
         }
@@ -47,6 +56,9 @@ enum CLISendTextCommand {
         }
         return nil
     }
+
+    /// `" i/N"`: what a burst appends to each text.
+    static func numberSuffix(_ i: Int, of n: Int) -> String { " \(i)/\(n)" }
 
     // MARK: Plain Meshtastic text
 
@@ -164,9 +176,92 @@ enum CLISendTextCommand {
 
     // MARK: Crew text (tracked, through DeliveryEngine)
 
-    private struct CrewProgress: Sendable {
-        var last: OutboundMessage?
+    /// What the CLI saw of one queued text of the run.
+    private struct BurstText: Sendable {
+        var i: Int
+        var bytes: Int
+        var sentMs: Int64
+        var heardMs: Int64?
+        var deliveredMs: Int64?
+        var last: OutboundMessage
         var printed = ""
+    }
+
+    /// Follows every text of one run: progress lines, and the CLI-clock times for `--json`.
+    private final class BurstTracker: @unchecked Sendable {
+        let n: Int
+        let json: Bool
+        let clock: MeshClock
+        let out: CLIOutput
+        let done: AsyncStream<Void>
+        private let doneContinuation: AsyncStream<Void>.Continuation
+        private let lock = NSLock()
+        private var texts: [UInt64: BurstText] = [:]
+        /// Updates that arrived before `register` knew their msgId.
+        private var early: [UInt64: [(OutboundMessage, Int64)]] = [:]
+
+        init(n: Int, json: Bool, clock: MeshClock, out: CLIOutput) {
+            self.n = n
+            self.json = json
+            self.clock = clock
+            self.out = out
+            (done, doneContinuation) = AsyncStream<Void>.makeStream()
+        }
+
+        var snapshot: [BurstText] { lock.withLock { texts.values.sorted { $0.i < $1.i } } }
+
+        func handle(_ r: OutboundMessage) {
+            let now = clock.nowMs()
+            let line: String? = lock.withLock {
+                guard var t = texts[r.msgId] else {
+                    early[r.msgId, default: []].append((r, now))
+                    return nil
+                }
+                let line = Self.observe(r, atMs: now, into: &t)
+                texts[r.msgId] = t
+                return line
+            }
+            if let line, !json { out.out(line) }
+            checkDone()
+        }
+
+        /// Called once the engine accepted text `i`.
+        func register(_ record: OutboundMessage, i: Int, bytes: Int, sentMs: Int64) {
+            let lines: [String] = lock.withLock {
+                var t = BurstText(i: i, bytes: bytes, sentMs: sentMs, last: record)
+                var lines: [String] = []
+                for (r, at) in early.removeValue(forKey: record.msgId) ?? [] {
+                    if let line = Self.observe(r, atMs: at, into: &t) { lines.append(line) }
+                }
+                texts[record.msgId] = t
+                return lines
+            }
+            if !json { for line in lines { out.out(line) } }
+            checkDone()
+        }
+
+        private func checkDone() {
+            let finished = lock.withLock { texts.count == n && texts.values.allSatisfy { $0.last.state.isTerminal } }
+            if finished { doneContinuation.yield() }
+        }
+
+        /// The progress line for a state change, nil when there is nothing new to print.
+        private static func observe(_ r: OutboundMessage, atMs: Int64, into t: inout BurstText) -> String? {
+            // A text that ended stays ended in the output.
+            if t.last.state.isTerminal { return nil }
+            // The engine can publish a stale snapshot just after a newer one (same state, fewer attempts).
+            if r.state == t.last.state, r.attempts < t.last.attempts, r.updatedAtMs <= t.last.updatedAtMs { return nil }
+            t.last = r
+            if r.state == .heardOnMesh, t.heardMs == nil { t.heardMs = atMs }
+            if r.state == .delivered {
+                if t.deliveredMs == nil { t.deliveredMs = atMs }
+                if t.heardMs == nil { t.heardMs = t.deliveredMs }
+            }
+            let text = CLIFormat.deliveryStateText(r)
+            guard t.printed != text else { return nil }
+            t.printed = text
+            return "[" + CLIFormat.timestamp(atMs) + "] msg \(CLIFormat.msgId(r.msgId)) \(text)"
+        }
     }
 
     private static func runCrew(
@@ -214,69 +309,115 @@ enum CLISendTextCommand {
         // Receipts come back as ordinary packets: the engine must see them.
         let packets = await session.receivedPackets()
         await engine.start()
+        let n = o.count
+        let clock = env.clock
+        let out = env.out
+        let tracker = BurstTracker(n: n, json: o.json, clock: clock, out: out)
         let forwarder = Task {
             for await packet in packets { await engine.handleInbound(packet) }
         }
+        let collector = Task {
+            for await update in updates {
+                if case .outbound(let r) = update { tracker.handle(r) }
+            }
+        }
         func shutDown() async {
             forwarder.cancel()
+            collector.cancel()
             await engine.stop()
             await session.stop()
         }
 
-        let record: OutboundMessage
-        do {
-            record = try await engine.send(text: o.text, replyTo: o.replyTo)
-        } catch DeliveryError.invalidText(let reason) {
-            env.out.err("error: not a valid crew text (\(reason.rawValue))")
-            await shutDown()
-            return 2
-        } catch {
-            env.out.err("error: could not queue the text: \(error)")
-            await shutDown()
-            return 1
-        }
-        env.out.out("queued \(CLIFormat.msgId(record.msgId)) on channel \(channel) (state in \(storeURL.path))")
-
-        let progress = CLIBox(CrewProgress())
-        let clock = env.clock
-        let out = env.out
-        let race = await CLIRace.run(timeoutMs: CLITime.ms(o.waitSeconds), clock: clock, stop: env.stop) { @Sendable in
-            for await update in updates {
-                guard case .outbound(let r) = update, r.msgId == record.msgId else { continue }
-                // The engine can publish a stale snapshot just after a newer one (same state, fewer attempts).
-                if let seen = progress.value.last, r.state == seen.state, r.attempts < seen.attempts,
-                   r.updatedAtMs <= seen.updatedAtMs { continue }
-                let text = CLIFormat.deliveryStateText(r)
-                progress.update { $0.last = r }
-                if progress.value.printed != text {
-                    progress.update { $0.printed = text }
-                    out.out("[" + CLIFormat.timestamp(clock.nowMs()) + "] msg \(CLIFormat.msgId(r.msgId)) \(text)")
+        // Text i is queued at start + (i - 1) * every, on the CLI clock.
+        let startMs = clock.nowMs()
+        let everyMs = CLITime.ms(o.everySeconds)
+        var interrupted = false
+        var queueFailure: Int32?
+        for i in 1...n {
+            if i > 1 {
+                let wait = startMs + Int64(i - 1) * everyMs - clock.nowMs()
+                if wait > 0 {
+                    let slept = await CLIRace.run(timeoutMs: wait, clock: clock, stop: env.stop) { @Sendable in
+                        // Only the deadline or Ctrl-C ends this wait.
+                        do { try await clock.sleep(forMs: 3_600_000_000) } catch {}
+                    }
+                    if case .interrupted = slept { interrupted = true }
+                } else if env.stop.isTriggered {
+                    interrupted = true
                 }
-                if r.state == .delivered || r.state == .failed { return }
+                if interrupted { break }
+            }
+            let body = n > 1 ? o.text + numberSuffix(i, of: n) : o.text
+            let which = n > 1 ? " (text \(i) of \(n))" : ""
+            let record: OutboundMessage
+            do {
+                record = try await engine.send(text: body, replyTo: o.replyTo)
+            } catch DeliveryError.invalidText(let reason) {
+                env.out.err("error: not a valid crew text (\(reason.rawValue))\(which)")
+                queueFailure = 2
+                break
+            } catch {
+                env.out.err("error: could not queue the text\(which): \(error)")
+                queueFailure = 1
+                break
+            }
+            tracker.register(record, i: i, bytes: body.utf8.count, sentMs: clock.nowMs())
+            if !o.json {
+                env.out.out("queued \(CLIFormat.msgId(record.msgId)) on channel \(channel) (state in \(storeURL.path))")
+            }
+        }
+
+        var race: CLIRaceResult<Void>?
+        if !interrupted, queueFailure == nil {
+            // --wait counts from the last text queued.
+            race = await CLIRace.run(timeoutMs: CLITime.ms(o.waitSeconds), clock: clock, stop: env.stop) { @Sendable in
+                for await _ in tracker.done { return }
             }
         }
         // Read before `shutDown()`: a stopped session no longer vouches for the node.
         let matchStillHolds = await session.crewMatchHolds()
         await shutDown()
 
-        let final = progress.value.last ?? record
-        switch final.state {
-        case .delivered:
-            return 0
-        case .failed where final.failure == .tooLarge:
-            env.out.err("error: delivery failed (tooLarge): the envelope is over the node's packet size limit, so it was not retried")
-        case .failed:
-            env.out.err("error: delivery failed (\(final.failure?.rawValue ?? "unknown"))")
-        default:
-            if final.state == .queued, matchStillHolds == false {
-                // The node changed under us: the gate holds the text back (spec 11), nothing was sent.
-                env.out.err("error: \(notConfiguredForCrewMessage) (state: queued)")
-            } else if case .interrupted = race {
-                env.out.err("error: interrupted (state: \(final.state.rawValue))")
-            } else {
-                env.out.err("error: not delivered within \(CLISession.formatSeconds(o.waitSeconds)) (state: \(final.state.rawValue))")
+        let texts = tracker.snapshot
+        let wasInterrupted: Bool
+        if case .interrupted? = race { wasInterrupted = true } else { wasInterrupted = interrupted }
+        var delivered = 0
+        var failed = 0
+        for t in texts {
+            let final = t.last
+            if o.json {
+                out.out(CLIFormat.sendBurstLine(
+                    i: t.i, n: n, msgId: final.msgId, bytes: t.bytes, sentMs: t.sentMs, heardMs: t.heardMs,
+                    deliveredMs: t.deliveredMs, state: final.state, attempts: final.attempts, failure: final.failure))
+            }
+            let prefix = n > 1 ? "text \(t.i) of \(n) (\(CLIFormat.msgId(final.msgId))): " : ""
+            switch final.state {
+            case .delivered:
+                delivered += 1
+            case .failed where final.failure == .tooLarge:
+                failed += 1
+                env.out.err("error: \(prefix)delivery failed (tooLarge): the envelope is over the node's packet size limit, so it was not retried")
+            case .failed:
+                failed += 1
+                env.out.err("error: \(prefix)delivery failed (\(final.failure?.rawValue ?? "unknown"))")
+            default:
+                if final.state == .queued, matchStillHolds == false {
+                    // The node changed under us: the gate holds the text back (spec 11), nothing was sent.
+                    env.out.err("error: \(prefix)\(notConfiguredForCrewMessage) (state: queued)")
+                } else if wasInterrupted {
+                    env.out.err("error: \(prefix)interrupted (state: \(final.state.rawValue))")
+                } else {
+                    env.out.err("error: \(prefix)not delivered within \(CLISession.formatSeconds(o.waitSeconds)) (state: \(final.state.rawValue))")
+                }
             }
         }
-        return 1
+        if interrupted, texts.count < n {
+            env.out.err("error: interrupted before the other \(n - texts.count) of \(n) texts were queued")
+        }
+        if o.json {
+            out.out(CLIFormat.sendBurstSummary(n: n, delivered: delivered, failed: failed, pending: n - delivered - failed))
+        }
+        if let queueFailure { return queueFailure }
+        return delivered == n ? 0 : 1
     }
 }

@@ -74,6 +74,21 @@ final class DiagnosticLeakTests: XCTestCase {
 
         // Everything the layers emitted goes through the mapper, as the app will do it.
         for event in rig.events.items { log.record(DiagnosticMapper.kinds(for: event)) }
+        // The field-test lines: the tracker over the same events, the sampler over known coordinates.
+        var fields = DiagnosticFieldTracker()
+        var tick: Int64 = 0
+        for event in rig.events.items {
+            tick += 1_000
+            log.record(fields.kinds(for: event, nowMs: tick))
+        }
+        log.record(fields.flush(nowMs: tick + 1_000))
+        var sampler = PositionAccuracySampler()
+        let nowMs = rig.clock.nowMs()
+        let nodeFix = NodePosition(nodeNum: SimulatedNode.ownNodeNum, lat: 48.85837009, lng: 2.29448123, fixTimeMs: nowMs - 2_000)
+        let phoneFix = LocationFix(lat: 48.85847, lng: 2.29458, accuracyM: 6, fixTimeMs: nowMs - 1_000, source: .phone)
+        let accuracy = try XCTUnwrap(sampler.sample(node: nodeFix, phone: phoneFix, nowMs: nowMs))
+        log.record(accuracy)
+        log.record(fields.phoneBattery(level: 71, charging: true, nowMs: tick))
         var tracker = DiagnosticOutboundTracker()
         for update in updates.items { log.record(tracker.kinds(for: update, memberCount: 2)) }
         for event in rig.senderEvents.items { log.record(DiagnosticMapper.kinds(for: event)) }
@@ -92,6 +107,9 @@ final class DiagnosticLeakTests: XCTestCase {
             .rollingLogPaused, .leftCrew, .sosStarted, .sosSent(channelRemoved: false), .sosCancelled,
             .receiptsEnvelope(direction: .sent, node: NodeTag(0xCEFE), receipts: 2, reads: 1),
             .receiptsEnvelope(direction: .received, node: NodeTag(0xCEFE), receipts: 0, reads: 3),
+            .nodeStats(node: NodeTag(SimulatedNode.ownNodeNum), battery: 61, voltage: 3.8, channelUtil: 12.5, airUtilTx: 1.25),
+            .packetHeard(from: NodeTag(alexNum), port: .crew, hops: 1, snr: 6.5, rssi: -75),
+            .txQueue(free: 9, maxLen: 16, lowest: 3),
         ])
         log.record(.appLaunch(appVersion: DiagnosticVersion("1.0"), build: DiagnosticVersion("1"), os: DiagnosticVersion("17.5")))
         await rig.stop()
@@ -114,7 +132,7 @@ final class DiagnosticLeakTests: XCTestCase {
         XCTAssertEqual(rolling.skippedLines, 0)
         let kinds = rolling.events.map(\.kind)
         XCTAssertTrue(kinds.contains { if case .outbound(_, _, .failed, _, let f) = $0 { return f != nil } else { return false } })
-        XCTAssertTrue(kinds.contains { if case .incomingText(let from, _, _, true) = $0 { return from == NodeTag(alexNum) } else { return false } })
+        XCTAssertTrue(kinds.contains { if case .incomingText(let from, _, _, true, _) = $0 { return from == NodeTag(alexNum) } else { return false } })
         XCTAssertTrue(kinds.contains { if case .positionReceived(let n, true, _) = $0 { return n == NodeTag(alexNum) } else { return false } })
         XCTAssertTrue(kinds.contains { if case .sessionNote(.linkDown, _, _) = $0 { return true } else { return false } })
         XCTAssertTrue(kinds.contains { if case .handshakeComplete = $0 { return true } else { return false } })
@@ -122,6 +140,11 @@ final class DiagnosticLeakTests: XCTestCase {
         XCTAssertTrue(kinds.contains(.setupSkipped(stage: .check, reason: DiagnosticCode("setup.no_pin"))))
         XCTAssertTrue(kinds.contains(.sosSent(channelRemoved: false)))
         XCTAssertTrue(kinds.contains(.leftCrew))
+        XCTAssertTrue(kinds.contains { if case .packetHeard(let from, .crew, _, _, _) = $0 { return from == NodeTag(alexNum) } else { return false } })
+        XCTAssertTrue(kinds.contains { if case .txQueue = $0 { return true } else { return false } })
+        XCTAssertTrue(kinds.contains { if case .nodeStats = $0 { return true } else { return false } })
+        XCTAssertTrue(kinds.contains(.phoneBattery(level: 71, charging: true)))
+        XCTAssertTrue(kinds.contains(accuracy))
 
         // ... and none of what must stay out is in any stored or exported byte.
         var blobs: [(String, Data)] = []
@@ -148,7 +171,7 @@ final class DiagnosticLeakTests: XCTestCase {
             "outgoing_one", "reply_from_a_friend", "plain_hello", "\(marker)_outgoing_one",
             "\(marker)_reply_from_a_friend", "plain_hello_\(marker)", "zephyr_secret_crew", "zebulon_quillfeather",
             "bo_placeholder",
-            "41.31415", "87.27182", "48.85837", "2.29448", "413141592", "872718281", "488583700", "22944812",
+            "41.31415", "87.27182", "48.85837", "2.29448", "48.85847", "2.29458", "488584700", "22945800", "413141592", "872718281", "488583700", "22944812",
             longName, "Quillfeather", "ZQF1", "Bo Placeholder",
             "\"text\"", "\"lat\"", "\"lng\"", "\"latitude\"", "\"longitude\"", "\"altitude\"", "\"name\"",
         ]

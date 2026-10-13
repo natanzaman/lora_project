@@ -64,11 +64,17 @@ final class DiagnosticMapperTests: XCTestCase {
         let text = IncomingText(fromNode: 0x51A0_1001, msgId: 7, text: "caf\u{e9} \u{1F600}", sentAtMs: 1, receivedAtMs: 2,
                                 replyTo: Receipt(fromNode: 5, msgId: 6))
         XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.incomingText(text)), [
-            .incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(7), bytes: 10, isReply: true)])
+            .incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(7), bytes: 10, isReply: true, hops: nil)])
         var plain = text
         plain.replyTo = nil
         XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.incomingText(plain)), [
-            .incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(7), bytes: 10, isReply: false)])
+            .incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(7), bytes: 10, isReply: false, hops: nil)])
+    }
+
+    func testAnIncomingTextCarriesTheHopsItArrivedWith() {
+        let text = IncomingText(fromNode: 0x51A0_1001, msgId: 7, text: "hi", sentAtMs: 1, receivedAtMs: 2, hopsAway: 2)
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.incomingText(text)), [
+            .incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(7), bytes: 2, isReply: false, hops: 2)])
     }
 
     func testARosterAnnounceKeepsTheSenderAndTheMemberCountOnly() throws {
@@ -203,7 +209,7 @@ final class DiagnosticMapperTests: XCTestCase {
             .sessionState(state: .waitingToReconnect, attempt: 1), .sessionState(state: .ready, attempt: nil),
             .outbound(msgId: DiagnosticMsgId(1), bytes: 1, state: .delivered, attempt: 1, failure: nil),
             .setupResult(stage: .check, ok: true, code: DiagnosticCode("x"), differing: 2),
-            .pairingStarted, .manualSnapshot, .incomingText(from: NodeTag(1), msgId: DiagnosticMsgId(1), bytes: 1, isReply: false),
+            .pairingStarted, .manualSnapshot, .incomingText(from: NodeTag(1), msgId: DiagnosticMsgId(1), bytes: 1, isReply: false, hops: nil),
             .droppedEnvelope(from: NodeTag(1), reason: DiagnosticCode("x")), .guardNotConfiguredForCrew,
             .packetResult(packetId: 1, outcome: DiagnosticCode("packet.too_large")),
             .sessionNote(code: .nodeLogRecord, node: nil, error: nil), .sessionNote(code: .heartbeatFailed, node: nil, error: nil),
@@ -236,7 +242,7 @@ final class DiagnosticMapperTests: XCTestCase {
             .sessionNoteDuringRestart(stage: .apply, code: .connectFailed, node: NodeTag(1), error: DiagnosticCode("transport.connect_failed")),
             .senderAvailability(ready: false), .pairingStarted, .pairingFailed(code: DiagnosticCode("ble.authentication_failed")),
             .outbound(msgId: DiagnosticMsgId(0xFF), bytes: 5, state: .failed, attempt: 2, failure: DiagnosticCode("delivery.no_receipt")),
-            .incomingText(from: NodeTag(2), msgId: DiagnosticMsgId(1), bytes: 3, isReply: true),
+            .incomingText(from: NodeTag(2), msgId: DiagnosticMsgId(1), bytes: 3, isReply: true, hops: nil),
             .receiptsEnvelope(direction: .received, node: NodeTag(3), receipts: 2, reads: 1),
             .rosterAnnounce(from: NodeTag(4), memberCount: nil), .droppedEnvelope(from: NodeTag(5), reason: DiagnosticCode("x")),
             .memberHeard(node: NodeTag(6)), .packetResult(packetId: 77, outcome: DiagnosticCode("packet.failed.5")),

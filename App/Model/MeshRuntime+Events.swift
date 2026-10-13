@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import MeshKit
+import UIKit
 
 // MeshKit streams in, `AppModel` state out.
 
@@ -12,10 +13,14 @@ extension MeshRuntime {
         // Through the mapper: `.log` text and node names never reach the log.
         // A link-down while a setup stage restarts the node is the plan, not an error.
         log.record(DiagnosticMapper.kinds(for: event, expectedRestart: restartWindow.openStage))
+        // What the mapper leaves out: my node's stats, the transmit queue, every packet heard.
+        log.record(fieldTracker.kinds(for: event, nowMs: clock.nowMs()))
+        scheduleQueueFlush()
         if case .state(.ready) = event { restartWindow.sessionReady() }
         switch event {
         case .state(let state):
             ctx.sessionState = state
+            updateFieldTest()
             if case .waitingToReconnect = state, ctx.firstHandshakePending {
                 // A first connect that fails ends the pairing attempt with the reason (wrong PIN,
                 // a node used over USB, out of range); only an established link retries on its own.
@@ -56,8 +61,9 @@ extension MeshRuntime {
         case .nodesReloaded(let nodes):
             ctx.nodes = Dictionary(nodes.map { ($0.num, $0) }, uniquingKeysWith: { _, new in new })
             await nodesChanged(ctx, refetch: false)
-        case .position:
+        case .position(let position):
             await nodesChanged(ctx, refetch: true)
+            if position.nodeNum == ctx.myNum { sampleAccuracy(node: position, ctx) }
         case .log(let message):
             ctx.lastLog = message
         case .note, .packet, .queueStatus, .debugText:
@@ -110,6 +116,7 @@ extension MeshRuntime {
         let explanation = failureExplanation(ctx)
         log.record(.pairingFailed(code: pairingFailureCode(ctx)))
         context = nil
+        updateFieldTest()
         await stopContext(ctx)
         resetNodeDerivedState()
         model.link = .failed(explanation)
@@ -544,6 +551,113 @@ extension MeshRuntime {
             },
         ]
         await next.start()
+    }
+
+    // MARK: Field tests (4a)
+
+    /// One flush of a held `txQueue` line about a second after the event that held it. At most one
+    /// task is pending; a flush that is not due yet schedules itself again.
+    func scheduleQueueFlush() {
+        guard fieldTracker.hasPendingQueue, queueFlushTask == nil else { return }
+        queueFlushTask = Task { [weak self] in
+            try? await self?.clock.sleep(forMs: 1_100)
+            guard let self, !Task.isCancelled else { return }
+            self.queueFlushTask = nil
+            self.log.record(self.fieldTracker.flush(nowMs: self.clock.nowMs()))
+            self.scheduleQueueFlush()
+        }
+    }
+
+    /// Turns on the phone's battery monitoring and logs its level and charging state at start and on
+    /// every change (the tracker decides what is worth a line). The Simulator reports -1: not logged.
+    func watchPhoneBattery() {
+        guard batteryObservers.isEmpty else { return }
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        feedPhoneBattery()
+        // Block observers on the main queue (not an async sequence of `Notification`, which is not Sendable).
+        batteryObservers = [UIDevice.batteryLevelDidChangeNotification, UIDevice.batteryStateDidChangeNotification]
+            .map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.feedPhoneBattery() }
+                }
+            }
+    }
+
+    func stopWatchingPhoneBattery() {
+        for observer in batteryObservers { NotificationCenter.default.removeObserver(observer) }
+        batteryObservers.removeAll()
+        UIDevice.current.isBatteryMonitoringEnabled = false
+    }
+
+    private func feedPhoneBattery() {
+        let device = UIDevice.current
+        guard let percent = FieldTestPolicy.batteryPercent(level: device.batteryLevel) else { return }
+        let charging = device.batteryState == .charging || device.batteryState == .full
+        log.record(fieldTracker.phoneBattery(level: percent, charging: charging, nowMs: clock.nowMs()))
+    }
+
+    /// The scene went active or away (from the root view's scene phase).
+    func sceneChanged(active: Bool) {
+        sceneActive = active
+        updateFieldTest()
+    }
+
+    func setFieldTestMode(_ on: Bool) {
+        guard appState.fieldTestMode != on else { return }
+        appState.fieldTestMode = on
+        model.fieldTestMode = on
+        persistState()
+        updateFieldTest()
+    }
+
+    /// Starts or stops the field-test phone GPS so it matches `FieldTestPolicy`. Synchronous: the
+    /// state flips now, the provider's calls follow in order. Called on every change of any input.
+    func updateFieldTest() {
+        var linkReady = false
+        if let ctx = context, case .ready = ctx.sessionState { linkReady = true }
+        let want = FieldTestPolicy.shouldRunPhoneGps(
+            modeOn: appState.fieldTestMode, linkReady: linkReady, sceneActive: sceneActive)
+        guard want != fieldTestActive else { return }
+        fieldTestActive = want
+        fieldTestGeneration += 1
+        let generation = fieldTestGeneration
+        let provider = services.fieldTestPhone
+        fieldTestFixTask?.cancel()
+        fieldTestFixTask = nil
+        fieldTestPhoneFix = nil
+        let previous = fieldTestTail
+        if want {
+            sampler = PositionAccuracySampler()
+            fieldTestTail = Task { [weak self] in
+                await previous?.value
+                guard let self, self.fieldTestGeneration == generation else { return }
+                let fixes = await provider.fixes()
+                guard self.fieldTestGeneration == generation else { return }
+                self.fieldTestFixTask = Task { [weak self] in
+                    for await fix in fixes {
+                        guard let self, !Task.isCancelled, self.fieldTestGeneration == generation else { return }
+                        self.fieldTestPhoneFix = fix
+                        self.sampleAccuracy(node: nil, self.context)
+                    }
+                }
+                await provider.start()
+            }
+        } else {
+            fieldTestTail = Task {
+                await previous?.value
+                await provider.stop()
+            }
+        }
+    }
+
+    /// One comparison of my node's fix with the phone's: `node` is a position that just arrived, or
+    /// nil for the node's latest one. The sampler decides whether the two are fresh enough; what it
+    /// returns is a distance, never a coordinate.
+    private func sampleAccuracy(node: NodePosition?, _ ctx: RuntimeContext?) {
+        guard fieldTestActive, let ctx, context === ctx, let phone = fieldTestPhoneFix else { return }
+        let mine = node ?? ctx.myNum.flatMap { ctx.nodes[$0]?.position }
+        guard let kind = sampler.sample(node: mine, phone: phone, nowMs: clock.nowMs()) else { return }
+        log.record(kind)
     }
 
     func refreshMyLocationAge() {

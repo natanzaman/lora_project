@@ -13,22 +13,27 @@ extension DiagnosticKind {
         case .manualSnapshot: return "manual_snapshot"
         case .rollingLogPaused: return "rolling_log_paused"
         case .leftCrew: return "left_crew"
+        case .phoneBattery: return "phone_battery"
         case .sessionState: return "session_state"
         case .handshakeComplete: return "handshake_complete"
         case .nodesReloaded: return "nodes_reloaded"
         case .sessionNote(let code, _, _): return code.rawValue
         case .sessionNoteDuringRestart(_, let code, _, _): return code.rawValue
         case .senderAvailability: return "sender_availability"
+        case .nodeStats: return "node_stats"
+        case .packetHeard: return "packet_heard"
         case .pairingStarted: return "pairing_started"
         case .pairingFailed: return "pairing_failed"
         case .outbound: return "outbound"
         case .incomingText: return "incoming_text"
+        case .txQueue: return "tx_queue"
         case .receiptsEnvelope: return "receipts_envelope"
         case .rosterAnnounce: return "roster_announce"
         case .droppedEnvelope: return "dropped_envelope"
         case .memberHeard: return "member_heard"
         case .packetResult: return "packet_result"
         case .positionReceived: return "position_received"
+        case .positionAccuracy: return "position_accuracy"
         case .setupStarted: return "setup_started"
         case .setupResult: return "setup_result"
         case .guardRemoved: return "guard_removed"
@@ -56,6 +61,7 @@ extension DiagnosticKind {
     /// `key=value` pairs for the line, in a fixed order. Only allowed field types reach here.
     public var fields: [(key: String, value: String)] {
         func tag(_ node: NodeTag?) -> (String, String)? { node.map { ("node", $0.value) } }
+        func decimal(_ value: Float) -> String { String(format: "%.1f", Double(value)) }
         var out: [(String, String)?] = []
         switch self {
         case .appLaunch(let version, let build, let os):
@@ -76,14 +82,32 @@ extension DiagnosticKind {
         case .sessionNoteDuringRestart(let stage, _, let node, let error):
             out = [("stage", stage.rawValue), error.map { ("reason", $0.rawValue) }, tag(node)]
         case .senderAvailability(let ready): out = [("ready", String(ready))]
+        case .phoneBattery(let level, let charging): out = [("level", String(level)), ("charging", String(charging))]
+        case .nodeStats(let node, let battery, let voltage, let channelUtil, let airUtilTx):
+            out = [
+                tag(node), battery.map { ("battery", String($0)) }, voltage.map { ("voltage", decimal($0)) },
+                channelUtil.map { ("ch_util", decimal($0)) }, airUtilTx.map { ("air_tx", decimal($0)) },
+            ]
+        case .packetHeard(let from, let port, let hops, let snr, let rssi):
+            out = [
+                ("from", from.value), ("port", port.rawValue), hops.map { ("hops", String($0)) },
+                snr.map { ("snr", decimal($0)) }, rssi.map { ("rssi", String($0)) },
+            ]
+        case .txQueue(let free, let maxLen, let lowest):
+            out = [("free", String(free)), ("max", String(maxLen)), lowest.map { ("low", String($0)) }]
+        case .positionAccuracy(let node, let distance, let accuracy, let age):
+            out = [tag(node), ("dist_m", String(distance)), ("phone_acc_m", String(accuracy)), ("node_age_s", String(age))]
         case .pairingFailed(let code): out = [("code", code.rawValue)]
         case .outbound(let id, let bytes, let state, let attempt, let failure):
             out = [
                 ("id", id.description), ("bytes", String(bytes)), ("state", state.rawValue),
                 ("attempt", String(attempt)), failure.map { ("failure", $0.rawValue) },
             ]
-        case .incomingText(let from, let id, let bytes, let isReply):
-            out = [("from", from.value), ("id", id.description), ("bytes", String(bytes)), ("reply", String(isReply))]
+        case .incomingText(let from, let id, let bytes, let isReply, let hops):
+            out = [
+                ("from", from.value), ("id", id.description), ("bytes", String(bytes)), ("reply", String(isReply)),
+                hops.map { ("hops", String($0)) },
+            ]
         case .receiptsEnvelope(let direction, let node, let receipts, let reads):
             out = [
                 ("dir", direction.rawValue), ("node", node.value), ("receipts", String(receipts)),

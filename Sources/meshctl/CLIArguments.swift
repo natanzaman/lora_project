@@ -41,6 +41,12 @@ struct SendTextOptions: Equatable {
     var waitSeconds = 120.0
     /// How long to wait for the node's handshake.
     var timeoutSeconds = 30.0
+    /// Crew mode: how many texts to send (1...50); above 1 each is numbered `"<text> i/N"`.
+    var count = 1
+    /// Crew mode: seconds between the texts of a burst (0...600).
+    var everySeconds = 2.0
+    /// Crew mode: one JSON object per text and a summary line on stdout, nothing else.
+    var json = false
 }
 
 struct WatchOptions: Equatable {
@@ -245,14 +251,17 @@ enum CLIArguments {
         }
     }
 
+    static let maxBurstCount = 50
+    static let maxBurstEverySeconds = 600.0
+
     private static func parseSendText(_ rest: [String], warnings: inout [String]) throws -> CLICommand {
         let parsed = try scan(
             rest,
             values: connectionValues + [
                 "--to", "--channel", "--wait-ack", "--crew", "--crew-file", "--state-dir", "--wait", "--timeout",
-                "--reply-to",
+                "--reply-to", "--count", "--every",
             ],
-            bools: [])
+            bools: ["--json"])
         warnIfCrewFlag(parsed, &warnings)
         if parsed.help { return .help }
         guard parsed.positionals.count == 1 else {
@@ -272,10 +281,25 @@ enum CLIArguments {
             o.stateDir = parsed.values["--state-dir"]
             if let w = parsed.values["--wait"] { o.waitSeconds = try seconds("--wait", w, allowZero: true) }
             if let r = parsed.values["--reply-to"] { o.replyTo = try messageRef("--reply-to", r) }
+            if let c = parsed.values["--count"] {
+                guard let n = Int(c), (1...maxBurstCount).contains(n) else {
+                    throw CLIUsageError("--count needs a whole number from 1 to \(maxBurstCount), got '\(c)'")
+                }
+                o.count = n
+            }
+            if let e = parsed.values["--every"] {
+                guard o.count > 1 else { throw CLIUsageError("--every needs --count above 1") }
+                guard let v = Double(e), v.isFinite, (0...maxBurstEverySeconds).contains(v) else {
+                    throw CLIUsageError("--every needs a number of seconds from 0 to \(Int(maxBurstEverySeconds)), got '\(e)'")
+                }
+                o.everySeconds = v
+            }
+            o.json = parsed.bools.contains("--json")
         } else {
-            for crewOnly in ["--state-dir", "--wait", "--reply-to"] where parsed.values[crewOnly] != nil {
+            for crewOnly in ["--state-dir", "--wait", "--reply-to", "--count", "--every"] where parsed.values[crewOnly] != nil {
                 throw CLIUsageError("\(crewOnly) needs --crew-file")
             }
+            if parsed.bools.contains("--json") { throw CLIUsageError("--json needs --crew-file") }
             if let t = parsed.values["--to"] { o.to = try node("--to", t) }
             if let c = parsed.values["--channel"] { o.channel = try channel(c) }
             if let w = parsed.values["--wait-ack"] { o.waitAckSeconds = try seconds("--wait-ack", w, allowZero: true) }
@@ -572,6 +596,11 @@ enum CLIUsage {
             --reply-to !NODE:MSGID     Crew mode: send the text as a reply to that message (! and 8 hex
                                        digits, a colon, 16 hex digits, as watch prints them). A reply
                                        holds at most 144 UTF-8 bytes (160 otherwise).
+            --count N                  Crew mode: send N texts (1...50, default 1), numbered "<text> i/N";
+                                       the longest must still fit the text limit.
+            --every SECONDS            Crew mode: seconds between the texts of a burst (0...600, default 2;
+                                       needs --count above 1).
+            --json                     Crew mode: one JSON object per text, then a summary line (stdout only).
           watch                      Print every event, one line each, until Ctrl-C.
             --json                     One JSON object per line.
             --debug                    Also print the node's debug log text.

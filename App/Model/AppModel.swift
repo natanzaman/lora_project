@@ -55,6 +55,8 @@ import UIKit
 //                                      text waits for the node (not connected, restarting, not set up).
 //   status                             `StatusSummary` strings for the Status tab (nil before first use).
 //   airtime                            `isRaised`, ping interval, and the "channel busy ..." line.
+//   fieldTestMode                      The Logs section's "Field-test mode" switch (off by default; leaving a crew turns it
+//                                      off). Set it with `setFieldTestMode(_:)`.
 //   sos                                `.idle/.sending/.sent(channelRemoved)/.failed(Explanation)`.
 //   storageSummary                     What is stored where (no values).
 //   messages                           Banners for the root view (info/warning/error + Explanation +
@@ -86,6 +88,7 @@ import UIKit
 //   messageInfo(for:nowMs:) -> MessageInfo?    The Message info page for a row (nil: the record is gone).
 //   ping(_ member) -> PingResult               "Asked", "wait N s", or the explained refusal.
 //   setLocationPreference(_)
+//   setFieldTestMode(_ on)                     Persisted; runs a second phone GPS next to a ready node for the accuracy lines.
 //   sendSOS()                                  ONLY after the UI's confirmation. Nothing else calls it.
 //   perform(_ action) / dismissBanner(_ id)
 //   refresh()                                  Call every few seconds while a screen shows ages.
@@ -170,6 +173,8 @@ final class AppModel {
     var textsHeldReason: String?
     var status: StatusSummary?
     var airtime = AirtimeInfo(isRaised: false, pingMinIntervalSecs: 30, line: nil)
+    /// Mirror of `AppState.fieldTestMode` for the Logs section's switch.
+    var fieldTestMode = false
     var sos: SOSState = .idle
     var storageSummary: [StorageItem] = []
     var messages: [Banner] = []
@@ -219,6 +224,10 @@ final class AppModel {
         // back (it is a no-op while a scan runs or a node is connected).
         if scanWanted { runtime.startScan() }
         #if DEBUG
+        if launch.fieldTest, isSimulated {
+            fieldTestMode = true
+            runtime.setFieldTestMode(true)
+        }
         if launch.quickJoin, isSimulated { await runQuickJoin() }
         #endif
     }
@@ -236,6 +245,7 @@ final class AppModel {
     func sceneDidChange(_ phase: DiagnosticScenePhase) {
         guard let log = runtime?.log else { return }
         log.record(.scenePhase(phase: phase))
+        runtime?.sceneChanged(active: phase == .active)
         guard phase == .background else { return }
         let application = UIApplication.shared
         let box = BackgroundTaskBox()
@@ -292,6 +302,12 @@ final class AppModel {
         Task { await runtime.setSendReadReceipts(on) }
     }
     func revealInvite() async -> String? { await runtime?.revealInvite() }
+
+    /// The Field-test mode switch: saved, shown at once, and the second phone GPS follows.
+    func setFieldTestMode(_ on: Bool) {
+        fieldTestMode = on
+        runtime?.setFieldTestMode(on)
+    }
 
     // MARK: Node setup
 

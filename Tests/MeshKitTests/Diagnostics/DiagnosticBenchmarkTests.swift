@@ -17,7 +17,7 @@ final class DiagnosticBenchmarkTests: XCTestCase {
         let total = 50_000
         let kinds: [DiagnosticKind] = [
             .outbound(msgId: DiagnosticMsgId(0x0123_4567_89AB_CDEF), bytes: 42, state: .heardOnMesh, attempt: 1, failure: nil),
-            .incomingText(from: NodeTag(0xCEFE), msgId: DiagnosticMsgId(0x1111_2222_3333_4444), bytes: 17, isReply: false),
+            .incomingText(from: NodeTag(0xCEFE), msgId: DiagnosticMsgId(0x1111_2222_3333_4444), bytes: 17, isReply: false, hops: nil),
             .sessionState(state: .ready, attempt: nil),
             .positionReceived(node: NodeTag(0x1001), present: true, ageSec: 12),
             .packetResult(packetId: 123_456, outcome: DiagnosticCode("packet.handed_to_node")),

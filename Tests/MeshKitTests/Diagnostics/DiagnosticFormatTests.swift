@@ -85,4 +85,67 @@ final class DiagnosticFormatTests: XCTestCase {
             XCTAssertEqual(data.flatMap { try? JSONDecoder().decode(DiagnosticKind.self, from: $0) }, kind)
         }
     }
+
+    // MARK: Field-test kinds
+
+    func testTheFieldTestKindsHaveNamesFieldsLevelsAndAreas() throws {
+        let rows: [(DiagnosticKind, String, DiagnosticLevel, DiagnosticArea)] = [
+            (.nodeStats(node: NodeTag(0xF1B1_CEFE), battery: 87, voltage: 3.94, channelUtil: 12.34, airUtilTx: 0.5),
+             "link node_stats node=cefe battery=87 voltage=3.9 ch_util=12.3 air_tx=0.5", .info, .link),
+            (.nodeStats(node: NodeTag(0xCEFE), battery: nil, voltage: nil, channelUtil: 2, airUtilTx: nil),
+             "link node_stats node=cefe ch_util=2.0", .info, .link),
+            (.packetHeard(from: NodeTag(0x1001), port: .crew, hops: 1, snr: -3.25, rssi: -97),
+             "link packet_heard from=1001 port=crew hops=1 snr=-3.2 rssi=-97", .info, .link),
+            (.packetHeard(from: NodeTag(0x1001), port: .other, hops: nil, snr: nil, rssi: nil),
+             "link packet_heard from=1001 port=other", .info, .link),
+            (.txQueue(free: 14, maxLen: 16, lowest: 9), "delivery tx_queue free=14 max=16 low=9", .info, .delivery),
+            (.txQueue(free: 16, maxLen: 16, lowest: nil), "delivery tx_queue free=16 max=16", .info, .delivery),
+            (.incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(0xAB), bytes: 12, isReply: false, hops: 2),
+             "delivery incoming_text from=1001 id=00000000000000ab bytes=12 reply=false hops=2", .info, .delivery),
+            (.incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(0xAB), bytes: 12, isReply: true, hops: nil),
+             "delivery incoming_text from=1001 id=00000000000000ab bytes=12 reply=true", .info, .delivery),
+            (.phoneBattery(level: 64, charging: true), "app phone_battery level=64 charging=true", .info, .app),
+            (.positionAccuracy(node: NodeTag(0x1001), distanceM: 18, phoneAccuracyM: 5, nodeFixAgeSec: 22),
+             "position position_accuracy node=1001 dist_m=18 phone_acc_m=5 node_age_s=22", .info, .position),
+        ]
+        for (kind, text, level, area) in rows {
+            XCTAssertEqual(kind.level, level, text)
+            XCTAssertEqual(kind.area, area, text)
+            let line = DiagnosticFormat.line(event(wallMs: wall, monoMs: 0, level: kind.level, kind: kind), timeZone: utc)
+            XCTAssertTrue(line.hasSuffix(text), line)
+            let data = try JSONEncoder().encode(kind)
+            XCTAssertEqual(try JSONDecoder().decode(DiagnosticKind.self, from: data), kind, text)
+        }
+    }
+
+    func testTheFieldTestKindsEncodeTheirLabelsAndKeepFloats() throws {
+        func json(_ kind: DiagnosticKind) throws -> String {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return String(decoding: try encoder.encode(kind), as: UTF8.self)
+        }
+        XCTAssertEqual(try json(.txQueue(free: 14, maxLen: 16, lowest: nil)),
+                       "{\"txQueue\":{\"free\":14,\"maxLen\":16}}")
+        XCTAssertEqual(try json(.phoneBattery(level: 5, charging: false)),
+                       "{\"phoneBattery\":{\"charging\":false,\"level\":5}}")
+        XCTAssertEqual(try json(.positionAccuracy(node: NodeTag(0x1001), distanceM: 18, phoneAccuracyM: 5, nodeFixAgeSec: 22)),
+                       "{\"positionAccuracy\":{\"distanceM\":18,\"node\":\"1001\",\"nodeFixAgeSec\":22,\"phoneAccuracyM\":5}}")
+        XCTAssertEqual(try json(.packetHeard(from: NodeTag(0x1001), port: .telemetry, hops: 0, snr: 6.5, rssi: -75)),
+                       "{\"packetHeard\":{\"from\":\"1001\",\"hops\":0,\"port\":\"telemetry\",\"rssi\":-75,\"snr\":6.5}}")
+        XCTAssertEqual(try json(.nodeStats(node: NodeTag(0xCEFE), battery: 87, voltage: 3.9, channelUtil: nil, airUtilTx: 0.25)),
+                       "{\"nodeStats\":{\"airUtilTx\":0.25,\"battery\":87,\"node\":\"cefe\",\"voltage\":3.9}}")
+        // The float survives a round trip exactly; the text line only rounds for display.
+        let kind = DiagnosticKind.nodeStats(node: NodeTag(0xCEFE), battery: nil, voltage: 3.94, channelUtil: nil, airUtilTx: nil)
+        let back = try JSONDecoder().decode(DiagnosticKind.self, from: JSONEncoder().encode(kind))
+        XCTAssertEqual(back, kind)
+    }
+
+    func testAnOldIncomingTextLineWithoutHopsStillDecodes() throws {
+        let old = #"{"incomingText":{"from":"1001","msgId":"00000000000000ab","bytes":12,"isReply":true}}"#
+        let kind = try JSONDecoder().decode(DiagnosticKind.self, from: Data(old.utf8))
+        XCTAssertEqual(kind, .incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(0xAB), bytes: 12, isReply: true, hops: nil))
+        // A whole event line in the old shape.
+        let line = #"{"seq":3,"wallMs":5,"monoMs":4,"launch":"0badf00d","level":"info","area":"delivery","kind":{"incomingText":{"from":"1001","msgId":"00000000000000ab","bytes":12,"isReply":false}}}"#
+        XCTAssertNoThrow(try JSONDecoder().decode(DiagnosticEvent.self, from: Data(line.utf8)))
+    }
 }

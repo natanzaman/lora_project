@@ -83,6 +83,7 @@ struct LogsSection: View {
 
     var body: some View {
         Section {
+            fieldTestRow
             if let log = model.diagnosticLog {
                 Button("Save snapshot now") { save(log) }
                     .disabled(busy)
@@ -115,6 +116,19 @@ struct LogsSection: View {
             Button("Delete logs", role: .destructive) { deleteAll() }
         }
         .onDisappear { savedTask?.cancel() }
+    }
+
+    /// The switch for the accuracy measurement (spec-free: nothing is sent over the air). The line
+    /// under it says why nothing is logged when the phone's location is refused.
+    private var fieldTestRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Field-test mode", isOn: Binding(get: { model.fieldTestMode }, set: { model.setFieldTestMode($0) }))
+            Text(model.fieldTestMode && model.locationDenied
+                ? "Location is off for this app."
+                : "Runs the phone's GPS next to the node to measure its accuracy. Uses more phone battery; works only while the app is open.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func reload() async {

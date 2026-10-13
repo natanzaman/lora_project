@@ -39,11 +39,21 @@ public enum DiagnosticStorageOperation: String, Sendable, Codable, Equatable {
     case load, save
 }
 
+/// The kind of packet that was heard, never its content.
+public enum DiagnosticPort: String, Sendable, Codable, Equatable {
+    /// MeshKit's private app port (the sealed envelopes).
+    case crew
+    /// Plain TEXT_MESSAGE_APP.
+    case text
+    case position, nodeinfo, telemetry, other
+}
+
 /// What happened, as a closed value. Every associated value is one of the allowed field types:
 /// `NodeTag`, `DiagnosticMsgId`, counts, byte sizes, ages, attempt numbers, enum states,
-/// `DiagnosticCode` and `DiagnosticVersion`. There is no `String`, `Data`, coordinate or full
-/// node number anywhere in this enum, so nothing a user wrote or a place can be logged by
-/// accident. Add a case here only with that rule.
+/// radio and battery measurements (SNR, RSSI, percentages, voltage), a node-to-phone distance in
+/// metres, `DiagnosticCode` and `DiagnosticVersion`. There is no `String`, `Data`, coordinate,
+/// name or full node number anywhere in this enum, so nothing a user wrote or a place can be
+/// logged by accident. Add a case here only with that rule.
 public enum DiagnosticKind: Sendable, Codable, Equatable {
     // MARK: app
     case appLaunch(appVersion: DiagnosticVersion, build: DiagnosticVersion, os: DiagnosticVersion)
@@ -58,6 +68,8 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     case rollingLogPaused
     /// Leaving the crew: nothing about the crew (name, key id) is recorded.
     case leftCrew
+    /// The phone's own battery, 0...100.
+    case phoneBattery(level: Int, charging: Bool)
 
     // MARK: link
     /// `attempt` is the reconnect attempt of `waitingToReconnect`.
@@ -71,6 +83,11 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     case sessionNoteDuringRestart(stage: DiagnosticSetupStage, code: SessionNote.Code, node: NodeTag?, error: DiagnosticCode?)
     /// Whether the packet sender can hand packets to the node.
     case senderAvailability(ready: Bool)
+    /// My own node's device metrics (battery 0...100, 101 = externally powered).
+    case nodeStats(node: NodeTag, battery: Int?, voltage: Float?, channelUtil: Float?, airUtilTx: Float?)
+    /// A packet received from the mesh: who, which kind, and how well it came in. `snr` and `rssi`
+    /// are nil when the packet carried no radio metrics.
+    case packetHeard(from: NodeTag, port: DiagnosticPort, hops: Int?, snr: Float?, rssi: Int?)
 
     // MARK: pairing
     case pairingStarted
@@ -79,7 +96,10 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     // MARK: delivery
     /// An outbound text changed state. `bytes` is the size of the text, not the text.
     case outbound(msgId: DiagnosticMsgId, bytes: Int, state: DeliveryState, attempt: Int, failure: DiagnosticCode?)
-    case incomingText(from: NodeTag, msgId: DiagnosticMsgId, bytes: Int, isReply: Bool)
+    /// `hops` is absent in older log lines.
+    case incomingText(from: NodeTag, msgId: DiagnosticMsgId, bytes: Int, isReply: Bool, hops: Int?)
+    /// The node's transmit queue: free slots of `maxLen`; `lowest` is the lowest `free` seen since the previous line.
+    case txQueue(free: Int, maxLen: Int, lowest: Int?)
     /// A receipts envelope handed to the sender (`sent`) or accepted from `node` (`received`): counts of
     /// receipts and of reads in it, never the pairs. Source: `DeliveryUpdate.receiptsSent` / `.receiptsReceived`.
     case receiptsEnvelope(direction: DiagnosticDirection, node: NodeTag, receipts: Int, reads: Int)
@@ -92,6 +112,8 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     /// A position arrived (or a packet without a fix did). Never a coordinate; `ageSec` is how
     /// old the fix was when it arrived.
     case positionReceived(node: NodeTag, present: Bool, ageSec: Int?)
+    /// How far the node's fix was from the phone's at the same time: a distance, never either coordinate.
+    case positionAccuracy(node: NodeTag, distanceM: Int, phoneAccuracyM: Int, nodeFixAgeSec: Int)
 
     // MARK: nodeConfig
     case setupStarted(stage: DiagnosticSetupStage)
@@ -151,16 +173,17 @@ extension DiagnosticKind {
     public var area: DiagnosticArea {
         switch self {
         case .appLaunch, .scenePhase, .bluetoothState, .locationPermission, .logsShared, .logsDeleted,
-            .manualSnapshot, .rollingLogPaused, .leftCrew:
+            .manualSnapshot, .rollingLogPaused, .leftCrew, .phoneBattery:
             return .app
-        case .sessionState, .handshakeComplete, .nodesReloaded, .sessionNote, .sessionNoteDuringRestart, .senderAvailability:
+        case .sessionState, .handshakeComplete, .nodesReloaded, .sessionNote, .sessionNoteDuringRestart, .senderAvailability,
+            .nodeStats, .packetHeard:
             return .link
         case .pairingStarted, .pairingFailed:
             return .pairing
         case .outbound, .incomingText, .receiptsEnvelope, .rosterAnnounce, .droppedEnvelope, .memberHeard,
-            .packetResult:
+            .packetResult, .txQueue:
             return .delivery
-        case .positionReceived:
+        case .positionReceived, .positionAccuracy:
             return .position
         case .setupStarted, .setupResult, .guardRemoved, .guardNotConfiguredForCrew, .guardFailed, .executorStatus,
             .setupSkipped, .expectedNodeRestart:
@@ -232,7 +255,8 @@ extension DiagnosticKind {
         case .appLaunch, .scenePhase, .logsShared, .logsDeleted, .manualSnapshot, .handshakeComplete,
             .nodesReloaded, .senderAvailability, .pairingStarted, .incomingText, .receiptsEnvelope,
             .rosterAnnounce, .memberHeard, .positionReceived, .setupStarted, .guardRemoved, .executorStatus,
-            .setupSkipped, .expectedNodeRestart, .leftCrew, .sosStarted, .sosSent, .sosCancelled:
+            .setupSkipped, .expectedNodeRestart, .leftCrew, .sosStarted, .sosSent, .sosCancelled, .nodeStats, .packetHeard,
+            .txQueue, .phoneBattery, .positionAccuracy:
             return .info
         }
     }

@@ -154,6 +154,42 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(back, s)
     }
 
+    // MARK: Field-test mode
+
+    func testFieldTestModeIsOffByDefaultAndSurvivesARoundTrip() throws {
+        XCTAssertFalse(AppState().fieldTestMode)
+        let s = AppState(crewName: "C", fieldTestMode: true)
+        let back = try JSONDecoder().decode(AppState.self, from: JSONEncoder().encode(s))
+        XCTAssertTrue(back.fieldTestMode)
+        XCTAssertEqual(back, s)
+        XCTAssertEqual(AppState.currentVersion, 1, "no version bump: an older file must still load")
+    }
+
+    func testAFileWithoutTheFieldTestKeyLoadsWithItOff() throws {
+        let json = Data(#"{"version":1,"crewName":"Crew","locationPreference":"node","incoming":[],"sendReadReceipts":true}"#.utf8)
+        XCTAssertFalse(try JSONDecoder().decode(AppState.self, from: json).fieldTestMode)
+    }
+
+    func testLeavingACrewTurnsFieldTestModeOffAndKeepsTheRest() {
+        var s = AppState(
+            crewName: "C", crewKeyId: 9, pairedPeripheralId: "P", pairedNodeName: "N", pairedNodeNum: 5,
+            displayName: "Me", locationPreference: .phone, sendReadReceipts: false,
+            memberLastHeard: [7: 1_000], fieldTestMode: true)
+        s.record(text(1, 1))
+        let left = s.leavingCrew()
+        XCTAssertFalse(left.fieldTestMode)
+        XCTAssertNil(left.crewName)
+        XCTAssertNil(left.crewKeyId)
+        XCTAssertTrue(left.incoming.isEmpty)
+        XCTAssertEqual(left.memberLastHeard, [:])
+        XCTAssertEqual(left.pairedPeripheralId, "P")
+        XCTAssertEqual(left.pairedNodeNum, 5)
+        XCTAssertEqual(left.locationPreference, .phone)
+        XCTAssertFalse(left.sendReadReceipts)
+        XCTAssertFalse(s.leavingCrew(clearIncoming: false).fieldTestMode)
+        XCTAssertEqual(s.leavingCrew(clearIncoming: false).incoming.count, 1)
+    }
+
     func testRecordMemberKeepsTheLatestTimeAndSaysWhetherAnythingChanged() {
         var s = AppState()
         XCTAssertTrue(s.recordMember(node: 5, atMs: 1_000))

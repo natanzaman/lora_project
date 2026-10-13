@@ -11,6 +11,8 @@ struct LaunchOptions {
     var autoScript = false
     /// `-SimQuickJoin 1`: create a throwaway crew and configure the simulated node by itself.
     var quickJoin = false
+    /// `-SimFieldTest 1`: switch field-test mode on at launch, so the simulated run needs no tap.
+    var fieldTest = false
     /// `-SimGps off|nofix|fix`: nil keeps the simulator's default GPS behaviour.
     var simGps: SimGpsName?
 
@@ -30,6 +32,7 @@ struct LaunchOptions {
         options.reset = flag("-SimReset")
         options.autoScript = flag("-SimAutoScript")
         options.quickJoin = flag("-SimQuickJoin")
+        options.fieldTest = flag("-SimFieldTest")
         if let i = arguments.firstIndex(of: "-SimScenario"), i + 1 < arguments.count,
            let scenario = SimScenarioName(rawValue: arguments[i + 1].lowercased())
         {

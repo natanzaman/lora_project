@@ -209,6 +209,26 @@ enum CLIFormat {
         return String(decoding: data, as: UTF8.self)
     }
 
+    // MARK: Crew text bursts (send-text --count --json)
+
+    /// One text of a burst. Never carries the text body.
+    static func sendBurstLine(
+        i: Int, n: Int, msgId: UInt64, bytes: Int, sentMs: Int64, heardMs: Int64?, deliveredMs: Int64?,
+        state: DeliveryState, attempts: Int, failure: DeliveryFailure?
+    ) -> String {
+        jsonLine([
+            "i": i, "n": n, "msgId": Self.msgId(msgId), "bytes": bytes, "sentMs": sentMs,
+            "heardMs": heardMs.map { $0 as Any } ?? NSNull(),
+            "deliveredMs": deliveredMs.map { $0 as Any } ?? NSNull(),
+            "state": state.rawValue, "attempts": attempts,
+            "failure": failure.map { $0.rawValue as Any } ?? NSNull(),
+        ])
+    }
+
+    static func sendBurstSummary(n: Int, delivered: Int, failed: Int, pending: Int) -> String {
+        jsonLine(["summary": ["n": n, "delivered": delivered, "failed": failed, "pending": pending]])
+    }
+
     // MARK: Packets
 
     /// What a packet carries, in one phrase. Never throws: bad payloads say so.

@@ -18,13 +18,14 @@ enum AppServices {
         return MeshRuntime.Services(
             mode: .real, storage: storage,
             secrets: AppSecrets(store: KeychainSecretStore(service: realKeychainService)),
-            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(), clock: clock,
-            log: log, world: nil, driver: nil)
+            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(),
+            fieldTestPhone: CoreLocationProvider(), clock: clock, log: log, world: nil, driver: nil)
         #else
         return MeshRuntime.Services(
             mode: .real, storage: storage,
             secrets: AppSecrets(store: KeychainSecretStore(service: realKeychainService)),
-            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(), clock: clock, log: log)
+            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(),
+            fieldTestPhone: CoreLocationProvider(), clock: clock, log: log)
         #endif
     }
 
@@ -86,7 +87,8 @@ enum AppServices {
         let driver = await SimulationDriver(world: world, autoScript: launch.autoScript)
         return MeshRuntime.Services(
             mode: launch.runMode, storage: storage, secrets: secrets, discovery: world,
-            phone: SimulatedPhoneLocationProvider(), clock: clock, log: log, world: world, driver: driver)
+            phone: SimulatedPhoneLocationProvider(), fieldTestPhone: SimulatedPhoneLocationProvider(),
+            clock: clock, log: log, world: world, driver: driver)
     }
     #endif
 }

@@ -74,6 +74,9 @@ public struct AppState: Sendable, Codable, Equatable {
     /// wait for are the ones heard within 12 h (`ConversationTimeline.knownMembers`). Belongs to
     /// the crew: it starts empty for a new crew, like `incoming`.
     public private(set) var memberLastHeard: [UInt32: Int64]
+    /// Field-test mode (Status tab, Logs): runs the phone's GPS next to the node to measure its
+    /// accuracy. Off by default and off after leaving a crew; a file from before it loads with it off.
+    public var fieldTestMode: Bool
     /// Demo/simulation mode flag. Never stored: a relaunch is always real.
     public var simulated: Bool
 
@@ -81,7 +84,8 @@ public struct AppState: Sendable, Codable, Equatable {
         crewName: String? = nil, crewKeyId: UInt32? = nil, pairedPeripheralId: String? = nil,
         pairedNodeName: String? = nil, pairedNodeNum: UInt32? = nil, displayName: String? = nil,
         locationPreference: LocationPreference = .node, incoming: [StoredIncomingText] = [],
-        sendReadReceipts: Bool = true, memberLastHeard: [UInt32: Int64] = [:], simulated: Bool = false
+        sendReadReceipts: Bool = true, memberLastHeard: [UInt32: Int64] = [:], fieldTestMode: Bool = false,
+        simulated: Bool = false
     ) {
         self.version = Self.currentVersion
         self.crewName = crewName
@@ -94,12 +98,25 @@ public struct AppState: Sendable, Codable, Equatable {
         self.incoming = Array(incoming.suffix(Self.maxIncoming))
         self.sendReadReceipts = sendReadReceipts
         self.memberLastHeard = Self.capped(memberLastHeard)
+        self.fieldTestMode = fieldTestMode
         self.simulated = simulated
+    }
+
+    /// The state after leaving a crew (or dropping a stale one): no crew name or key id, field-test
+    /// mode off, and, with `clearIncoming`, the old crew's texts and member times gone. The node and
+    /// the choices stay. `incoming` has a private setter, so the app cannot do this itself.
+    public func leavingCrew(clearIncoming: Bool = true) -> AppState {
+        AppState(
+            crewName: nil, crewKeyId: nil, pairedPeripheralId: pairedPeripheralId,
+            pairedNodeName: pairedNodeName, pairedNodeNum: pairedNodeNum, displayName: displayName,
+            locationPreference: locationPreference, incoming: clearIncoming ? [] : incoming,
+            sendReadReceipts: sendReadReceipts, memberLastHeard: clearIncoming ? [:] : memberLastHeard,
+            fieldTestMode: false)
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, crewName, crewKeyId, pairedPeripheralId, pairedNodeName, pairedNodeNum
-        case displayName, locationPreference, incoming, sendReadReceipts, memberLastHeard
+        case displayName, locationPreference, incoming, sendReadReceipts, memberLastHeard, fieldTestMode
     }
 
     /// The `maxKnownMembers` most recently heard (ties: the higher node number is kept).
@@ -146,6 +163,7 @@ public struct AppState: Sendable, Codable, Equatable {
             members[node] = ms
         }
         memberLastHeard = Self.capped(members)
+        fieldTestMode = try c.decodeIfPresent(Bool.self, forKey: .fieldTestMode) ?? false
         simulated = false
     }
 
@@ -163,6 +181,7 @@ public struct AppState: Sendable, Codable, Equatable {
         try c.encode(incoming, forKey: .incoming)
         try c.encode(sendReadReceipts, forKey: .sendReadReceipts)
         try c.encode(Dictionary(uniqueKeysWithValues: memberLastHeard.map { (String($0.key), $0.value) }), forKey: .memberLastHeard)
+        try c.encode(fieldTestMode, forKey: .fieldTestMode)
     }
 
     /// Adds a received text. False for a duplicate `(fromNode, msgId)`: it is not shown twice.

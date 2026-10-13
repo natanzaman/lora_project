@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import MeshKit
+import UIKit
 
 /// Everything the app builds for ONE paired node: transport, session, configuration executor,
 /// delivery engine and the bookkeeping that goes with them. Thrown away and rebuilt on pair and
@@ -84,6 +85,9 @@ final class MeshRuntime {
         var secrets: AppSecrets
         var discovery: NodeDiscovery
         var phone: PhoneLocationProvider
+        /// A second phone GPS for field-test mode only, so the selector's start and stop never
+        /// touch it (its fixes go to `PositionAccuracySampler` and nowhere else).
+        var fieldTestPhone: PhoneLocationProvider
         var clock: MeshClock
         /// The recorder of this run (one per launch).
         var log: DiagnosticLog
@@ -146,6 +150,25 @@ final class MeshRuntime {
     /// One manager, made on first use, that only reads the phone's location permission.
     var permissionProbe: CLLocationManager?
 
+    // Field tests (4a)
+    /// Remembers what the tracker needs between events; one per run.
+    var fieldTracker = DiagnosticFieldTracker()
+    /// The one pending flush of a held `txQueue` line.
+    var queueFlushTask: Task<Void, Never>?
+    var batteryObservers: [NSObjectProtocol] = []
+    /// Updated by `sceneChanged`; read from the application at start, since no change is reported then.
+    var sceneActive = false
+    var sampler = PositionAccuracySampler()
+    /// Whether the field-test phone GPS is meant to be running; `fieldTestGeneration` ends stale starts.
+    var fieldTestActive = false
+    var fieldTestGeneration = 0
+    var fieldTestFixTask: Task<Void, Never>?
+    /// Orders the provider's start and stop calls, so a quick off-on cannot end with the GPS stopped.
+    var fieldTestTail: Task<Void, Never>?
+    /// The newest fix of the field-test GPS, in memory only: it lets a new node position be compared
+    /// at once. Never published, stored or logged; dropped when the GPS stops.
+    var fieldTestPhoneFix: LocationFix?
+
     init(model: AppModel, services: Services) {
         self.model = model
         self.services = services
@@ -170,6 +193,8 @@ final class MeshRuntime {
             model.report(error, id: "storage.prepare", kind: .error, persistent: true)
         }
         watchBluetooth()
+        sceneActive = UIApplication.shared.applicationState == .active
+        watchPhoneBattery()
         await loadState()
         await refreshPinState()  // a stored node's PIN state is known at once, not at the handshake
         await loadInvite()
@@ -305,6 +330,7 @@ final class MeshRuntime {
     func unpair() async {
         if let ctx = context {
             context = nil
+            updateFieldTest()
             await stopContext(ctx)
         }
         reconnectOfferedFor = nil
@@ -514,11 +540,16 @@ final class MeshRuntime {
     func stop() async {
         bluetoothTask?.cancel()
         bluetoothTask = nil
+        stopWatchingPhoneBattery()
+        queueFlushTask?.cancel()
+        queueFlushTask = nil
         stopScan()
         if let ctx = context {
             context = nil
             await stopContext(ctx)
         }
+        updateFieldTest()
+        await fieldTestTail?.value
         locationGeneration += 1
         for task in locationTasks { task.cancel() }
         locationTasks.removeAll()
@@ -662,6 +693,7 @@ final class MeshRuntime {
 
     func publishCrew() {
         model.sendReadReceipts = appState.sendReadReceipts
+        model.fieldTestMode = appState.fieldTestMode
         if let name = appState.crewName, let keyId = appState.crewKeyId {
             model.crew = CrewSummary(
                 name: name, keyIdHex: String(format: "%08x", keyId), keyLost: invite == nil)

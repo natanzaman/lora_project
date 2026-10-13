@@ -60,6 +60,7 @@ extension MeshRuntime {
         model.removeBanner(id: "crew.keyLost")
         reconnectOfferedFor = nil
         publishCrew()
+        updateFieldTest()
         rebuildConversation()
         await attachCurrentCrew()
         return .done
@@ -92,17 +93,19 @@ extension MeshRuntime {
         model.removeBanner(id: "node.notConfigured")
         reconnectOfferedFor = nil
         publishCrew()
+        // `state(...)` cleared field-test mode: the second phone GPS stops with the crew.
+        updateFieldTest()
         rebuildConversation()
         await attachCurrentCrew()
     }
 
-    /// `AppState.incoming` has a private setter, so clearing it means building the state again.
+    /// `AppState.incoming` has a private setter, so clearing it means building the state again
+    /// (`leavingCrew`, which also turns field-test mode off).
     static func state(_ s: AppState, crewName: String?, keyId: UInt32?, clearIncoming: Bool) -> AppState {
-        AppState(
-            crewName: crewName, crewKeyId: keyId, pairedPeripheralId: s.pairedPeripheralId,
-            pairedNodeName: s.pairedNodeName, pairedNodeNum: s.pairedNodeNum, displayName: s.displayName,
-            locationPreference: s.locationPreference, incoming: clearIncoming ? [] : s.incoming,
-            sendReadReceipts: s.sendReadReceipts, memberLastHeard: clearIncoming ? [:] : s.memberLastHeard)
+        var next = s.leavingCrew(clearIncoming: clearIncoming)
+        next.crewName = crewName
+        next.crewKeyId = keyId
+        return next
     }
 
     /// The invite string, only for the moment the user asks to see it. Never stored.
