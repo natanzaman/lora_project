@@ -174,12 +174,21 @@ final class NodeConfigDiscardTests: XCTestCase {
         XCTAssertEqual(rig.transport.connectCount, 3)
     }
 
-    /// 1 s or more after the answer confirms, with no second reboot.
-    func testLinkLossASecondAfterTheAnswerConfirms() async throws {
+    /// A link loss 1.5 s after the answer confirms, with no second reboot. This is a margin test, not
+    /// a boundary test: the exact 1 000 ms rule is `testRestartNeedsAtLeastOneSecondAfterTheAnswer`.
+    /// N43: the executor stamps the answer when it processes it, not when the node sends it, and
+    /// nothing outside the executor shows that moment (no status or event changes then), so the
+    /// clock cannot be held back until it is stamped. The restart is therefore 1 500 ms after the
+    /// answer and the clock moves in 50 ms steps until the node is back: it takes ten missed steps in
+    /// a row on a loaded machine to cut the 500 ms margin to nothing.
+    func testLinkLossOneAndAHalfSecondsAfterTheAnswerConfirms() async throws {
         let (rig, executor, faults) = await makeRig()
-        faults.scriptReboots([.answer(restartAfterMs: 1200)])
+        faults.scriptReboots([.answer(restartAfterMs: 1500)])
         await rig.startAndWaitReady()
-        let result = try await discard(startApply(rig, executor), rig)
+        let applying = startApply(rig, executor)
+        let back = await drive(rig, stepMs: 50, maxMs: 20_000) { rig.transport.connectCount >= 2 }
+        XCTAssertTrue(back, "the node never came back after the restart")
+        let result = try await discard(applying, rig)
         XCTAssertEqual(result.reboot, .confirmed)
         XCTAssertEqual(faults.reboots.count, 1)
         XCTAssertEqual(rig.transport.connectCount, 2)

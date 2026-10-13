@@ -25,9 +25,14 @@ public enum NodeGpsState: Sendable, Equatable {
     /// `rawGpsMode`: `Session.nodeGpsModeRaw()`, nil = unknown. `ownPosition`: the own node's newest
     /// `NodePosition` (nil while the node sent only 0/0). `nowMs`: the clock now. `nodeUnsettled`: the
     /// node may hold an unsaved change or is restarting, so its dump is not trustworthy (spec 13.4).
+    /// `rereading`: a Check node is re-reading the config, so the session reports no mode for a
+    /// moment; `previous` (the last state shown) is kept then, so the card does not shrink (N42).
+    /// A settled node only: an unsettled one stays unknown.
     public static func make(
-        rawGpsMode: Int?, ownPosition: NodePosition?, nowMs: Int64, nodeUnsettled: Bool = false
+        rawGpsMode: Int?, ownPosition: NodePosition?, nowMs: Int64, nodeUnsettled: Bool = false,
+        previous: NodeGpsState? = nil, rereading: Bool = false
     ) -> NodeGpsState {
+        if rawGpsMode == nil, rereading, !nodeUnsettled, let previous { return previous }
         guard let rawGpsMode, !nodeUnsettled else { return .unknown }
         switch Config.PositionConfig.GpsMode(rawValue: rawGpsMode) {
         case .notPresent?: return .notPresent
@@ -46,6 +51,15 @@ public enum NodeGpsState: Sendable, Equatable {
             return .onFix(sats: ownPosition.satsInView, fixAgeMs: nil)
         default: return .unknown  // UNRECOGNIZED, or a raw value no case holds
         }
+    }
+
+    /// The broadcast interval to show: the node's own value, or while a settled node is re-read
+    /// (`rereading`) the last one shown. Unsettled: nil.
+    public static func broadcastSecs(
+        raw: UInt32?, previous: UInt32?, rereading: Bool, nodeUnsettled: Bool
+    ) -> UInt32? {
+        if nodeUnsettled { return nil }
+        return raw ?? (rereading ? previous : nil)
     }
 
     /// Only a GPS that is off is a warning: no GPS hardware and not knowing are neutral.
@@ -128,17 +142,21 @@ public enum FixGpsGate {
 
     /// `crewPresent`: a crew exists and its key is not lost. `crewMatch`: the node's channel is this
     /// crew's (nil: unknown; only `true` enables). `nodeMarked`: the paired node may hold an
-    /// unsaved change. `busy`: a setup run is active.
+    /// unsaved change. `busy`: a setup run is active. `rereading`: that run is a Check node re-reading
+    /// the config, so the link and the crew match are unknown for a moment: no caption for those (N42).
     public static func evaluate(
-        state: NodeGpsState, linkReady: Bool, crewPresent: Bool, crewMatch: Bool?, pinSaved: Bool, nodeMarked: Bool, busy: Bool
+        state: NodeGpsState, linkReady: Bool, crewPresent: Bool, crewMatch: Bool?, pinSaved: Bool, nodeMarked: Bool, busy: Bool,
+        rereading: Bool = false
     ) -> (visible: Bool, enabled: Bool, caption: String?) {
         guard state == .off else { return (false, false, nil) }
         if !crewPresent { return (true, false, noCrewCaption) }
-        if !linkReady { return (true, false, notConnectedCaption) }
-        if crewMatch != true { return (true, false, notYourCrewCaption) }
+        if !rereading {
+            if !linkReady { return (true, false, notConnectedCaption) }
+            if crewMatch != true { return (true, false, notYourCrewCaption) }
+        }
         if !pinSaved { return (true, false, RestartButtonGate.savePinCaption) }
         if nodeMarked { return (true, false, markedCaption) }
-        if busy { return (true, false, nil) }
+        if busy || rereading { return (true, false, nil) }
         return (true, true, nil)
     }
 }

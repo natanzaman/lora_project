@@ -105,7 +105,8 @@ private struct PairedNode: View {
         FixGpsGate.evaluate(
             state: model.gps, linkReady: model.link == .ready,
             crewPresent: model.crew != nil && model.crew?.keyLost != true, crewMatch: model.crewMatch, pinSaved: model.pinSaved,
-            nodeMarked: model.pairedNodeMarked, busy: model.setupBusy)
+            nodeMarked: model.pairedNodeMarked, busy: model.setupBusy,
+            rereading: model.setup == .checking)
     }
 
     /// The node's GPS under the link row (P3-18), the sharing note once, and Fix GPS while it is off.

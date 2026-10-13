@@ -220,6 +220,9 @@ extension MeshRuntime {
             model.setup = .failed(FailureExplainer.explain(error))
         }
         await syncMarks(ctx)
+        // The check is over, whatever its outcome: drop the GPS state held while it re-read (N42),
+        // so a failed or cancelled check cannot leave an old value on the card.
+        await refreshStatus()
     }
 
     /// Writes the crew setup. Only after the user confirmed the differences that `checkNode` showed:

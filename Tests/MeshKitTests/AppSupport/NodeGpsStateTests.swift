@@ -198,11 +198,11 @@ final class NodeGpsStateTests: XCTestCase {
 
     private func gate(
         _ state: NodeGpsState = .off, link: Bool = true, crew: Bool = true, pin: Bool = true,
-        marked: Bool = false, busy: Bool = false, match: Bool? = true
+        marked: Bool = false, busy: Bool = false, match: Bool? = true, rereading: Bool = false
     ) -> (visible: Bool, enabled: Bool, caption: String?) {
         FixGpsGate.evaluate(
             state: state, linkReady: link, crewPresent: crew, crewMatch: match, pinSaved: pin,
-            nodeMarked: marked, busy: busy)
+            nodeMarked: marked, busy: busy, rereading: rereading)
     }
 
     func testGateIsHiddenUnlessTheGpsIsOff() {
@@ -249,5 +249,61 @@ final class NodeGpsStateTests: XCTestCase {
                        FixGpsGate.notConnectedCaption)
         XCTAssertEqual(gate(pin: false, marked: true, busy: true).caption, RestartButtonGate.savePinCaption)
         XCTAssertEqual(gate(marked: true, busy: true).caption, FixGpsGate.markedCaption)
+    }
+
+    // MARK: Check node re-reads the config (N42)
+
+    func testRereadingKeepsThePreviousStateWhileTheSessionReportsNoMode() {
+        for previous: NodeGpsState in [.off, .onNoFix, .onFix(sats: 5, fixAgeMs: 1_000)] {
+            XCTAssertEqual(
+                NodeGpsState.make(rawGpsMode: nil, ownPosition: nil, nowMs: now, previous: previous, rereading: true),
+                previous)
+        }
+    }
+
+    func testRereadingWithNothingPreviousOrAnUnsettledNodeIsUnknown() {
+        XCTAssertEqual(
+            NodeGpsState.make(rawGpsMode: nil, ownPosition: nil, nowMs: now, previous: nil, rereading: true), .unknown)
+        XCTAssertEqual(
+            NodeGpsState.make(
+                rawGpsMode: nil, ownPosition: nil, nowMs: now, nodeUnsettled: true, previous: .off, rereading: true),
+            .unknown)
+        XCTAssertEqual(
+            NodeGpsState.make(
+                rawGpsMode: 0, ownPosition: nil, nowMs: now, nodeUnsettled: true, previous: .off, rereading: true),
+            .unknown)
+    }
+
+    func testNotRereadingAndNoModeIsUnknownEvenWithAPreviousState() {
+        XCTAssertEqual(
+            NodeGpsState.make(rawGpsMode: nil, ownPosition: nil, nowMs: now, previous: .off, rereading: false), .unknown)
+        XCTAssertEqual(NodeGpsState.make(rawGpsMode: nil, ownPosition: nil, nowMs: now, previous: .off), .unknown)
+    }
+
+    func testRereadingUsesAFreshModeWhenTheSessionHasOne() {
+        XCTAssertEqual(
+            NodeGpsState.make(rawGpsMode: 1, ownPosition: nil, nowMs: now, previous: .off, rereading: true), .onNoFix)
+    }
+
+    func testBroadcastSecsHeldOnlyWhileRereadingASettledNode() {
+        XCTAssertEqual(NodeGpsState.broadcastSecs(raw: nil, previous: 120, rereading: true, nodeUnsettled: false), 120)
+        XCTAssertNil(NodeGpsState.broadcastSecs(raw: nil, previous: 120, rereading: false, nodeUnsettled: false))
+        XCTAssertNil(NodeGpsState.broadcastSecs(raw: nil, previous: 120, rereading: true, nodeUnsettled: true))
+        XCTAssertNil(NodeGpsState.broadcastSecs(raw: 90, previous: 120, rereading: true, nodeUnsettled: true))
+        XCTAssertEqual(NodeGpsState.broadcastSecs(raw: 90, previous: 120, rereading: true, nodeUnsettled: false), 90)
+        XCTAssertNil(NodeGpsState.broadcastSecs(raw: nil, previous: nil, rereading: true, nodeUnsettled: false))
+    }
+
+    func testGateWhileRereadingStaysVisibleDisabledWithoutALinkCaption() {
+        let g = gate(link: false, busy: true, match: nil, rereading: true)
+        XCTAssertTrue(g.visible)
+        XCTAssertFalse(g.enabled)
+        XCTAssertNil(g.caption)
+        // Without the flag the same inputs say "Connect to the node first."
+        XCTAssertEqual(gate(link: false, busy: true, match: nil).caption, FixGpsGate.notConnectedCaption)
+        // The other captions still win.
+        XCTAssertEqual(gate(crew: false, rereading: true).caption, FixGpsGate.noCrewCaption)
+        XCTAssertEqual(gate(pin: false, rereading: true).caption, RestartButtonGate.savePinCaption)
+        XCTAssertEqual(gate(marked: true, rereading: true).caption, FixGpsGate.markedCaption)
     }
 }

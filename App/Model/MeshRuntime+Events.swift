@@ -390,9 +390,14 @@ extension MeshRuntime {
         guard context === ctx else { return }
         // An open transaction dumps unsaved values (spec 13.4): do not report them as the node's state.
         let unsettled = model.pairedNodeMarked || ctx.executorStatus.nodeRestarting
+        // While Check node re-reads the config the session reports no mode for a moment: keep the
+        // last state and interval so the node card does not shrink (N42).
+        let rereading = model.setup == .checking
         model.gps = NodeGpsState.make(
-            rawGpsMode: rawGps, ownPosition: me?.position, nowMs: now, nodeUnsettled: unsettled)
-        model.nodeBroadcastSecs = unsettled ? nil : broadcastSecs
+            rawGpsMode: rawGps, ownPosition: me?.position, nowMs: now, nodeUnsettled: unsettled,
+            previous: model.gps, rereading: rereading)
+        model.nodeBroadcastSecs = NodeGpsState.broadcastSecs(
+            raw: broadcastSecs, previous: model.nodeBroadcastSecs, rereading: rereading, nodeUnsettled: unsettled)
         applyLocationPermission(ctx)
         if match == true {
             model.nodeNeedsSetup = false

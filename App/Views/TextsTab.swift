@@ -22,10 +22,17 @@ struct TextsTab: View {
     /// A plain object, not state: row callbacks run during layout, and a state write there queues
     /// another layout pass, which can make rows appear and disappear in a loop.
     @State private var visible = VisibleRows()
-    /// A scroll to a new text that arrived while the list was hidden; done once when it shows.
-    @State private var scrollGate = AutoScrollGate()
+    /// When the list scrolls and when the button shows. Not observed (row callbacks feed it, and a
+    /// state write there can loop the layout); only `buttonVisible` is mirrored into `newMessagesShown`.
+    @State private var scroll = ScrollPolicyBox()
+    /// Mirror of the policy's `buttonVisible`, written only when it changes. The button is an overlay,
+    /// so showing it never changes the list's layout.
+    @State private var newMessagesShown = false
     /// Fixed, so the timeline does not restart on every body run.
     @State private var timelineStart = Date()
+    /// Every scroll goes to the bottom sentinel, not to the last row: the last row's bottom edge is one
+    /// spacing short of the sentinel, which could then never appear.
+    private let bottomId = "texts.bottom"
     #if DEBUG
     @State private var callbackMeter = RowCallbackMeter()
     #endif
@@ -74,6 +81,7 @@ struct TextsTab: View {
             let nowMs = Int64(context.date.timeIntervalSince1970 * 1000)
             let _ = model.conversation
             let items = model.conversation(at: nowMs)
+            let newestIsOwn = items.last?.direction == .outbound
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -93,20 +101,159 @@ struct TextsTab: View {
                                     actions: actions(for: item, proxy: proxy))
                             }
                         }
+                        // 1 pt after the last row: on screen means the user is at the bottom.
+                        Color.clear.frame(height: 1)
+                            .id(bottomId)
+                            .onAppear { bottomSentinel(reached: true) }
+                            .onDisappear { bottomSentinel(reached: false) }
                     }
                     .padding()
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: items.last?.id) { _, id in
-                    if let id = scrollGate.lastIdChanged(id, showing: isShowing) {
-                        withAnimation { proxy.scrollTo(id, anchor: .bottom) }
+                .overlay(alignment: .bottom) {
+                    // Its own view with a binding: showing it re-evaluates only the overlay.
+                    NewMessagesOverlay(shown: $newMessagesShown) {
+                        perform(scroll.policy.buttonTapped(), proxy: proxy)
                     }
                 }
+                .onAppear {
+                    // First look at the list: sync the state, then start at the bottom. One turn later,
+                    // so the rows exist when the scroll runs.
+                    let first = scroll.policy.showingChanged(isShowing)
+                    let start = scroll.policy.firstAppear(newestId: items.last?.id)
+                    // Nothing to scroll to: nothing will move, so the visible set can be trusted.
+                    if items.isEmpty { visible.settled = true }
+                    perform(first, proxy: proxy)
+                    perform(start, proxy: proxy, afterLayout: true)
+                }
+                .onChange(of: items.last?.id) { _, id in
+                    perform(scroll.policy.newestChanged(id: id, isOwn: newestIsOwn), proxy: proxy)
+                }
                 .onChange(of: isShowing) { _, showing in
-                    guard showing, let id = scrollGate.becameVisible(lastId: items.last?.id) else { return }
-                    proxy.scrollTo(id, anchor: .bottom)
+                    perform(scroll.policy.showingChanged(showing), proxy: proxy)
+                }
+                .onChange(of: composerFocused) { _, focused in
+                    guard focused else {
+                        // Blur: the pending keyboard scroll is moot, and the latch it would have
+                        // ended through a scroll must not stay set.
+                        if scroll.keyboardTask != nil {
+                            scroll.keyboardTask?.cancel()
+                            scroll.keyboardTask = nil
+                            scroll.policy.followSettled()
+                        }
+                        return
+                    }
+                    // The keyboard shrinks the list: wait for it, then keep the bottom in view.
+                    // UNVERIFIED: the delay is a guess at the keyboard animation.
+                    let action = scroll.policy.composerFocused()
+                    guard action != .none else { return }
+                    // An older settle task must not clear the latch just set.
+                    scroll.settleTask?.cancel()
+                    scroll.keyboardTask?.cancel()
+                    scroll.keyboardTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        guard !Task.isCancelled else { return }
+                        scroll.keyboardTask = nil
+                        // Re-check: the user may have scrolled up or left since focus.
+                        guard scroll.policy.showing, scroll.policy.atBottom else {
+                            scroll.policy.followSettled()
+                            return
+                        }
+                        perform(action, proxy: proxy)
+                    }
                 }
             }
+        }
+    }
+
+    /// The bottom sentinel appeared or went away. Counted for the DEBUG storm print; the policy ignores
+    /// it while the list is hidden (hidden rows disappear, which is not the user scrolling up).
+    private func bottomSentinel(reached: Bool) {
+        countRowCallback()
+        #if DEBUG
+        print("TextsTab: bottom sentinel \(reached ? "appeared" : "disappeared")")
+        #endif
+        guard isShowing else { return }
+        // The first scroll has landed and the layout pass that dropped the old rows is done.
+        if reached { flushPendingMark() }
+        scroll.policy.atBottomChanged(reached)
+        syncNewMessagesButton()
+    }
+
+    /// Does what the policy says, then mirrors the button. `afterLayout`: one turn later, and the id
+    /// is not captured, the task asks the policy for the newest text when it runs. The scroll target
+    /// is always the bottom sentinel. The first scroll settles the rows (see `VisibleRows`).
+    private func perform(_ action: ChatScrollAction, proxy: ScrollViewProxy, afterLayout: Bool = false) {
+        syncNewMessagesButton()
+        guard case .scroll(_, let animated) = action else { return }
+        let go = {
+            scroll.keyboardTask?.cancel()
+            scroll.keyboardTask = nil
+            if animated {
+                withAnimation { proxy.scrollTo(bottomId, anchor: .bottom) }
+            } else {
+                proxy.scrollTo(bottomId, anchor: .bottom)
+            }
+            settleRows()
+            scheduleFollowSettled()
+        }
+        if afterLayout {
+            Task { @MainActor in
+                await Task.yield()
+                // The list may have emptied (or been left for good) in the meantime.
+                guard scroll.policy.newestId != nil else {
+                    settleRows()
+                    return
+                }
+                go()
+            }
+        } else {
+            go()
+        }
+    }
+
+    /// About 0.6 s after the last scroll the animation is over: the policy then trusts the sentinel
+    /// again (it may never have left the screen, so no event would have ended the follow). A newer
+    /// scroll restarts the wait.
+    private func scheduleFollowSettled() {
+        scroll.settleTask?.cancel()
+        scroll.settleTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            scroll.policy.followSettled()
+        }
+    }
+
+    /// The first scroll has run: rows that appeared before it were the oldest ones, not what the user
+    /// sees. From now on `rowAppeared` marks, and the set is read once more.
+    private func settleRows() {
+        guard !visible.settled else { return }
+        visible.settled = true
+        visible.markPending = true
+        // The sentinel's next onAppear marks; if it never comes (short content: already on screen,
+        // so every row is visible), 400 ms later.
+        visible.pendingTask?.cancel()
+        visible.pendingTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            flushPendingMark()
+        }
+    }
+
+    /// Marks once after the first scroll, from whichever of sentinel or timer comes first.
+    private func flushPendingMark() {
+        guard visible.markPending else { return }
+        visible.markPending = false
+        visible.pendingTask?.cancel()
+        visible.pendingTask = nil
+        markVisibleReadNextTurn()
+    }
+
+    /// Writes the state only when it changes, so a row callback never queues needless layout passes.
+    private func syncNewMessagesButton() {
+        let visible = scroll.policy.buttonVisible
+        if newMessagesShown != visible {
+            newMessagesShown = visible
         }
     }
 
@@ -155,7 +302,7 @@ struct TextsTab: View {
         countRowCallback()
         guard item.direction == .inbound else { return }
         visible.ids.insert(item.id)
-        if canMarkRead, !item.isRead { model.markRead(item) }
+        if visible.settled, canMarkRead, !item.isRead { model.markRead(item) }
     }
 
     private func rowDisappeared(_ item: ConversationItem) {
@@ -179,7 +326,7 @@ struct TextsTab: View {
     }
 
     private func markVisibleRead() {
-        guard canMarkRead else { return }
+        guard visible.settled, canMarkRead else { return }
         for item in model.conversation where item.direction == .inbound && !item.isRead && visible.ids.contains(item.id) {
             model.markRead(item)
         }
@@ -248,13 +395,26 @@ struct TextsTab: View {
     }
 }
 
+/// The scroll policy, held where SwiftUI does not watch it. Deliberately not observable.
+@MainActor private final class ScrollPolicyBox {
+    var policy = ChatScrollPolicy()
+    var settleTask: Task<Void, Never>?
+    var keyboardTask: Task<Void, Never>?
+}
+
 /// Row ids on screen. Deliberately not observable.
 @MainActor private final class VisibleRows {
     var ids: Set<String> = []
+    /// False until the first-appear scroll has run: before it, the rows that report `onAppear` are the
+    /// oldest ones, which the user never sees, so they are recorded but not marked read.
+    var settled = false
+    /// The first scroll has run but the one marking pass after it has not (see `flushPendingMark`).
+    var markPending = false
+    var pendingTask: Task<Void, Never>?
 }
 
 #if DEBUG
-/// Counts row appear/disappear callbacks per second and prints once per second above 200.
+/// Counts row and bottom-sentinel appear/disappear callbacks per second and prints once per second above 200.
 @MainActor private final class RowCallbackMeter {
     private var windowStart = Date()
     private var n = 0
@@ -270,6 +430,32 @@ struct TextsTab: View {
     }
 }
 #endif
+
+/// The "New messages" capsule. A separate view so its show/hide does not rebuild the list.
+private struct NewMessagesOverlay: View {
+    @Binding var shown: Bool
+    let action: () -> Void
+
+    var body: some View {
+        // The animation sits on the container, so the state write itself stays plain.
+        ZStack {
+            if shown {
+                Button(action: action) {
+                    Label("New messages", systemImage: "arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .clipShape(Capsule())
+                .padding(.bottom, 8)
+                .accessibilityLabel("New messages, go to the newest")
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: shown)
+    }
+}
 
 /// The capsule above a day's first bubble.
 private struct DaySeparator: View {
