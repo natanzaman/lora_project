@@ -63,6 +63,47 @@ class TestLoading(Base):
         self.assertEqual(r["eventsUsed"], 1)
 
 
+class TestRobustness(Base):
+    def test_ignored_kinds_not_skipped(self):
+        p = self.write([ev(1, 0, "scenePhase", {"phase": "active"}), ev(2, 1, "logsShared", {}),
+                        ev(3, 2, "mystery", {}), "{bad", ob(4, 3, "m1", "queued")])
+        r = self.run_report([p])
+        self.assertEqual(r["ignoredLines"], 2)
+        self.assertEqual(r["skippedLines"], 2)
+        self.assertEqual(r["eventsUsed"], 1)
+        out = io.StringIO()
+        fr.main([p], out)
+        self.assertIn("ignored lines (kinds not used here): 2", out.getvalue())
+
+    def test_bad_seq_types_skipped(self):
+        raw = lambda seq, dt, kind, f, launch="a": json.dumps(
+            {"seq": seq, "wallMs": T0 + dt, "launch": launch, "kind": {kind: f}})
+        p = self.write([raw([1], 0, "txQueue", {"free": 1}), raw("x", 5, "txQueue", {"free": 2}),
+                        raw(2, 5, "txQueue", {"free": 3}), raw(True, 6, "txQueue", {"free": 4})])
+        r = self.run_report([p])
+        self.assertEqual(r["skippedLines"], 3)
+        self.assertEqual(r["eventsUsed"], 1)
+
+    def test_missing_launch_or_seq_skipped_not_merged(self):
+        a = json.dumps({"wallMs": T0, "kind": {"txQueue": {"free": 0, "maxLen": 32}}})
+        b = json.dumps({"wallMs": T0 + 1, "seq": 1, "kind": {"txQueue": {"free": 5}}})
+        c = json.dumps({"wallMs": T0 + 2, "launch": "a", "kind": {"txQueue": {"free": 6}}})
+        r = self.run_report([self.write([a, b, c, a])])
+        self.assertEqual(r["skippedLines"], 4)
+        self.assertEqual(r["duplicatesDropped"], 0)
+        self.assertEqual(r["eventsUsed"], 0)
+
+    def test_unhashable_msgid_and_outcome(self):
+        p = self.write([ev(1, 0, "packetResult", {"packetId": 1, "outcome": {"x": 1}}),
+                        ev(2, 1, "outbound", {"msgId": ["m"], "state": "queued"}),
+                        ev(3, 2, "packetResult", {"packetId": 2, "outcome": "packet.failed.5"})])
+        r = self.run_report([p])
+        self.assertEqual(r["packets"]["maxRetransmit"], 1)
+        self.assertEqual(r["packets"]["otherNonProgress"], {})
+        self.assertEqual(r["phoneTexts"]["sent"], 0)
+        self.assertEqual(r["skippedLines"], 0)
+
+
 class TestAnalysis(Base):
     def test_latency_retries_failures(self):
         lines = [
@@ -125,9 +166,10 @@ class TestAnalysis(Base):
             ev(3, 2, "packetHeard", {"from": "beef", "port": "crew"}),
             ev(4, 3, "packetHeard", {"from": "beef", "port": "other", "hops": 5, "snr": -1.5}),
             ev(5, 4, "incomingText", {"from": "cefe", "msgId": "0" * 16, "bytes": 3, "isReply": False, "hops": 1}),
+            ev(6, 5, "packetHeard", {"from": "cefe", "port": "text", "hops": 1}),  # the same text's packet
         ]
         k = self.run_report([self.write(lines)])["linkQuality"]
-        self.assertEqual(k["hopsAll"], {"0": 1, "1": 1, "2": 1, "3+": 1, "unknown": 1})
+        self.assertEqual(k["hopsAll"], {"0": 1, "1": 1, "2": 1, "3+": 1, "unknown": 1})  # incomingText not counted
         self.assertEqual(k["hopsCrew"], {"0": 1, "1": 0, "2": 0, "3+": 0, "unknown": 1})
         self.assertEqual(k["snr"]["min"], -1.5)
         self.assertEqual(k["snr"]["max"], 5.0)
@@ -160,6 +202,18 @@ class TestAnalysis(Base):
         b = self.run_report([self.write(lines)])["battery"]
         self.assertAlmostEqual(b["phoneRatePerHour"], -7.0)
 
+    def test_phone_battery_not_paired_across_launches(self):
+        h = 3600
+        lines = [
+            ev(1, 0, "phoneBattery", {"level": 90, "charging": False}, "a"),
+            ev(2, h, "phoneBattery", {"level": 80, "charging": False}, "a"),
+            ev(1, 11 * h, "phoneBattery", {"level": 100, "charging": False}, "b"),
+            ev(2, 12 * h, "phoneBattery", {"level": 90, "charging": False}, "b"),
+        ]
+        b = self.run_report([self.write(lines)])["battery"]
+        self.assertAlmostEqual(b["phoneRatePerHour"], -10.0)
+        self.assertAlmostEqual(b["phoneDischargeHours"], 2.0)
+
     def test_position_accuracy(self):
         lines = [ev(i, i, "positionAccuracy",
                     {"node": "cefe", "distanceM": d, "phoneAccuracyM": 5 + i, "nodeFixAgeSec": 1})
@@ -177,6 +231,13 @@ class TestAnalysis(Base):
         s = self.run_report([self.write(lines)])["link"]
         self.assertEqual(s["waitingToReconnect"], 1)
         self.assertEqual(s["notReadySec"], 10.0)
+
+    def test_not_ready_not_measured_across_launches(self):
+        st = lambda s, t, state, l: ev(s, t, "sessionState", {"state": state}, l)
+        lines = [st(1, 0, "ready", "a"), st(2, 10, "stopped", "a"),
+                 st(1, 36010, "connecting", "b"), st(2, 36020, "ready", "b")]
+        s = self.run_report([self.write(lines)])["link"]
+        self.assertEqual(s["notReadySec"], 10.0)  # 0 s in "a" (closed at its last event) + 10 s in "b"
 
 
 class TestWindowAndCli(Base):

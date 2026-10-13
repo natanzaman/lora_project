@@ -543,6 +543,8 @@ final class MeshRuntime {
         stopWatchingPhoneBattery()
         queueFlushTask?.cancel()
         queueFlushTask = nil
+        // A held tx_queue line would be lost with the cancelled flush task.
+        log.record(fieldTracker.flush(nowMs: clock.nowMs(), force: true))
         stopScan()
         if let ctx = context {
             context = nil

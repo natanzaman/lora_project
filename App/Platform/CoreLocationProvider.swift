@@ -12,6 +12,14 @@ final class CoreLocationProvider: NSObject, PhoneLocationProvider, CLLocationMan
     private var subscribers: [Int: AsyncStream<LocationFix>.Continuation] = [:]
     private var nextId = 0
     private var manager: CLLocationManager?
+    /// Metres the phone must move before a new fix; the field-test instance passes
+    /// `kCLDistanceFilterNone`, so a phone standing still keeps delivering fixes.
+    private let distanceFilter: CLLocationDistance
+
+    init(distanceFilter: CLLocationDistance = 5) {
+        self.distanceFilter = distanceFilter
+        super.init()
+    }
 
     func start() async {
         await MainActor.run {
@@ -19,7 +27,7 @@ final class CoreLocationProvider: NSObject, PhoneLocationProvider, CLLocationMan
             if self.manager == nil {
                 manager.delegate = self
                 manager.desiredAccuracy = kCLLocationAccuracyBest
-                manager.distanceFilter = 5
+                manager.distanceFilter = distanceFilter
                 self.manager = manager
             }
             if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }

@@ -404,6 +404,9 @@ enum CLISendTextCommand {
                 if final.state == .queued, matchStillHolds == false {
                     // The node changed under us: the gate holds the text back (spec 11), nothing was sent.
                     env.out.err("error: \(prefix)\(notConfiguredForCrewMessage) (state: queued)")
+                } else if queueFailure != nil {
+                    // No --wait ran: a later text could not be queued, and this one stays in the state dir's queue.
+                    env.out.err("error: \(prefix)not delivered yet (state: \(final.state.rawValue)); no wait ran because a later text could not be queued, and it stays queued in \(storeURL.path)")
                 } else if wasInterrupted {
                     env.out.err("error: \(prefix)interrupted (state: \(final.state.rawValue))")
                 } else {

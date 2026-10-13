@@ -6,8 +6,9 @@ import MeshProto
 /// what comes back. It complements `DiagnosticMapper`, which keeps dropping `.packet` and
 /// `.queueStatus`; the app feeds every session event to both.
 ///
-/// Nothing here keeps a coordinate, text or full node number: only my own node number (to skip
-/// my own traffic) and the last values logged.
+/// Nothing here keeps a coordinate or text: only my own node number (to skip my own traffic), the
+/// last values logged, and between a reload and the handshake that follows it, each node's four
+/// stats values.
 public struct DiagnosticFieldTracker: Sendable {
     public static let nodeStatsIntervalMs: Int64 = 60_000
     public static let txQueueIntervalMs: Int64 = 1_000
@@ -21,16 +22,21 @@ public struct DiagnosticFieldTracker: Sendable {
 
         init(_ node: MeshNode) {
             battery = node.batteryLevel
-            voltage = node.voltage
-            channelUtil = node.channelUtilization
-            airUtilTx = node.airUtilTx
+            voltage = Self.finite(node.voltage)
+            channelUtil = Self.finite(node.channelUtilization)
+            airUtilTx = Self.finite(node.airUtilTx)
         }
+
+        /// NaN or infinity would make the JSON encoder throw and lose the whole line.
+        static func finite(_ value: Float?) -> Float? { value.flatMap { $0.isFinite ? $0 : nil } }
 
         var isEmpty: Bool { battery == nil && voltage == nil && channelUtil == nil && airUtilTx == nil }
     }
 
     private var myNode: UInt32?
     private var lastStats: Stats?
+    /// Rows of the last `.nodesReloaded`, kept until the handshake that follows names my node.
+    private var reloadedStats: [UInt32: Stats] = [:]
     private var lastStatsAtMs: Int64?
 
     private var lastQueueFree: Int?
@@ -55,12 +61,15 @@ public struct DiagnosticFieldTracker: Sendable {
                 lastStats = nil
                 lastStatsAtMs = nil
             }
-            return []
+            // Session reloads the node DB before it reports the handshake, so my row is already here.
+            defer { reloadedStats = [:] }
+            return reloadedStats[me.nodeNum].map { stats($0, nowMs: nowMs) } ?? []
         case .nodeUpdated(let node):
-            return stats(of: node, nowMs: nowMs)
+            guard node.num == myNode else { return [] }
+            return stats(Stats(node), nowMs: nowMs)
         case .nodesReloaded(let nodes):
-            guard let me = myNode, let mine = nodes.first(where: { $0.num == me }) else { return [] }
-            return stats(of: mine, nowMs: nowMs)
+            reloadedStats = Dictionary(nodes.map { ($0.num, Stats($0)) }, uniquingKeysWith: { $1 })
+            return []
         case .queueStatus(let free, let maxlen):
             return queue(free: free, maxLen: maxlen, nowMs: nowMs)
         case .packet(let packet):
@@ -70,9 +79,10 @@ public struct DiagnosticFieldTracker: Sendable {
         }
     }
 
-    /// The held `txQueue` line, once a second has passed since the last one.
-    public mutating func flush(nowMs: Int64) -> [DiagnosticKind] {
-        guard let held = heldQueue, queueDue(nowMs: nowMs) else { return [] }
+    /// The held `txQueue` line, once a second has passed since the last one; `force` ignores the
+    /// spacing (the app is stopping and would otherwise lose it).
+    public mutating func flush(nowMs: Int64, force: Bool = false) -> [DiagnosticKind] {
+        guard let held = heldQueue, force || queueDue(nowMs: nowMs) else { return [] }
         return [emitQueue(free: held.free, maxLen: held.maxLen, nowMs: nowMs)]
     }
 
@@ -90,9 +100,8 @@ public struct DiagnosticFieldTracker: Sendable {
 
     // MARK: Node stats
 
-    private mutating func stats(of node: MeshNode, nowMs: Int64) -> [DiagnosticKind] {
-        guard let me = myNode, node.num == me else { return [] }
-        let now = Stats(node)
+    private mutating func stats(_ now: Stats, nowMs: Int64) -> [DiagnosticKind] {
+        guard let me = myNode else { return [] }
         if now == lastStats || (lastStats == nil && now.isEmpty) { return [] }
         if let at = lastStatsAtMs, nowMs - at < Self.nodeStatsIntervalMs { return [] }
         lastStats = now
@@ -140,7 +149,7 @@ public struct DiagnosticFieldTracker: Sendable {
         let noMetrics = packet.rxSnr == 0 && packet.rxRssi == 0
         return [.packetHeard(
             from: NodeTag(packet.from), port: Self.port(packet.portNum), hops: packet.hopsAway,
-            snr: noMetrics ? nil : packet.rxSnr, rssi: noMetrics ? nil : Int(packet.rxRssi))]
+            snr: noMetrics || !packet.rxSnr.isFinite ? nil : packet.rxSnr, rssi: noMetrics ? nil : Int(packet.rxRssi))]
     }
 
     static func port(_ number: Int) -> DiagnosticPort {

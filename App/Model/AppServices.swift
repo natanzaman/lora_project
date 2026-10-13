@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import MeshKit
 
@@ -19,13 +20,13 @@ enum AppServices {
             mode: .real, storage: storage,
             secrets: AppSecrets(store: KeychainSecretStore(service: realKeychainService)),
             discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(),
-            fieldTestPhone: CoreLocationProvider(), clock: clock, log: log, world: nil, driver: nil)
+            fieldTestPhone: CoreLocationProvider(distanceFilter: kCLDistanceFilterNone), clock: clock, log: log, world: nil, driver: nil)
         #else
         return MeshRuntime.Services(
             mode: .real, storage: storage,
             secrets: AppSecrets(store: KeychainSecretStore(service: realKeychainService)),
             discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(),
-            fieldTestPhone: CoreLocationProvider(), clock: clock, log: log)
+            fieldTestPhone: CoreLocationProvider(distanceFilter: kCLDistanceFilterNone), clock: clock, log: log)
         #endif
     }
 

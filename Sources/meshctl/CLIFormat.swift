@@ -43,6 +43,8 @@ enum CLIFormat {
     static func numHex(_ num: UInt32) -> String { String(format: "0x%08x", num) }
     static func packetId(_ id: UInt32) -> String { String(format: "0x%08x", id) }
     static func msgId(_ id: UInt64) -> String { String(format: "0x%016llx", id) }
+    /// The phone log's form (16 hex digits, no prefix), so `--json` output joins with `incoming_text`/`outbound` lines.
+    static func jsonMsgId(_ id: UInt64) -> String { DiagnosticMsgId(id).description }
 
     static func destination(_ num: UInt32) -> String {
         num == MeshKit.broadcastNode ? "broadcast" : nodeId(num)
@@ -217,7 +219,7 @@ enum CLIFormat {
         state: DeliveryState, attempts: Int, failure: DeliveryFailure?
     ) -> String {
         jsonLine([
-            "i": i, "n": n, "msgId": Self.msgId(msgId), "bytes": bytes, "sentMs": sentMs,
+            "i": i, "n": n, "msgId": jsonMsgId(msgId), "bytes": bytes, "sentMs": sentMs,
             "heardMs": heardMs.map { $0 as Any } ?? NSNull(),
             "deliveredMs": deliveredMs.map { $0 as Any } ?? NSNull(),
             "state": state.rawValue, "attempts": attempts,

@@ -21,8 +21,10 @@ public struct PositionAccuracySampler: Sendable {
         var fixMs = node.gpsTimestampMs ?? node.fixTimeMs
         if fixMs == 0 { fixMs = node.receivedAtMs }
         guard fixMs > 0, phone.fixTimeMs > 0 else { return nil }
-        let nodeAgeMs = max(0, nowMs - fixMs)
-        guard nodeAgeMs <= Self.maxNodeFixAgeMs, nowMs - phone.fixTimeMs <= Self.maxPhoneFixAgeMs else { return nil }
+        // A node clock ahead of the phone's must not pass as fresh: the same limit applies both ways.
+        let rawAgeMs = nowMs - fixMs
+        guard abs(rawAgeMs) <= Self.maxNodeFixAgeMs, nowMs - phone.fixTimeMs <= Self.maxPhoneFixAgeMs else { return nil }
+        let nodeAgeMs = max(0, rawAgeMs)
         guard let distance = Self.distanceM(node.lat, node.lng, phone.lat, phone.lng) else { return nil }
         lastSampleMs = nowMs
         return .positionAccuracy(

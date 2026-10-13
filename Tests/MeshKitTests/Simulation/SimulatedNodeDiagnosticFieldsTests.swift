@@ -46,6 +46,27 @@ final class SimulatedNodeDiagnosticFieldsTests: XCTestCase {
         XCTAssertTrue(line.contains(" link packet_heard from="), line)
     }
 
+    /// Session reports the node DB before the handshake: with own telemetry set before the link
+    /// comes up, the first `node_stats` has to come from the handshake alone.
+    func testTheFirstNodeStatsComesFromTheHandshakeWithoutAnyLaterPacket() async throws {
+        let rig = await SimRig.make()
+        rig.node.setOwnTelemetry(battery: 47, voltage: 3.7, channelUtilization: 3.5, airUtilTx: 0.5)
+        await rig.startAndWaitReady()
+        await rig.events.wait { events in events.contains { if case .handshakeComplete = $0 { return true } else { return false } } }
+        await rig.stop()
+        var tracker = DiagnosticFieldTracker()
+        var kinds: [DiagnosticKind] = []
+        var tick: Int64 = 0
+        for event in rig.events.items {
+            // Only the handshake's own events: nothing after it feeds the tracker.
+            tick += 10
+            kinds += tracker.kinds(for: event, nowMs: tick)
+            if case .handshakeComplete = event { break }
+        }
+        let me = NodeTag(SimulatedNode.ownNodeNum)
+        XCTAssertEqual(kinds, [.nodeStats(node: me, battery: 47, voltage: 3.7, channelUtil: 3.5, airUtilTx: 0.5)])
+    }
+
     func testAFullQueueShowsAsZeroFree() async throws {
         let rig = await SimRig.make()
         await rig.startAndWaitReady()

@@ -50,6 +50,15 @@ final class PositionAccuracySamplerTests: XCTestCase {
         XCTAssertNil(later.sample(node: node(fix: now - 60_001), phone: phone(), nowMs: now))
     }
 
+    func testANodeFixMoreThan60SecondsInTheFutureGivesNothing() {
+        var ahead = PositionAccuracySampler()
+        let kind = ahead.sample(node: node(fix: now + 59_000), phone: phone(), nowMs: now)
+        guard case .positionAccuracy(_, _, _, let age)? = kind else { return XCTFail("no sample") }
+        XCTAssertEqual(age, 0)
+        var tooFar = PositionAccuracySampler()
+        XCTAssertNil(tooFar.sample(node: node(fix: now + 61_000), phone: phone(), nowMs: now))
+    }
+
     func testThePhoneFixAgeLimitIs10SecondsInclusive() {
         var sampler = PositionAccuracySampler()
         XCTAssertNotNil(sampler.sample(node: node(), phone: phone(fix: now - 10_000), nowMs: now))

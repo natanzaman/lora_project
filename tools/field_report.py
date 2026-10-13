@@ -14,6 +14,18 @@ KNOWN_KINDS = {
     "outbound", "packetResult", "incomingText", "packetHeard", "nodeStats",
     "txQueue", "phoneBattery", "positionAccuracy", "sessionState",
 }
+# Every kind name the app can write (DiagnosticEvent.swift). A well-formed line of a
+# kind the report does not use counts as "ignored", not "skipped".
+APP_KINDS = KNOWN_KINDS | {
+    "appLaunch", "scenePhase", "bluetoothState", "locationPermission", "logsShared",
+    "logsDeleted", "manualSnapshot", "rollingLogPaused", "leftCrew", "handshakeComplete",
+    "nodesReloaded", "sessionNote", "sessionNoteDuringRestart", "senderAvailability",
+    "pairingStarted", "pairingFailed", "receiptsEnvelope", "rosterAnnounce",
+    "droppedEnvelope", "memberHeard", "positionReceived", "setupStarted", "setupResult",
+    "guardRemoved", "guardNotConfiguredForCrew", "guardFailed", "executorStatus",
+    "setupSkipped", "expectedNodeRestart", "sosStarted", "sosSent", "sosCancelled",
+    "storageFailure", "error",
+}
 HEARD_STATES = ("heardOnMesh", "delivered")
 PROGRESS_OUTCOMES = ("packet.handed_to_node", "packet.heard_on_mesh")
 MAX_RETRANSMIT = "packet.failed.5"
@@ -77,7 +89,7 @@ def load_logs(paths):
     """Return (events, stats). Events are dicts with the kind flattened into
     '_kind' and '_f' (the kind's fields)."""
     events, seen = [], set()
-    skipped = dupes = 0
+    skipped = dupes = ignored = 0
     for path in paths:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -95,13 +107,19 @@ def load_logs(paths):
                 if "kind" not in obj and ("export" in obj or "incident" in obj):
                     continue  # header line
                 kind = obj.get("kind")
+                launch, seq = obj.get("launch"), obj.get("seq")
                 if (not isinstance(kind, dict) or len(kind) != 1
-                        or next(iter(kind)) not in KNOWN_KINDS
+                        or next(iter(kind)) not in APP_KINDS
                         or not isinstance(next(iter(kind.values())), dict)
-                        or not isinstance(obj.get("wallMs"), (int, float))):
+                        or not num(obj.get("wallMs"))
+                        or not isinstance(launch, str)
+                        or not isinstance(seq, int) or isinstance(seq, bool)):
                     skipped += 1
                     continue
-                key = (obj.get("launch"), obj.get("seq"))
+                if next(iter(kind)) not in KNOWN_KINDS:
+                    ignored += 1
+                    continue
+                key = (launch, seq)
                 if key in seen:
                     dupes += 1
                     continue
@@ -110,8 +128,8 @@ def load_logs(paths):
                 obj["_kind"] = name
                 obj["_f"] = kind[name]
                 events.append(obj)
-    events.sort(key=lambda e: (e["wallMs"], str(e.get("launch")), e.get("seq") or 0))
-    return events, {"skipped": skipped, "duplicates": dupes}
+    events.sort(key=lambda e: (e["wallMs"], e["launch"], e["seq"]))
+    return events, {"skipped": skipped, "duplicates": dupes, "ignored": ignored}
 
 
 def load_meshctl(path):
@@ -140,7 +158,7 @@ def num(v):
 def analyse_texts(events):
     by_id = {}
     for e in events:
-        if e["_kind"] == "outbound" and "msgId" in e["_f"]:
+        if e["_kind"] == "outbound" and isinstance(e["_f"].get("msgId"), str):
             by_id.setdefault(e["_f"]["msgId"], []).append(e)
     heard_s, deliv_s = [], []
     heard = delivered = retries = 0
@@ -191,6 +209,8 @@ def analyse_packets(events):
         if e["_kind"] != "packetResult":
             continue
         o = e["_f"].get("outcome")
+        if not isinstance(o, str):
+            continue
         if o == MAX_RETRANSMIT:
             failed5 += 1
         elif o not in PROGRESS_OUTCOMES and o is not None:
@@ -227,9 +247,7 @@ def analyse_link(events):
     per = {}
     for e in events:
         f = e["_f"]
-        if e["_kind"] == "incomingText":
-            hist_all[hop_bucket(f.get("hops"))] += 1
-        elif e["_kind"] == "packetHeard":
+        if e["_kind"] == "packetHeard":  # every heard packet has one (P4-5)
             b = hop_bucket(f.get("hops"))
             hist_all[b] += 1
             if f.get("port") == "crew":
@@ -258,7 +276,7 @@ def analyse_battery(events):
             if num(b) and b != 101:
                 nodes.setdefault(str(f.get("node")), []).append((e["wallMs"], b))
         elif e["_kind"] == "phoneBattery" and num(f.get("level")):
-            phone.append((e["wallMs"], f["level"], bool(f.get("charging"))))
+            phone.append((e["wallMs"], f["level"], bool(f.get("charging")), e["launch"]))
     out_nodes = {}
     for node, pts in sorted(nodes.items()):
         if len(pts) < 2:
@@ -271,7 +289,7 @@ def analyse_battery(events):
                            "ratePerHour": (b1 - b0) / hrs if hrs > 0 else None}
     delta = hours = 0.0
     for a, b in zip(phone, phone[1:]):
-        if not a[2] and not b[2]:
+        if not a[2] and not b[2] and a[3] == b[3]:  # same launch only
             delta += b[1] - a[1]
             hours += (b[0] - a[0]) / 3600000.0
     return {"nodes": out_nodes, "phonePoints": len(phone),
@@ -299,7 +317,14 @@ def analyse_session(events):
     down = 0
     seen_ready = False
     since = None
+    cur = last = None
     for e in events:
+        if e["launch"] != cur:
+            if since is not None:  # close at the last event of the previous launch
+                down += last - since
+                since = None
+            cur = e["launch"]
+        last = e["wallMs"]
         if e["_kind"] != "sessionState":
             continue
         st = e["_f"].get("state")
@@ -312,8 +337,8 @@ def analyse_session(events):
             seen_ready = True
         elif seen_ready and since is None:
             since = e["wallMs"]
-    if since is not None and events:
-        down += events[-1]["wallMs"] - since  # still down at the last event
+    if since is not None:
+        down += last - since  # still down at the last event
     return {"waitingToReconnect": reconnects, "notReadySec": down / 1000.0,
             "everReady": seen_ready}
 
@@ -350,6 +375,7 @@ def build_report(args, files):
         "eventsBeforeWindow": total,
         "skippedLines": st["skipped"],
         "duplicatesDropped": st["duplicates"],
+        "ignoredLines": st["ignored"],
         "sinceMs": args.since, "untilMs": args.until,
         "firstMs": events[0]["wallMs"] if events else None,
         "lastMs": events[-1]["wallMs"] if events else None,
@@ -396,8 +422,8 @@ def hist_line(h):
 def render_text(r):
     L = []
     L.append("Files read: %d (%s)" % (len(r["files"]), ", ".join(r["files"])))
-    L.append("Events used: %d, skipped lines: %d, duplicates dropped: %d" % (
-        r["eventsUsed"], r["skippedLines"], r["duplicatesDropped"]))
+    L.append("Events used: %d, skipped lines: %d, ignored lines (kinds not used here): %d, duplicates dropped: %d" % (
+        r["eventsUsed"], r["skippedLines"], r["ignoredLines"], r["duplicatesDropped"]))
     if r["sinceMs"] is not None or r["untilMs"] is not None:
         L.append("Window: %s to %s (local)" % (fmt_time(r["sinceMs"]), fmt_time(r["untilMs"])))
     else:

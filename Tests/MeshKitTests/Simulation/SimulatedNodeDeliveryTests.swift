@@ -224,6 +224,8 @@ final class SimulatedNodeDeliveryTests: XCTestCase {
         XCTAssertNotNil(msgId)
         await rig.received.wait { $0.contains { $0.portNum == MeshKit.privateAppPort } }
         for packet in rig.received.items { await engine.handleInbound(packet) }
+        // The collector receives updates on its own task: wait for the text before reading.
+        await updates.wait { $0.contains { if case .incomingText = $0 { return true } else { return false } } }
         let texts = updates.items.compactMap { update -> IncomingText? in
             if case .incomingText(let t) = update { return t } else { return nil }
         }

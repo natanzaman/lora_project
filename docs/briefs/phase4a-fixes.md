@@ -1,0 +1,40 @@
+# Fix brief: Phase 4a exit review fixes (2026-10-13)
+
+Source: exit review by `meshkit-code-reviewer` (Opus 5.5, high) over `git diff 27e1518 2695f6c`, brief `docs/briefs/phase4a-exit-review.md`, plus four items confirmed in chat 1 (K1 to K3, N51/N52). All findings are `bug` or `minor`. Two parts, run in parallel, disjoint files. Neither part commits. Standing rules: `docs/hardware.md`. Each part reports: what changed per item, the tests added (name, and that it failed before the fix where practical), open questions, and the commands run with their result lines.
+
+## Part S (Swift): `meshkit-implementer`, effort medium, build folder `.build-impl-1/`
+
+Files you may edit (only these):
+- `Sources/MeshKit/Diagnostics/DiagnosticFieldTracker.swift`, `Tests/MeshKitTests/Diagnostics/DiagnosticFieldTrackerTests.swift`
+- `Tests/MeshKitTests/Simulation/SimulatedNodeDiagnosticFieldsTests.swift`
+- `Sources/MeshKit/Location/PositionAccuracySampler.swift`, `Tests/MeshKitTests/Location/PositionAccuracySamplerTests.swift`
+- `Sources/meshctl/CLISendTextCommand.swift`, `Sources/meshctl/CLIFormat.swift`, `Tests/MeshKitTests/CLI/CLISendBurstTests.swift`, `Tests/MeshKitTests/CLI/CLIBasicTests.swift`
+- `App/Model/MeshRuntime.swift`, `App/Platform/CoreLocationProvider.swift`, `App/Model/AppServices.swift`
+- `Tests/MeshKitTests/Simulation/SimulatedNodeDeliveryTests.swift`, `Tests/MeshKitTests/Delivery/DeliveryPersistenceTests.swift`
+
+Read for context: `docs/briefs/phase4a-A.md` and `-C.md` (what the code is meant to do), `decisions.md` entries N51, N52, N53, N54, P4-5, P4-6 (grep for them). Do not edit `Session.swift`.
+
+Items (reviewer's words, shortened):
+1. **R1 (bug) The first `node_stats` of every launch is lost.** `Session` emits `.nodesReloaded(nodes())`, then `.position`, then `.handshakeComplete(summary)` (`Session.swift:732-734`). The tracker learns `myNode` only from `.handshakeComplete`, so its `.nodesReloaded` branch always finds `myNode` nil on a launch's first handshake (and the old number when a different node is paired). Fix: in `.nodesReloaded`, keep only the stats fields of the rows (no coordinates, `[UInt32: Stats]`); on `.handshakeComplete`, look up `me.nodeNum` and return its `nodeStats`, then drop the kept rows. Tests: tracker test in Session's real order (`.nodesReloaded([me, battery 55])`, `.position`, `.handshakeComplete(me)`) expecting one `nodeStats`; fix `testNodeStatsReadsMyRowOfAReloadedNodeDB`, which feeds the reverse order; a SimRig test with own telemetry set before `startAndWaitReady()` and no packet after, expecting `nodeStats` from the handshake alone.
+2. **R5 (minor) `MeshRuntime.stop()` drops a held `tx_queue` line** (`MeshRuntime.swift:544-545`: cancels `queueFlushTask` without flushing). Fix: add `flush(nowMs:force:)` (force ignores the 1 s spacing) and record a forced flush before cancelling. Test: tracker unit test for `force: true`.
+3. **R6 (minor) Non-finite `snr`, `voltage`, `channelUtil` or `airUtilTx`** makes `JSONEncoder` throw and the rolling log drops the whole event silently. Fix: the tracker maps non-finite values to nil. Test: NaN and infinity inputs give a line with that field nil that encodes.
+4. **R8 (minor) `PositionAccuracySampler.swift:24`** `max(0, nowMs - fixMs)` treats a node fix in the future as age 0, so a node clock ahead of the phone passes the freshness check forever. Fix: no sample when the node fix is more than 60 s in the future (same limit as the age). Tests: 59 s ahead samples, 61 s ahead does not.
+5. **R4 (minor, test quality) `CLISendBurstTests`:** the `run` helper advances `ManualClock` 100 ms per ~1 ms real sleep without waiting for the CLI to be idle, so `XCTAssertLessThan(sent, startMs + index*1000 + 500)` can fail under load; `testBurstQueuesThreeNumberedTextsAtTheRightTimes` checks no time. Fix: step the clock only once the CLI is waiting (e.g. advance by exactly `every` after each queued text appears), then assert exact `sentMs == startMs + (i-1)*every`. Both tests assert exact times.
+6. **R9 (minor) meshctl mid-burst send error:** after an `engine.send` error (`queueFailure`), the texts already queued are reported as "not delivered within <wait>" although no wait ran, and they stay in the `--state-dir` queue. Fix: report them as still queued in the state dir (text and JSON), not as a timeout; exit code unchanged. Test in `CLISendBurstTests`.
+7. **R10 (minor) meshctl `--json` `msgId`** is `0x` plus 16 hex digits; the phone log's `incoming_text` uses 16 hex digits with no prefix. Fix: `--json` uses the phone log's format (check `DiagnosticFormat.swift` read-only for the exact form). Non-JSON output unchanged. Update the JSON test.
+8. **N53 (bug)** the field-test `CoreLocationProvider` has `distanceFilter = 5` (`CoreLocationProvider.swift:22`). Fix: an init parameter `distanceFilter` (default 5, the selector's instance unchanged); `AppServices` builds the field-test instance with `kCLDistanceFilterNone`. App-only; the iOS build covers it.
+9. **N51 (test flake)** and **N52 (test flake):** fix as `decisions.md` describes (wait on the collector; wait for `attempts == 0` with `eventually`).
+
+Done: `tools/check.sh --quick DiagnosticFieldTracker PositionAccuracySampler CLISendBurst CLIBasic SimulatedNodeDiagnosticFields SimulatedNodeDelivery DeliveryPersistence` passes with 0 warnings, using `.build-impl-1/` (see `docs/testing-map.md` for the quick filter syntax if it differs), plus the iOS Simulator build in `CLAUDE.md` Commands with `-derivedDataPath .build-xcode`. Then run `CLISendBurst` 5 times in a row and report each result.
+
+## Part P (Python): `implementer`, Sonnet, effort medium
+
+Files you may edit (only these): `tools/field_report.py`, `tools/field_report_test.py`. Stdlib only. Read `docs/briefs/phase4a-D.md` for the report's contract. You may read `Sources/MeshKit/Diagnostics/DiagnosticEvent.swift` and `DiagnosticFormat.swift` (read-only) to get the app's kind names as they appear in the JSON lines.
+
+Items:
+1. **K1 (bug) Known-but-unused kinds are counted as "skipped lines"** (88 of 168 in a Simulator log). Fix: a well-formed line whose kind is an app kind the report does not use counts as "ignored" (new `ignoredLines` in JSON, and a text line); "skipped" stays for unparseable JSON, malformed lines and unknown kind names. Keep the app's full kind list in one constant next to `KNOWN_KINDS`.
+2. **K2 (bug) The all-packets hops histogram counts a crew text twice** (`analyse_link`, both `incomingText` and `packetHeard`). Every packet the phone hears from another node already has a `packet_heard` line (decision P4-5), so build both histograms from `packetHeard` only.
+3. **R2 (bug) Measurements span app launches.** `analyse_battery` pairs consecutive phone battery points and `analyse_session` measures not-ready time across a `launch` change, so the gap between launches counts as measured time. Reviewer's fixtures: launch "a" 90 to 80 % in 1 h, app closed and phone charged, launch "b" 100 to 90 % in 1 h gives `0.0 %/h over 11.00 h` (true: -10 %/h over 2 h); `ready` then `stopped` in "a", 10 h later `connecting`, `ready` in "b" gives 36000 s not ready. Fix: pair phone battery points only within one `launch`; close an open not-ready stretch at the last event of its launch. Tests: those two fixtures.
+4. **R3 (bug, robustness) Crashes on valid JSON with unexpected types; lines without `launch`/`seq` merge.** Fixtures giving a traceback: `"seq":[1]` (unhashable); one `"seq":"x"` and one `"seq":2` with the same `wallMs` (`<` not supported); `packetResult` with `"outcome":{"x":1}` (unhashable). Lines with no `launch`/`seq` all share key `(None, None)` and all but the first count as duplicates (a `free: 0` line was dropped). Fix: in `load_logs` require `launch` a str and `seq` an int, else count the line as skipped; guard `msgId` and `outcome` with `isinstance(..., str)`. Tests: the four fixtures, each exit 0 with the bad line counted as skipped and no merging.
+
+Done: `python3 tools/field_report_test.py` (or the exact command `tools/check.sh` uses for the field report step; grep it) passes; report the run line.

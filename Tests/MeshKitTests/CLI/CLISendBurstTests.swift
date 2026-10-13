@@ -94,18 +94,20 @@ final class CLISendBurstTests: XCTestCase {
             makeBLETransport: { _, _ in MockTransport() })
     }
 
-    /// Runs `send-text` and steps the clock 100 ms at a time once the first text is queued,
-    /// so text i is queued when the clock reaches `start + (i - 1) * every`.
+    /// Runs `send-text`. Once the first text is queued the clock steps by exactly `--every`, and
+    /// only when the CLI is parked waiting for the next text (a sleeper at that very deadline), so
+    /// text i is queued at `start + (i - 1) * every` to the millisecond, however loaded the machine
+    /// is. After the last text the clock steps 100 ms at a time until the CLI is done.
     /// `beforeStep` runs before each step with the ms since the first text was queued.
     private func run(
-        _ extra: [String], driver: CLINodeDriver, clock: ManualClock = ManualClock(),
+        _ extra: [String], driver: CLINodeDriver, clock: ManualClock = ManualClock(), stateDirectory: URL? = nil,
         beforeStep: (Int64, Capture) async -> Void = { _, _ in }
     ) async throws -> (status: Int32, out: Capture, startMs: Int64) {
         let out = Capture()
         let main = main(driver: driver, clock: clock, out: out)
         let args = ["send-text", "hello"] + extra + [
             "--crew-file", try crewFile(), "--port", driver.slavePath,
-            "--state-dir", try tempDirectory("state").path,
+            "--state-dir", try (stateDirectory ?? tempDirectory("state")).path,
         ]
         let done = NodeConfigDoneFlag()
         let task = Task {
@@ -122,6 +124,27 @@ final class CLISendBurstTests: XCTestCase {
         }
         XCTAssertTrue(queued, out.stderr)
         let startMs = clock.nowMs()
+        func value(after flag: String) -> Double? { extra.firstIndex(of: flag).flatMap { Double(extra[$0 + 1]) } }
+        let count = Int(value(after: "--count") ?? 1)
+        let everyMs = Int64((value(after: "--every") ?? 0) * 1000)
+        for i in 1..<max(count, 1) {
+            let target = startMs + Int64(i) * everyMs
+            // The CLI's own sleep until the next text is the earliest thing parked on the clock.
+            let parked = await waitUntil {
+                driver.node.packetsReceived.filter { $0.decoded.portnum == .privateApp }.count >= i
+                    && clock.nextDeadline == target
+            }
+            XCTAssertTrue(parked, "the CLI did not park for text \(i + 1)")
+            await beforeStep(clock.nowMs() - startMs, out)
+            await clock.advance(byMs: target - clock.nowMs())
+        }
+        // The last text is queued once the CLI starts its --wait on the clock (nothing else is due
+        // before it), or has already finished because every receipt came back first.
+        if let waitSeconds = value(after: "--wait") {
+            let lastQueued = startMs + Int64(max(count, 1) - 1) * everyMs
+            let waiting = await waitUntil { done.value || clock.nextDeadline == lastQueued + Int64(waitSeconds * 1000) }
+            XCTAssertTrue(waiting, "the CLI did not start waiting after the last text: next \(String(describing: clock.nextDeadline.map { $0 - startMs })) sleepers \(clock.sleeperCount)")
+        }
         var steps = 0
         while !done.value, steps < 30_000 {
             await beforeStep(clock.nowMs() - startMs, out)
@@ -203,6 +226,21 @@ final class CLISendBurstTests: XCTestCase {
         XCTAssertEqual(lines.filter { $0.hasPrefix("queued") }.count, 3, lines.joined(separator: "\n"))
         XCTAssertEqual(lines.filter { $0.contains("delivered (attempt 1)") }.count, 3, lines.joined(separator: "\n"))
 
+        // Text i is queued at exactly start + (i - 1) * 1 s: its first progress line carries that time.
+        var firstSeen: [String: String] = [:]
+        var order: [String] = []
+        for line in lines where line.hasPrefix("[") {
+            let parts = line.split(separator: " ", maxSplits: 3).map(String.init)
+            guard parts.count >= 3, parts[1] == "msg", firstSeen[parts[2]] == nil else { continue }
+            firstSeen[parts[2]] = String(parts[0].dropFirst().dropLast())
+            order.append(parts[2])
+        }
+        XCTAssertEqual(order.count, 3, lines.joined(separator: "\n"))
+        XCTAssertEqual(
+            order.map { firstSeen[$0] },
+            (0..<3).map { CLIFormat.timestamp(r.startMs + Int64($0) * 1000) },
+            lines.joined(separator: "\n"))
+
         // Three envelopes, bodies numbered 1/3, 2/3, 3/3, in that order.
         let cipher = CrewCipher(crewKey: crewKey)
         let bodies: [String] = try driver.node.packetsReceived.filter { $0.decoded.portnum == .privateApp }.map {
@@ -231,13 +269,13 @@ final class CLISendBurstTests: XCTestCase {
             XCTAssertEqual(o["attempts"] as? Int, 1)
             XCTAssertTrue(o["failure"] is NSNull)
             let id = try XCTUnwrap(o["msgId"] as? String)
-            XCTAssertTrue(id.hasPrefix("0x") && id.count == 18, id)
+            // The phone log's form: 16 hex digits, no prefix.
+            XCTAssertTrue(id.count == 16 && id.allSatisfy(\.isHexDigit) && !id.hasPrefix("0x"), id)
             let sent = try XCTUnwrap(o["sentMs"] as? Int64)
             let delivered = try XCTUnwrap(o["deliveredMs"] as? Int64)
             let heard = try XCTUnwrap(o["heardMs"] as? Int64)
-            // Queued at start + index * 1000 ms on the CLI clock (steps are 100 ms).
-            XCTAssertGreaterThanOrEqual(sent, r.startMs + Int64(index) * 1000)
-            XCTAssertLessThan(sent, r.startMs + Int64(index) * 1000 + 500)
+            // Queued at exactly start + index * 1000 ms on the CLI clock.
+            XCTAssertEqual(sent, r.startMs + Int64(index) * 1000)
             XCTAssertGreaterThanOrEqual(delivered, sent)
             XCTAssertLessThanOrEqual(heard, delivered)
         }
@@ -249,13 +287,39 @@ final class CLISendBurstTests: XCTestCase {
         XCTAssertFalse(lines.joined().contains("festymesh"), "the crew link is never printed")
     }
 
+    /// A later text that cannot be queued ends the run without a wait: the earlier ones are still in
+    /// the state dir's queue, and are reported as that, not as a timeout.
+    func testAQueueErrorMidBurstReportsEarlierTextsAsStillQueuedNotAsATimeout() async throws {
+        let clock = ManualClock()
+        let driver = try makeDriver(clock: clock)
+        driver.setPeer { _ in [] }  // no receipts: text 1 stays undelivered
+        let state = try tempDirectory("state")
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state.path) }
+        var blocked = false
+        let r = try await run(
+            ["--count", "2", "--every", "1", "--wait", "30", "--json"], driver: driver, clock: clock, stateDirectory: state
+        ) { _, _ in
+            // Text 1 is queued; from here the engine cannot save text 2.
+            guard !blocked else { return }
+            blocked = true
+            try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: state.path)
+        }
+        XCTAssertEqual(r.status, 1, r.out.stderr)
+        XCTAssertFalse(r.out.stderr.contains("not delivered within"), r.out.stderr)
+        XCTAssertTrue(r.out.stderr.contains("could not queue the text (text 2 of 2)"), r.out.stderr)
+        XCTAssertTrue(r.out.stderr.contains("text 1 of 2"), r.out.stderr)
+        XCTAssertTrue(r.out.stderr.contains("stays queued in \(state.path)"), r.out.stderr)
+        let objs = try objects(r.out.stdoutLines)
+        XCTAssertEqual(objs.first?["state"] as? String, "heardOnMesh", "text 1 is reported with its state")
+    }
+
     func testOneFailingTextGivesExitOneAndAFailedLine() async throws {
         let clock = ManualClock()
         let driver = try makeDriver(clock: clock)
         var limited = false
         let r = try await run(["--count", "3", "--every", "1", "--wait", "30", "--json"], driver: driver, clock: clock) { elapsed, _ in
-            // Texts 1 and 2 are out; the node now refuses what text 3 needs.
-            guard !limited, elapsed >= 1500 else { return }
+            // Text 2 is queued and the clock waits for text 3: the node now refuses what text 3 needs.
+            guard !limited, elapsed >= 1000 else { return }
             let delivered = await waitUntil {
                 driver.toRadio.filter {
                     if case .packet(let p)? = $0.payloadVariant, case .decoded(let d)? = p.payloadVariant {

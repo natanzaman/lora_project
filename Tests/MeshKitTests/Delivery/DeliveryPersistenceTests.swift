@@ -198,8 +198,9 @@ final class DeliveryPersistenceTests: XCTestCase {
         await h.settle()
         let early = await h.sender.sent.count
         XCTAssertEqual(early, 0, "a packet went out although its seal was not saved")
-        let refunded = await h.record(m.msgId)
-        XCTAssertEqual(refunded?.attempts, 0)
+        // `settle()` can return before the engine refunds the attempt after the failed save.
+        let refunded = await eventually { await h.record(m.msgId)?.attempts == 0 }
+        XCTAssertTrue(refunded)
 
         let checked = DeliveryBox<Bool?>(nil)
         await h.sender.setOnSend { _ in

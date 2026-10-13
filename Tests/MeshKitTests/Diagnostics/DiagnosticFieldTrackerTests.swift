@@ -65,11 +65,47 @@ final class DiagnosticFieldTrackerTests: XCTestCase {
         }
     }
 
-    func testNodeStatsReadsMyRowOfAReloadedNodeDB() {
-        var tracker = ready()
+    /// Session's real order on a handshake: the reloaded node DB, a position, then `handshakeComplete`.
+    func testNodeStatsReadsMyRowOfTheReloadedNodeDBAtTheHandshake() {
+        var tracker = DiagnosticFieldTracker()
         let nodes = [MeshNode(num: friend, batteryLevel: 10), MeshNode(num: me, batteryLevel: 55, voltage: 3.7, isMe: true)]
-        XCTAssertEqual(tracker.kinds(for: .nodesReloaded(nodes), nowMs: 0),
+        XCTAssertTrue(tracker.kinds(for: .nodesReloaded(nodes), nowMs: 0).isEmpty)
+        XCTAssertTrue(tracker.kinds(for: .position(NodePosition(nodeNum: me, lat: 1, lng: 2)), nowMs: 0).isEmpty)
+        XCTAssertEqual(tracker.kinds(for: .handshakeComplete(MyNodeSummary(nodeNum: me)), nowMs: 0),
                        [.nodeStats(node: NodeTag(me), battery: 55, voltage: 3.7, channelUtil: nil, airUtilTx: nil)])
+        // The kept rows were dropped: another handshake alone gives nothing.
+        XCTAssertTrue(tracker.kinds(for: .handshakeComplete(MyNodeSummary(nodeNum: me)), nowMs: 1).isEmpty)
+    }
+
+    func testAHandshakeWithAnotherNodeReadsThatNodesReloadedRow() {
+        var tracker = ready()
+        _ = tracker.kinds(for: mine(), nowMs: 0)
+        let other: UInt32 = 0x51A0_00AA
+        let nodes = [MeshNode(num: me, batteryLevel: 80, voltage: 3.9, channelUtilization: 5, airUtilTx: 1), MeshNode(num: other, batteryLevel: 40)]
+        _ = tracker.kinds(for: .nodesReloaded(nodes), nowMs: 100)
+        XCTAssertEqual(tracker.kinds(for: .handshakeComplete(MyNodeSummary(nodeNum: other)), nowMs: 100),
+                       [.nodeStats(node: NodeTag(other), battery: 40, voltage: nil, channelUtil: nil, airUtilTx: nil)])
+    }
+
+    func testNonFiniteValuesAreLeftOutSoTheLineStillEncodes() throws {
+        var tracker = ready()
+        let kinds = tracker.kinds(for: mine(80, voltage: .nan, ch: .infinity, air: -.infinity), nowMs: 0)
+        XCTAssertEqual(kinds, [.nodeStats(node: NodeTag(me), battery: 80, voltage: nil, channelUtil: nil, airUtilTx: nil)])
+        let event = DiagnosticEvent(seq: 1, wallMs: 0, monoMs: 0, launch: "0badf00d", level: kinds[0].level, area: kinds[0].area, kind: kinds[0])
+        XCTAssertNoThrow(try JSONEncoder().encode(event))
+        let packet = ReceivedPacket(from: friend, portNum: 1, rxSnr: .nan, rxRssi: -90)
+        let heard = tracker.kinds(for: .packet(packet), nowMs: 0)
+        XCTAssertEqual(heard, [.packetHeard(from: NodeTag(friend), port: .text, hops: nil, snr: nil, rssi: -90)])
+    }
+
+    func testForcedFlushEmitsAHeldQueueLineInsideTheSecond() {
+        var tracker = DiagnosticFieldTracker()
+        _ = tracker.kinds(for: queue(16), nowMs: 0)
+        _ = tracker.kinds(for: queue(9), nowMs: 100)
+        XCTAssertTrue(tracker.flush(nowMs: 200).isEmpty)
+        XCTAssertEqual(tracker.flush(nowMs: 200, force: true), [.txQueue(free: 9, maxLen: 16, lowest: nil)])
+        XCTAssertFalse(tracker.hasPendingQueue)
+        XCTAssertTrue(tracker.flush(nowMs: 300, force: true).isEmpty)
     }
 
     func testANewHandshakeWithAnotherNodeNumberResetsTheStats() {
