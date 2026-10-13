@@ -66,6 +66,9 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     case nodesReloaded(count: Int)
     /// A `Session` note: the code, the node it was about and the failure behind it.
     case sessionNote(code: SessionNote.Code, node: NodeTag?, error: DiagnosticCode?)
+    /// A `sessionNote` error code seen inside an `ExpectedRestartWindow` (failed reconnects while
+    /// the node reboots): the same note, a warning instead of an error, so it opens no snapshot.
+    case sessionNoteDuringRestart(stage: DiagnosticSetupStage, code: SessionNote.Code, node: NodeTag?, error: DiagnosticCode?)
     /// Whether the packet sender can hand packets to the node.
     case senderAvailability(ready: Bool)
 
@@ -149,7 +152,7 @@ extension DiagnosticKind {
         case .appLaunch, .scenePhase, .bluetoothState, .locationPermission, .logsShared, .logsDeleted,
             .manualSnapshot, .rollingLogPaused, .leftCrew:
             return .app
-        case .sessionState, .handshakeComplete, .nodesReloaded, .sessionNote, .senderAvailability:
+        case .sessionState, .handshakeComplete, .nodesReloaded, .sessionNote, .sessionNoteDuringRestart, .senderAvailability:
             return .link
         case .pairingStarted, .pairingFailed:
             return .pairing
@@ -179,8 +182,10 @@ extension DiagnosticKind {
     ///         `handshakeTimeout`, `handshakeWithoutMyInfo`), a link down nobody asked for
     ///         (`linkDown`: `Session` notes it only while the link was up and the app had not
     ///         called `stop()`; inside an `ExpectedRestartWindow` the mapper turns it into the
-    ///         info kind `expectedNodeRestart`), a failed text (`outbound` in state `failed`), a failed pairing
-    ///         or setup stage, a storage failure, a guard failure, and the app's own `error`.
+    ///         info kind `expectedNodeRestart`, and the connect and handshake failures into the
+    ///         warning kind `sessionNoteDuringRestart`), a failed text (`outbound` in state `failed`),
+    ///         a failed pairing or setup stage (a stage that fails records its error `setupResult`,
+    ///         which opens a snapshot even inside the window), a storage failure, a guard failure, and the app's own `error`.
     /// warning something odd that the app copes with: a node still reconnecting, a node
     ///         restart, a packet the node refused, a dropped envelope, parse failures,
     ///         Bluetooth or location unusable.
@@ -207,6 +212,8 @@ extension DiagnosticKind {
                 return .info
             }
         // warning
+        case .sessionNoteDuringRestart:
+            return .warning
         case .sessionState(let state, _):
             return state == .waitingToReconnect ? .warning : .info
         case .bluetoothState(let state):

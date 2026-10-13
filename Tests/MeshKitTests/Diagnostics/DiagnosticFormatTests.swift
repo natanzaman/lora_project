@@ -66,6 +66,8 @@ final class DiagnosticFormatTests: XCTestCase {
     func testTheNewKindsHaveNamesFieldsLevelsAndAreas() {
         let rows: [(DiagnosticKind, String, DiagnosticLevel, DiagnosticArea)] = [
             (.expectedNodeRestart(stage: .apply), "nodeConfig expected_node_restart stage=apply", .info, .nodeConfig),
+            (.sessionNoteDuringRestart(stage: .apply, code: .connectFailed, node: NodeTag(0xF1B1_CEFE), error: DiagnosticCode("transport.connect_failed")),
+             "link connect_failed stage=apply reason=transport.connect_failed node=cefe", .warning, .link),
             (.setupSkipped(stage: .check, reason: DiagnosticCode("setup.no_pin")),
              "nodeConfig setup_skipped stage=check reason=setup.no_pin", .info, .nodeConfig),
             (.rollingLogPaused, "app rolling_log_paused", .warning, .app),

@@ -88,6 +88,7 @@ final class DiagnosticLeakTests: XCTestCase {
         // checks the redaction rule and that they reach the store and the exports.
         log.record([
             .expectedNodeRestart(stage: .apply), .setupSkipped(stage: .check, reason: DiagnosticCode("setup.no_pin")),
+            .sessionNoteDuringRestart(stage: .apply, code: .connectFailed, node: nil, error: DiagnosticCode("transport.connect_failed")),
             .rollingLogPaused, .leftCrew, .sosStarted, .sosSent(channelRemoved: false), .sosCancelled,
         ])
         log.record(.appLaunch(appVersion: DiagnosticVersion("1.0"), build: DiagnosticVersion("1"), os: DiagnosticVersion("17.5")))

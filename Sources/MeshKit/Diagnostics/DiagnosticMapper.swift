@@ -15,7 +15,9 @@ public enum DiagnosticMapper {
     /// `.queueStatus` and per-node NodeDB updates; a reloaded NodeDB is only its size.
     ///
     /// `expectedRestart` is the stage of an open `ExpectedRestartWindow`: a `.linkDown` note then
-    /// becomes `.expectedNodeRestart`, which is not an error. Every other note is unchanged.
+    /// becomes `.expectedNodeRestart`, which is not an error, and the connect and handshake failures
+    /// (failed reconnects while the node reboots) become the warning `.sessionNoteDuringRestart`.
+    /// Every other note is unchanged.
     public static func kinds(for event: SessionEvent, expectedRestart: DiagnosticSetupStage? = nil) -> [DiagnosticKind] {
         switch event {
         case .state(let state):
@@ -35,6 +37,11 @@ public enum DiagnosticMapper {
         case .note(let note):
             if note.code == .linkDown, let stage = expectedRestart {
                 return [.expectedNodeRestart(stage: stage)]
+            }
+            if let stage = expectedRestart,
+                DiagnosticKind.sessionNote(code: note.code, node: nil, error: nil).level == .error {
+                return [.sessionNoteDuringRestart(
+                    stage: stage, code: note.code, node: note.node.map(NodeTag.init), error: note.error)]
             }
             if note.code == .positionWithoutFix, let node = note.node {
                 return [.positionReceived(node: NodeTag(node), present: false, ageSec: nil)]

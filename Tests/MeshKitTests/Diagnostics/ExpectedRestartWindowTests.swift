@@ -68,9 +68,50 @@ final class ExpectedRestartWindowTests: XCTestCase {
         let outside = DiagnosticMapper.kinds(for: linkDown(), expectedRestart: nil)
         XCTAssertEqual(outside, [.sessionNote(code: .linkDown, node: nil, error: nil)])
         XCTAssertEqual(outside.first?.level, .error)
-        // Other failures inside the window still count.
+        // A failed reconnect inside the window is a warning; outside it stays an error.
         let failed = DiagnosticMapper.kinds(for: .note(SessionNote(code: .connectFailed)), expectedRestart: .apply)
-        XCTAssertEqual(failed.first?.level, .error)
+        XCTAssertEqual(failed, [.sessionNoteDuringRestart(stage: .apply, code: .connectFailed, node: nil, error: nil)])
+        XCTAssertEqual(failed.first?.level, .warning)
+        XCTAssertEqual(failed.first?.area, .link)
+        let failedOutside = DiagnosticMapper.kinds(for: .note(SessionNote(code: .connectFailed)), expectedRestart: nil)
+        XCTAssertEqual(failedOutside, [.sessionNote(code: .connectFailed, node: nil, error: nil)])
+        XCTAssertEqual(failedOutside.first?.level, .error)
+    }
+
+    func testEachConnectOrHandshakeFailureIsAWarningInsideTheWindowAndAnErrorOutside() {
+        let codes: [SessionNote.Code] = [.connectFailed, .handshakeTimeout, .wantConfigWriteFailed, .handshakeWithoutMyInfo]
+        for code in codes {
+            let inside = DiagnosticMapper.kinds(for: .note(SessionNote(code: code)), expectedRestart: .apply)
+            XCTAssertEqual(inside.first?.level, .warning, "\(code)")
+            let outside = DiagnosticMapper.kinds(for: .note(SessionNote(code: code)), expectedRestart: nil)
+            XCTAssertEqual(outside.first?.level, .error, "\(code)")
+        }
+        // A note that is not an error is unchanged inside the window.
+        let info = DiagnosticMapper.kinds(for: .note(SessionNote(code: .nodeLogRecord)), expectedRestart: .apply)
+        XCTAssertEqual(info, [.sessionNote(code: .nodeLogRecord, node: nil, error: nil)])
+    }
+
+    func testFailedReconnectsDuringAnApplyOpenNoSnapshotAndTheFirstOneAfterItDoes() async throws {
+        let rig = DiagnosticRig()
+        let window = ExpectedRestartWindow(clock: rig.clock)
+        window.begin(stage: .apply)
+        var events: [SessionEvent] = [linkDown()]
+        events += Array(repeating: .note(SessionNote(code: .connectFailed)), count: 5)
+        events.append(.note(SessionNote(code: .handshakeTimeout)))
+        for event in events { rig.log.record(DiagnosticMapper.kinds(for: event, expectedRestart: window.openStage)) }
+        await rig.log.flush()
+        let during = await rig.snapshotInfos()
+        XCTAssertTrue(during.isEmpty, "a planned restart opened a snapshot")
+        let logged = await rig.log.rollingEvents().events
+        XCTAssertFalse(logged.contains { $0.level == .error })
+
+        window.end()
+        window.sessionReady()
+        rig.log.record(DiagnosticMapper.kinds(for: .note(SessionNote(code: .connectFailed)), expectedRestart: window.openStage))
+        await rig.log.flush()
+        let after = await rig.snapshotInfos()
+        XCTAssertEqual(after.count, 1)
+        XCTAssertEqual(after.first?.trigger, "connect_failed")
     }
 
     func testAPlannedRestartOpensNoSnapshotButAnUnplannedLinkDownDoes() async throws {

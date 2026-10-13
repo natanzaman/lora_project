@@ -19,7 +19,16 @@ struct TextsTab: View {
     @State private var highlightedId: String?
     @State private var highlightTask: Task<Void, Never>?
     /// Inbound rows currently on screen, so they can be marked read when the tab or scene wakes up.
-    @State private var visibleIds: Set<String> = []
+    /// A plain object, not state: row callbacks run during layout, and a state write there queues
+    /// another layout pass, which can make rows appear and disappear in a loop.
+    @State private var visible = VisibleRows()
+    /// A scroll to a new text that arrived while the list was hidden; done once when it shows.
+    @State private var scrollGate = AutoScrollGate()
+    /// Fixed, so the timeline does not restart on every body run.
+    @State private var timelineStart = Date()
+    #if DEBUG
+    @State private var callbackMeter = RowCallbackMeter()
+    #endif
     @FocusState private var composerFocused: Bool
 
     private var byteCount: Int { draft.utf8.count }
@@ -30,6 +39,9 @@ struct TextsTab: View {
     private var canMarkRead: Bool {
         scenePhase == .active && selectedTab == .texts && slide.item == nil
     }
+
+    /// The user can see the list, so scrolling it is safe.
+    private var isShowing: Bool { selectedTab == .texts && scenePhase == .active }
 
     var body: some View {
         InfoSlideContainer(controller: slide) { _ in
@@ -46,8 +58,10 @@ struct TextsTab: View {
             MessageInfoView(model: model, item: item, onBack: { slide.close() })
         }
         .onChange(of: slide.item?.id) { _, id in if id != nil { composerFocused = false } }
-        .onChange(of: scenePhase) { _, _ in markVisibleRead() }
-        .onChange(of: selectedTab) { _, _ in markVisibleRead() }
+        // One turn later: rows of a hidden tab report `onAppear` too, so the set is trusted only
+        // after the deferred scroll has put the rows where the user sees them.
+        .onChange(of: scenePhase) { _, _ in markVisibleReadNextTurn() }
+        .onChange(of: selectedTab) { _, _ in markVisibleReadNextTurn() }
         .onChange(of: slide.item == nil) { _, closed in if closed { markVisibleRead() } }
     }
 
@@ -56,7 +70,7 @@ struct TextsTab: View {
     private func conversation() -> some View {
         // The timeline is rebuilt every 2 s so retry countdowns tick; reading `model.conversation`
         // also redraws as soon as a text arrives.
-        TimelineView(.periodic(from: .now, by: 2)) { context in
+        TimelineView(.periodic(from: timelineStart, by: 2)) { context in
             let nowMs = Int64(context.date.timeIntervalSince1970 * 1000)
             let _ = model.conversation
             let items = model.conversation(at: nowMs)
@@ -84,7 +98,13 @@ struct TextsTab: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: items.last?.id) { _, id in
-                    if let id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
+                    if let id = scrollGate.lastIdChanged(id, showing: isShowing) {
+                        withAnimation { proxy.scrollTo(id, anchor: .bottom) }
+                    }
+                }
+                .onChange(of: isShowing) { _, showing in
+                    guard showing, let id = scrollGate.becameVisible(lastId: items.last?.id) else { return }
+                    proxy.scrollTo(id, anchor: .bottom)
                 }
             }
         }
@@ -107,7 +127,7 @@ struct TextsTab: View {
             infoDrag: { slide.drag(item: item, dx: $0) },
             infoRelease: { slide.release(predictedDx: $0) },
             jumpTo: { jump(to: $0, proxy: proxy) },
-            appeared: { rowAppeared(item) }, disappeared: { visibleIds.remove(item.id) })
+            appeared: { rowAppeared(item) }, disappeared: { rowDisappeared(item) })
     }
 
     private func startReply(to item: ConversationItem) {
@@ -118,6 +138,7 @@ struct TextsTab: View {
 
     /// Scrolls to the original and flashes it: bright at once, fading out over a second.
     private func jump(to id: String, proxy: ScrollViewProxy) {
+        guard selectedTab == .texts else { return }
         highlightTask?.cancel()
         withAnimation { proxy.scrollTo(id, anchor: .center) }
         highlightedId = id
@@ -131,14 +152,35 @@ struct TextsTab: View {
     // MARK: Marking read
 
     private func rowAppeared(_ item: ConversationItem) {
+        countRowCallback()
         guard item.direction == .inbound else { return }
-        visibleIds.insert(item.id)
+        visible.ids.insert(item.id)
         if canMarkRead, !item.isRead { model.markRead(item) }
+    }
+
+    private func rowDisappeared(_ item: ConversationItem) {
+        countRowCallback()
+        guard item.direction == .inbound else { return }
+        visible.ids.remove(item.id)
+    }
+
+    private func markVisibleReadNextTurn() {
+        Task { @MainActor in
+            await Task.yield()
+            markVisibleRead()
+        }
+    }
+
+    /// DEBUG only: a loop of row callbacks shows in the console without needing `sample`.
+    private func countRowCallback() {
+        #if DEBUG
+        callbackMeter.count()
+        #endif
     }
 
     private func markVisibleRead() {
         guard canMarkRead else { return }
-        for item in model.conversation where item.direction == .inbound && !item.isRead && visibleIds.contains(item.id) {
+        for item in model.conversation where item.direction == .inbound && !item.isRead && visible.ids.contains(item.id) {
             model.markRead(item)
         }
     }
@@ -205,6 +247,29 @@ struct TextsTab: View {
         }
     }
 }
+
+/// Row ids on screen. Deliberately not observable.
+@MainActor private final class VisibleRows {
+    var ids: Set<String> = []
+}
+
+#if DEBUG
+/// Counts row appear/disappear callbacks per second and prints once per second above 200.
+@MainActor private final class RowCallbackMeter {
+    private var windowStart = Date()
+    private var n = 0
+
+    func count() {
+        let now = Date()
+        if now.timeIntervalSince(windowStart) >= 1 {
+            if n > 200 { print("TextsTab: row callback storm, \(n)/s") }
+            windowStart = now
+            n = 0
+        }
+        n += 1
+    }
+}
+#endif
 
 /// The capsule above a day's first bubble.
 private struct DaySeparator: View {

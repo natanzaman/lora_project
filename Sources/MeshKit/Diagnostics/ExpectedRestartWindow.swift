@@ -18,7 +18,8 @@ extension DiagnosticSetupStage {
 /// The app calls `begin` when such a stage starts and `end` when it has its result. The window then
 /// closes at the first `sessionReady()` after that, or `afterResultMs` after the result, whichever
 /// comes first. While it is open `DiagnosticMapper` turns `.linkDown` into
-/// `.expectedNodeRestart`; every other error still opens a snapshot.
+/// `.expectedNodeRestart` and the failed reconnects of the reboot into warnings. A failed stage
+/// still records its error `setupResult`, which opens a snapshot.
 public final class ExpectedRestartWindow: @unchecked Sendable {
     private struct Window {
         var stage: DiagnosticSetupStage

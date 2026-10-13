@@ -226,6 +226,7 @@ final class DiagnosticMapperTests: XCTestCase {
             .logsShared, .logsDeleted, .manualSnapshot, .sessionState(state: .waitingToReconnect, attempt: 4),
             .handshakeComplete(node: NodeTag(0xABCD)), .nodesReloaded(count: 3),
             .sessionNote(code: .connectFailed, node: NodeTag(1), error: DiagnosticCode("transport.connect_failed")),
+            .sessionNoteDuringRestart(stage: .apply, code: .connectFailed, node: NodeTag(1), error: DiagnosticCode("transport.connect_failed")),
             .senderAvailability(ready: false), .pairingStarted, .pairingFailed(code: DiagnosticCode("ble.authentication_failed")),
             .outbound(msgId: DiagnosticMsgId(0xFF), bytes: 5, state: .failed, attempt: 2, failure: DiagnosticCode("delivery.no_receipt")),
             .incomingText(from: NodeTag(2), msgId: DiagnosticMsgId(1), bytes: 3, isReply: true),

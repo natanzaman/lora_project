@@ -17,6 +17,7 @@ extension DiagnosticKind {
         case .handshakeComplete: return "handshake_complete"
         case .nodesReloaded: return "nodes_reloaded"
         case .sessionNote(let code, _, _): return code.rawValue
+        case .sessionNoteDuringRestart(_, let code, _, _): return code.rawValue
         case .senderAvailability: return "sender_availability"
         case .pairingStarted: return "pairing_started"
         case .pairingFailed: return "pairing_failed"
@@ -72,6 +73,8 @@ extension DiagnosticKind {
         case .sessionNote(_, let node, let error):
             // `reason=` first, as in the example line: the failure behind the note.
             out = [error.map { ("reason", $0.rawValue) }, tag(node)]
+        case .sessionNoteDuringRestart(let stage, _, let node, let error):
+            out = [("stage", stage.rawValue), error.map { ("reason", $0.rawValue) }, tag(node)]
         case .senderAvailability(let ready): out = [("ready", String(ready))]
         case .pairingFailed(let code): out = [("code", code.rawValue)]
         case .outbound(let id, let bytes, let state, let attempt, let failure):

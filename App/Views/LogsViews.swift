@@ -89,7 +89,7 @@ struct LogsSection: View {
                 if showSaved {
                     Label("Snapshot saved", systemImage: "checkmark.circle").font(.footnote)
                 }
-                NavigationLink("Error snapshots (\(snapshots.count))") {
+                NavigationLink("Snapshots (\(snapshots.count))") {
                     SnapshotListView(log: log, snapshots: snapshots)
                 }
                 NavigationLink("Last 48 hours") { LogViewer(log: log, source: .rolling) }
@@ -188,7 +188,7 @@ private struct SnapshotListView: View {
                 }
             }
         }
-        .navigationTitle("Error snapshots")
+        .navigationTitle("Snapshots")
         .navigationBarTitleDisplayMode(.inline)
         .task { snapshots = await log.snapshots() }
     }
