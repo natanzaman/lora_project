@@ -153,3 +153,11 @@ Build: `55edb39` installed on Jewsy over USB (device build 2 Xcode tooling warni
 - **Finding (N50):** after the 4-text burst, receipts reached the phone about 1.5 to 2 min late; B's TX queue backed up to 10 for about 100 s; the phone retried each text up to 3 times and node A logged `packet.failed.5` on 11 packets; the phone missed B's first two receipt envelopes. Cause UNPROVEN (decisions N50).
 - User decisions: B's BLE PIN left as is (no longer matches `phase3/ble-pin-B.txt`; keeps the iPhone 13 pairing; revisit before Phase 4 pairing; to reset: `configure-node --ble-pin-file`); N48 fixed in the next NodeConfig chat, with N49; N50 logged, Phase 3 closed.
 - Not run: iPhone 13 on this build (unavailable), SOS, outdoor first fix, N46 cause, B's 120 s broadcasts on air (seen only as B's own positions in its watch).
+
+### N49 phone check, build 5a28207 (2026-10-13, after the N48 + N49 batch)
+Build `5a28207` installed on Jewsy over USB (device build: the same 2 Xcode tooling warnings). Node A over BLE, GPS off from the earlier triple-press. All observations by the user.
+- Check node: "The node matches the crew setup.", footnote with the button hint, no "1 setting differs", no Apply: **VERIFIED**
+- Node card: the hint above Fix GPS: **VERIFIED**
+- Fix GPS: the Apply dialog opened with the restart wording; cancelled: **VERIFIED**
+- Triple-press (rising tone, GPS on), Check node: matches, no GPS notice: **VERIFIED**
+- Not run: N48 on a real node (no way to cancel a check from the app; no stalled re-read provoked); the Apply dialog closing on a link drop.
