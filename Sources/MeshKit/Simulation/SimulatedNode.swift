@@ -241,9 +241,35 @@ public final class SimulatedNode: @unchecked Sendable {
     public func receiveText(
         from friend: UInt32, text: String, sentAtMs: Int64? = nil, copies: Int = 1, replyTo: Receipt? = nil
     ) -> UInt64? {
+        let body = EnvelopeBody.text(TextMessage(sentAtMs: sentAtMs ?? clock.nowMs(), text: text, replyTo: replyTo))
+        return receiveEnvelope(body, from: friend, copies: copies)
+    }
+
+    /// A friend's sealed event (spec 5, type 4) on channel 0, `copies` times (a sender retry). A
+    /// `sentAtMs` of 0 is stamped with the node's clock. Returns its message id, or nil when it
+    /// could not be sealed (no crew, or a body the spec 5 table refuses). Needs the crew.
+    @discardableResult
+    public func receiveEvent(from node: UInt32, event: EventMessage, copies: Int = 1) -> UInt64? {
+        var event = event
+        if event.sentAtMs == 0 { event.sentAtMs = clock.nowMs() }
+        return receiveEnvelope(.event(event), from: node, copies: copies)
+    }
+
+    /// A friend's roster announce, sealed now with `node` as both the sender and `node_num` (the
+    /// only node an announce may claim, spec 11). Returns its message id, or nil when it could not
+    /// be sealed (no crew, or a `uid` or `name` outside the spec 5 limits). Needs the crew.
+    @discardableResult
+    public func receiveRosterAnnounce(from node: UInt32, uid: String, name: String) -> UInt64? {
+        let body = EnvelopeBody.rosterAnnounce(
+            RosterAnnounce(sentAtMs: clock.nowMs(), uid: uid, displayName: name, nodeNum: node))
+        return receiveEnvelope(body, from: node)
+    }
+
+    /// Seals `body` as `friend` under the crew key and emits it `copies` times; nil without a crew
+    /// or when Seal refuses the body.
+    private func receiveEnvelope(_ body: EnvelopeBody, from friend: UInt32, copies: Int = 1) -> UInt64? {
         guard let crew = locked({ state.crew }) else { return nil }
         let cipher = CrewCipher(crewKey: crew)
-        let body = EnvelopeBody.text(TextMessage(sentAtMs: sentAtMs ?? clock.nowMs(), text: text, replyTo: replyTo))
         guard let envelope = try? cipher.seal(body, fromNode: friend),
               let opened = try? cipher.open(envelope, fromNode: friend)
         else { return nil }

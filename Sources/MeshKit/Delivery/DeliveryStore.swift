@@ -55,9 +55,10 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
     /// Written by every save. Any persisted field that changes the sealed plaintext of a retried
     /// text (or otherwise lets an older build do something unsafe with the file) bumps this, so that
     /// build quarantines the file instead of reading it half-understood: an older build that dropped
-    /// `reply_to` would re-seal the text under the same nonce (AES-GCM nonce reuse). Version 1 files
-    /// (before replies and reads) still load, with defaults.
-    public static let currentVersion = 2
+    /// `reply_to` would re-seal the text under the same nonce (AES-GCM nonce reuse). Version 3 adds
+    /// event records (`OutboundMessage.event`), which a version 2 build would re-seal as an empty
+    /// text under the event's nonce. Version 1 and 2 files still load, with defaults (no events).
+    public static let currentVersion = 3
 
     public var version: Int
     /// Oldest first.

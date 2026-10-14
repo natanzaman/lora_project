@@ -1,0 +1,130 @@
+# MeshKit for festy: API digest (0.2.0, spec Draft 9)
+
+The kickoff reference for festy chats. Exact signatures; the reference wiring is the demo app (`App/Model/MeshRuntime.swift` `startContext`/`attachCrew`, `App/Model/MeshRuntime+Events.swift`). Everything here is software-verified only; see UNVERIFIED at the end.
+
+## Construct (one context per paired node)
+
+```swift
+let clock = SystemClock()   // one clock for everything below
+let session = Session(transport: transport, clock: clock, config: SessionConfig(autoReconnect: true))
+let executor = NodeConfigExecutor(session: session, clock: clock, markStore: FileNodeMarkStore(url: marksURL))
+// Only with a crew (CrewInvite(parsing:) -> invite.crewKey):
+let engine = DeliveryEngine(
+    cipher: CrewCipher(crewKey: crewKey), sender: session,
+    store: FileDeliveryStore(url: deliveryURL), clock: clock)   // config: DeliveryConfig() defaults
+```
+
+Transport: `BLETransport(central: CoreBluetoothCentral(restoreIdentifier: "<festy id>"), peripheralID:, config:)`; first pairing with `BLETransportConfig()` (20 s connect timeout), reconnects with `BLETransportConfig(connectTimeoutMs: nil)`; after a relaunch `BLETransport.restored(central:)` once the central reported a state other than `.unknown`. No hardware: `SimulatedNode(scenario:clock:).makeTransport()` (DEBUG).
+
+## Subscribe, then start (order matters: the first state and the handshake must not be missed)
+
+1. `await session.sessionEvents()`, `await session.events()`, `await executor.statusChanges()`: subscribe first.
+2. With a crew: `await engine.setRetryLimits(_:)`, `await engine.setSendsReads(_:)`, `await session.requireCrew(crewKey)` (the send gate; `engine.start()` also calls it), `await session.receivedPackets()` piped into `await engine.handleInbound(packet)`, `await engine.updates()`, `await executor.startConnectGuard(crewKey:)`.
+3. `await session.start()`, then `await engine.start()`, then seed UI from `await engine.outbound()` (texts) and `await engine.outboundEvents()` (events).
+4. Leaving the crew or the node: `await engine.stop()` (persists; a stopped engine throws `DeliveryError.stopped`), `await executor.stopConnectGuard()`, `await session.stop()`.
+
+Every stream is independent per call; `sessionEvents()` and `events()` start with the current state.
+
+## `DeliveryUpdate` (from `engine.updates()`)
+
+| Case | Meaning |
+|---|---|
+| `.outbound(OutboundMessage)` | a text record changed |
+| `.outboundEvent(OutboundMessage)` | an event record changed (`record.event != nil`) |
+| `.incomingText(IncomingText)` | new text, once per msgId; receipt already queued |
+| `.incomingEvent(IncomingEvent)` | new event `{fromNode, msgId, event: EventMessage, sentAtMs, receivedAtMs, hopsAway}`, once per msgId; receipt already queued. `IncomingEvent` is `Sendable, Equatable`, not `Codable`: festy keeps its own model if it persists received events |
+| `.roster(fromNode:, RosterAnnounce)` | new authentic announce; `node_num == fromNode` is enforced by Open |
+| `.memberHeard(node:, atMs:)` | an authentic, replay-`accept`ed envelope of any type from another node; emitted before that envelope's own update |
+| `.dropped(fromNode:, reason:)` | diagnostics only |
+| `.receiptsSent` / `.receiptsReceived` | counts only |
+
+`DeliveryState`: `queued → handedToNode → heardOnMesh → delivered`, or `failed(DeliveryFailure)`; a later receipt turns any `failed` into `delivered`. Failures: `noReceipt, expired, rejectedByNode, nodeChanged, storageFailed, tooLarge, notCrewChannel, superseded` (events only).
+
+## Texts
+
+- `send(text: String, replyTo: Receipt? = nil) async throws -> OutboundMessage`; throws `DeliveryError.invalidText(EnvelopeError)`, `.queueFull` (200 unfinished texts), `.nonceCollision`, `.storageFailed`, `.stopped`.
+- `markRead(fromNode:msgId:receivedAtMs:now:) async -> Bool` / `markReadOutcome(...)`: texts only, never an event's pair (the engine answers `.notSent` for the last 64 accepted events, in memory only; do not rely on it after a relaunch).
+- 5 attempts (0, 20, 60, 140, 300 s; `noReceipt` at 600 s), 12 h expiry.
+
+## Events (spec 5 type 4, spec 11 Events)
+
+```swift
+func send(event kind: EventKind, ref: String? = nil, code: UInt32? = nil, etaMin: UInt32? = nil,
+          sentAtMs: Int64? = nil) async throws -> OutboundMessage
+func outboundEvents() -> [OutboundMessage]
+
+// The body (`record.event`, `IncomingEvent.event`); `Sendable, Codable, Equatable`:
+struct EventMessage { init(sentAtMs: Int64 = 0, kind: EventKind = .going, ref: String? = nil,
+                           code: UInt32? = nil, etaMin: UInt32? = nil) }
+enum EventKind: UInt32, Sendable, Codable, CaseIterable {   // wire values 1...8, in this order
+    case going = 1, maybe, here, checkedIn, cleared, message, sharingPaused, sharingResumed }
+```
+
+- `EventKind` presence rules (else `DeliveryError.invalidEvent(.invalidBody)`): GOING ref required, eta optional; MAYBE/HERE/CHECKED_IN/CLEARED ref only; MESSAGE code required (1...65535), ref optional; SHARING_* nothing. `ref` 1 to 96 UTF-8 bytes, no C0/DEL; `etaMin` 1...1440.
+- `sentAtMs` is the phone's wall clock at queue time: the same value festy writes as `at`, never a server timestamp (a value more than 10 min ahead of a receiver's clock is `future` there and dropped, spec 9). Default is the engine clock. Never an earlier action time (spec 5). Expiry runs from it.
+- Superseding: a status event (every kind but MESSAGE) fails every unfinished earlier status event with the same `ref` bytes as `.superseded` (a `.outboundEvent` is emitted for each; a send still waiting for a node slot is cancelled). SHARING_PAUSED/RESUMED supersede each other. MESSAGE never supersedes and is never superseded. `ref` is compared as bytes: NFC and NFD spellings are different refs.
+- Limits: 3 attempts (0, 20, 60 s; `noReceipt` at 140 s), 2 h expiry, 50 unfinished events (`queueFull`), counted apart from texts; superseding runs before the count.
+- Incoming: receipted like texts (one re-receipt per 60 s for duplicates). App ordering (spec 5): per `(fromNode, ref)` newest `sentAtMs` wins; on a tie `CHECKED_IN > HERE > GOING > MAYBE > CLEARED`; CLEARED means no status.
+- A Draft 8 receiver drops events (`unknownType`), so the sender sees `failed(noReceipt)` while texts work.
+
+## Roster announce
+
+```swift
+func announce(uid: String, displayName: String) async -> AnnounceResult
+enum AnnounceResult { case sent(packetId: UInt32), notReady, gated(PacketSendError), invalid(EnvelopeError) }
+```
+
+Sealed now with the session's own node number as `fromNode` and `node_num`, `want_ack` false; not tracked, retried, persisted or receipted. `uid` 1 to 64 bytes (compared byte for byte), `displayName` 1 to 32 bytes. `.gated` covers the send gate, node restarting and any write failure: the announce is dropped.
+
+When to call it: `RosterAnnouncePolicy` (pure struct in `AppSupport/`; the caller owns timers and passes `nowMs` on every call).
+
+```swift
+var policy = RosterAnnouncePolicy(knownNodes: [], random: { Int64.random(in: $0) })
+// constants: periodMs = 30 min, jitterFraction = 0.2 (periodRangeMs 24...36 min),
+//            strangerDelayRangeMs = 2_000...10_000, strangerCooldownMs = 5 min
+policy.onReady(nowMs:) -> Bool              // handshake done AND session.crewMatchHolds() == true: announce now
+policy.onTick(nowMs:) -> Bool               // poll (e.g. every minute); true: announce now
+policy.onStranger(node:nowMs:) -> Int64?    // on .memberHeard(node:), BEFORE applying that envelope's .roster
+policy.strangerAnnounceWritten(nowMs:)      // the scheduled announce returned .sent: 5 min limit starts
+policy.strangerAnnounceDropped()            // it was not .sent: nothing pending, limit untouched
+policy.recordKnown(node:)                   // a node entered the local roster (mesh .roster or festy's cloud roster)
+policy.onDisconnect()                       // link down: clears periodic timer and pending stranger, keeps knownNodes
+```
+
+What drives it, from `session.sessionEvents()`: `onReady(nowMs:)` on `.handshakeComplete` (or `.state(.ready)`) when `await session.crewMatchHolds() == true`; `onDisconnect()` on any `.state` other than `.ready`. `onStranger` returns nil while the policy is not between an `onReady` and an `onDisconnect`. A scheduled stranger announce whose `announce` returns anything but `.sent` must call `strangerAnnounceDropped()` (`.sent` calls `strangerAnnounceWritten(nowMs:)`).
+
+The stranger rule must see the roster as it was before the envelope was applied: the engine emits `.memberHeard` before `.roster`, so call `onStranger` on `.memberHeard` and `recordKnown` on `.roster`. Receiver table (spec 11): one entry per node, newest `sentAtMs` wins, an equal `sentAtMs` keeps the first accepted.
+
+## Send gate and crew match
+
+- `session.crewMatchHolds() -> Bool?`: nil without a crew; false unless `.ready` and channel 0 is this crew's PRIMARY channel.
+- While it is false, PRIVATE_APP and direct packets are refused with `PacketSendError.notConfiguredForCrew` (never left the phone; texts and events wait and retry every 5 s, no attempt counted). `.nodeRestarting` the same during a node config commit. `executor.startConnectGuard` reports `.notConfiguredForCrew` and removes a leftover SOS channel on this crew's node.
+- Configure a node: `executor.check(crewKey:options:)`, then `apply(crewKey:options: NodeConfigOptions(blePin:ownerLongName:ownerShortName:))`; errors through `FailureExplainer`.
+
+## Location
+
+```swift
+let node = NodeLocationSource(positions: { await session.positions() }, myNodeNum: { await session.myNode()?.nodeNum })
+let selector = LocationSourceSelector(
+    node: node, phone: PhoneLocationSource(provider: provider),
+    nodeAvailability: await LocationSourceSelector.availability(from: session), clock: clock)
+await selector.start(); for await fix in await selector.myLocation() { ... }   // LocationFix {lat, lng, accuracyM?, fixTimeMs, source, nodeNum?}
+```
+
+Node GPS while a node is ready, phone GPS only without one (15 s handover); never both. Single use: make a new selector instead of restarting. Friends: `session.nodes()` then `session.positions()` (`NodePosition {nodeNum, lat, lng, fixTimeMs, receivedAtMs, ...}`).
+
+## Storage
+
+- One delivery file per crew key, e.g. `delivery-<keyId as %08x>.json`, plus `node-marks.json`, in a 0700 folder with `completeUntilFirstUserAuthentication`, excluded from backup (demo: `App/Platform/AppStorage.swift`). Files are written 0600, atomically.
+- `DeliverySnapshot.currentVersion` is 3 (event records). An older build moves a newer file aside as `<name>.corrupt-<ms>` and starts empty; versions 1 and 2 still load. A file that cannot be read (locked device) is retried, never overwritten.
+- Secrets: `AppSecrets(store: SecretStore)` (`saveInvite`, `loadInvite`); the Keychain `SecretStore` lives in the app (demo: `App/Platform/KeychainSecretStore.swift`). Never log an invite, key or PIN.
+
+## BLE background
+
+`UIBackgroundModes: bluetooth-central` and `NSBluetoothAlwaysUsageDescription`; a `restoreIdentifier` on `CoreBluetoothCentral` for state restoration; the session keeps running in the background with no foreground timers. MeshKit never opens Bluetooth on its own.
+
+## UNVERIFIED (software only)
+
+- Background delivery with the screen locked, state restoration after an iOS relaunch.
+- `want_ack` on a broadcast (`heardOnMesh`), real airtime of events and announces, the stranger rule's burst on a real mesh.
+- `SimulatedNode` is written from firmware source, not a capture; with `autoReceipts` its friends receipt the phone's texts and events, and read (and reply to) texts only.

@@ -1,6 +1,7 @@
 import Foundation
 
-/// Tracked texts and batched receipts over a `PacketSender` (policy in `DeliveryConfig`).
+/// Tracked texts and events, batched receipts and untracked roster announces over a
+/// `PacketSender` (policy in `DeliveryConfig`).
 ///
 /// Two sequential loops do the timed work: the attempt loop (sends and retries,
 /// oldest first) and the flush loop (batched receipts). Both are woken by
@@ -32,6 +33,10 @@ public actor DeliveryEngine {
     /// Texts a read entry was already sent for (or deliberately not sent for, being old), newest last.
     private var readPairs: [Receipt] = []
     private var saveTail: Task<Bool, Never>?
+    /// Recent accepted inbound events, newest last (memory only): a receiver MUST NOT send a read
+    /// entry for an event (spec 11), so `markRead` on one of these pairs queues nothing.
+    private var inboundEventPairs: [Receipt] = []
+    private static let maxInboundEventPairs = 64
 
     // Link and packet bookkeeping (memory only)
     private var senderState: PacketSenderState = .unavailable
@@ -46,6 +51,9 @@ public actor DeliveryEngine {
     /// Texts whose first save has not returned: the attempt loop skips them, since
     /// `send` fails the text (and throws) if that save fails.
     private var unsavedMsgIds: Set<UInt64> = []
+    /// The `sender.send` task of the attempt being written, per record: superseding an event
+    /// cancels it, so a send still waiting for a free node slot writes nothing (spec 11).
+    private var inFlightSends: [UInt64: Task<UInt32, Error>] = [:]
     /// When the last re-receipt per pair was queued; entries older than the interval are pruned.
     private var reReceiptQueuedAtMs: [PairKey: Int64] = [:]
     /// The entries of the receipts envelope that is sealed and being written (memory only). They
@@ -144,44 +152,172 @@ public actor DeliveryEngine {
             throw DeliveryError.invalidText(error)
         }
         // No await between this check and the append: concurrent sends cannot overshoot the cap.
-        guard records.filter({ !$0.state.isTerminal }).count < config.maxOutbound else {
+        guard records.filter({ !$0.isEvent && !$0.state.isTerminal }).count < config.maxOutbound else {
             throw DeliveryError.queueFull
         }
-        var nonce = Data()
-        var msgId: UInt64 = 0
-        var attemptsLeft = 32
-        while true {
-            nonce = nonceSource()
-            guard nonce.count == CrewCipher.nonceLength else { throw DeliveryError.invalidText(.badNonceLength) }
-            msgId = nonce.prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-            if !records.contains(where: { $0.msgId == msgId }) { break }
-            attemptsLeft -= 1
-            guard attemptsLeft > 0 else { throw DeliveryError.nonceCollision }
-        }
+        let (nonce, msgId) = try freshNonce(orThrow: .invalidText(.badNonceLength))
         let record = OutboundMessage(
             msgId: msgId, text: text, sentAtMs: now, state: .queued, attempts: 0,
             nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce, replyTo: replyTo)
+        return try await enqueue(record)
+    }
+
+    /// Queues an event (spec 5 type 4, spec 11 Events), persisted before anything else like a text.
+    /// A status event (every kind but `.message`) first supersedes every unfinished earlier status
+    /// event whose `ref` has the same UTF-8 bytes (`.sharingPaused` and `.sharingResumed` have none,
+    /// so they supersede each other): those fail `.superseded` and are never written again. Only
+    /// then is the `maxOutboundEvents` cap counted, so a superseding event is never the one too many.
+    ///
+    /// `sentAtMs` defaults to the engine's clock. It must be when the app queues the event, never an
+    /// earlier action time (spec 5); the 2 h expiry runs from it.
+    public func send(
+        event kind: EventKind, ref: String? = nil, code: UInt32? = nil, etaMin: UInt32? = nil,
+        sentAtMs: Int64? = nil
+    ) async throws -> OutboundMessage {
+        guard !stopped else { throw DeliveryError.stopped }
+        guard await ensureLoaded() else { throw DeliveryError.storageFailed }
+        let now = clock.nowMs()
+        let event = EventMessage(sentAtMs: sentAtMs ?? now, kind: kind, ref: ref, code: code, etaMin: etaMin)
+        do {
+            try EnvelopeBody.event(event).validate()
+        } catch let error as EnvelopeError {
+            throw DeliveryError.invalidEvent(error)
+        }
+        // No await from here to the append: the supersede, the cap and the table entry are atomic.
+        let superseded = supersededIndices(by: event)
+        let unfinished = records.filter { $0.isEvent && !$0.state.isTerminal }.count - superseded.count
+        guard unfinished < config.maxOutboundEvents else { throw DeliveryError.queueFull }
+        let (nonce, msgId) = try freshNonce(orThrow: .invalidEvent(.badNonceLength))
+        // Kept so a failed save of the new event can put them back (`enqueue`).
+        let before = superseded.map { records[$0] }
+        for index in superseded {
+            var record = records[index]
+            fail(&record, .superseded)
+            commit(record, at: index, now: now)
+            inFlightSends[record.msgId]?.cancel()
+        }
+        let record = OutboundMessage(
+            msgId: msgId, text: "", sentAtMs: event.sentAtMs, state: .queued, attempts: 0,
+            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce, event: event)
+        return try await enqueue(record, restoringOnFailure: before)
+    }
+
+    /// Puts superseded events back as they were before the superseding one failed to save: disk
+    /// still has them unfinished, so memory must too, or a relaunch would send a status this
+    /// session thought was superseded. A record that moved on meanwhile (a late receipt) is left.
+    private func restoreSuperseded(_ previous: [OutboundMessage]) {
+        var restoredAny = false
+        for old in previous {
+            guard let index = records.firstIndex(where: { $0.msgId == old.msgId }),
+                  records[index].state == .failed, records[index].failure == .superseded else { continue }
+            records[index] = old
+            restoredAny = true
+            emit(Self.update(for: old))
+        }
+        // The attempt loop may have parked with a deadline computed while these were terminal
+        // (and the superseding event unsaved); wake it so a restored event is retried, not expired.
+        if restoredAny { attemptSignal.signal() }
+    }
+
+    /// Indexes of the unfinished status events `event` supersedes (spec 11): none for `.message`.
+    /// `ref` is compared as UTF-8 bytes, never with `String ==`, which would treat canonically
+    /// equivalent spellings (NFC and NFD) as equal.
+    private func supersededIndices(by event: EventMessage) -> [Int] {
+        guard event.kind != .message else { return [] }
+        let key = Array((event.ref ?? "").utf8)
+        return records.indices.filter { index in
+            let record = records[index]
+            guard let earlier = record.event, earlier.kind != .message, !record.state.isTerminal else { return false }
+            return Array((earlier.ref ?? "").utf8) == key
+        }
+    }
+
+    /// A nonce whose msgId no stored record has. `invalid` is thrown for a source of the wrong length.
+    private func freshNonce(orThrow invalid: DeliveryError) throws -> (nonce: Data, msgId: UInt64) {
+        var attemptsLeft = 32
+        while true {
+            let nonce = nonceSource()
+            guard nonce.count == CrewCipher.nonceLength else { throw invalid }
+            let msgId = nonce.prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            if !records.contains(where: { $0.msgId == msgId }) { return (nonce, msgId) }
+            attemptsLeft -= 1
+            guard attemptsLeft > 0 else { throw DeliveryError.nonceCollision }
+        }
+    }
+
+    /// Adds a new record, publishes it and saves it; the record fails `.storageFailed` (and this
+    /// throws) when the save does not succeed, and the events it superseded (`restoringOnFailure`,
+    /// as they were) are put back first. Returns the record as it is after the save: it may have
+    /// moved on meanwhile (superseded by a later event, say).
+    private func enqueue(
+        _ record: OutboundMessage, restoringOnFailure superseded: [OutboundMessage] = []
+    ) async throws -> OutboundMessage {
+        let msgId = record.msgId
         // Table entry and first publish happen together, before any await: the attempt
         // loop can only publish later snapshots, so subscribers never see a record go
         // backwards. The loop leaves the record alone until this save has succeeded.
         unsavedMsgIds.insert(msgId)
         records.append(record)
-        emit(.outbound(record))
+        emit(Self.update(for: record))
         let saved = await persist()
         unsavedMsgIds.remove(msgId)
         guard saved else {
             // Unsaved, so never sent: a restart could not resume it safely.
+            restoreSuperseded(superseded)
             if let index = records.firstIndex(where: { $0.msgId == msgId }), records[index].state == .queued {
                 var failed = records[index]
                 fail(&failed, .storageFailed)
                 commit(failed, at: index, now: clock.nowMs())
-                // Another save may have written it as queued meanwhile.
-                await persist()
             }
+            // Another save may have written it as queued meanwhile.
+            await persist()
             throw DeliveryError.storageFailed
         }
         attemptSignal.signal()
-        return record
+        return records.first { $0.msgId == msgId } ?? record
+    }
+
+    /// Writes one roster announce now (spec 11, Roster): sealed with this session's node number
+    /// (`node_num` too) and the seal time as `sent_at_ms`, broadcast with `want_ack` false. Not
+    /// tracked, retried, persisted or receipted; a refusal drops it. When to announce is the
+    /// caller's (`RosterAnnouncePolicy`).
+    public func announce(uid: String, displayName: String) async -> AnnounceResult {
+        do {
+            // The context-free limits first: a bad name is reported whatever the link does.
+            try EnvelopeBody.rosterAnnounce(RosterAnnounce(uid: uid, displayName: displayName, nodeNum: 1)).validate()
+        } catch let error as EnvelopeError {
+            return .invalid(error)
+        } catch {
+            return .invalid(.invalidBody)
+        }
+        guard !stopped, let me = sealingNodeNum else { return .notReady }
+        let probe = OutgoingPacket(
+            payload: Data(), to: MeshKit.broadcastNode, channel: channelIndex,
+            wantAck: false, hopLimit: MeshKit.defaultHopLimit)
+        if let refusal = await sender.sendRefusal(for: probe) { return .gated(refusal) }
+        // The query suspended: only the node number of the session ready now may be claimed.
+        guard !stopped, sealingNodeNum == me else { return .notReady }
+        let body = RosterAnnounce(sentAtMs: clock.nowMs(), uid: uid, displayName: displayName, nodeNum: me)
+        let payload: Data
+        do {
+            // Fresh CSPRNG nonce (the default), like receipts.
+            payload = try cipher.seal(.rosterAnnounce(body), fromNode: me)
+        } catch {
+            return .invalid((error as? EnvelopeError) ?? .invalidBody)
+        }
+        do {
+            let packetId = try await sender.send(OutgoingPacket(
+                payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
+                wantAck: false, hopLimit: MeshKit.defaultHopLimit))
+            return .sent(packetId: packetId)
+        } catch PacketSendError.notReady {
+            return .notReady
+        } catch let error as PacketSendError {
+            return .gated(error)
+        } catch {
+            // Cancelled before the write: nothing went out.
+            return .notReady
+        }
     }
 
     /// Applies the app's airtime limits (`DeliveryRetryLimits`) from the next scheduling decision on.
@@ -199,6 +335,19 @@ public actor DeliveryEngine {
         retryLimits.maxAttempts.map { max(1, $0) } ?? config.maxAttempts
     }
 
+    /// `effectiveMaxAttempts` for a text; for an event `eventMaxAttempts`, lowered further by a
+    /// runtime cap that is smaller.
+    private func maxAttempts(for record: OutboundMessage) -> Int {
+        guard record.isEvent else { return effectiveMaxAttempts }
+        let runtime = retryLimits.maxAttempts.map { max(1, $0) } ?? Int.max
+        return min(config.eventMaxAttempts, runtime)
+    }
+
+    /// How long an unfinished record lives: 12 h for a text, 2 h for an event (spec 11).
+    private func maxAgeMs(for record: OutboundMessage) -> Int64 {
+        record.isEvent ? config.eventMaxAgeMs : config.maxOutboundAgeMs
+    }
+
     /// The configured delay times the runtime factor. The factor also scales the configured
     /// maximum (a 300 s cap becomes 900 s at 3), so the backoff keeps its shape. At least 1 ms.
     private func scaledRetryDelayMs(afterAttempts n: Int) -> Int64 {
@@ -214,8 +363,11 @@ public actor DeliveryEngine {
         records.first { $0.msgId == msgId }
     }
 
-    /// Oldest first, including terminal records still within retention.
-    public func outbound() -> [OutboundMessage] { records }
+    /// Texts, oldest first, including terminal records still within retention.
+    public func outbound() -> [OutboundMessage] { records.filter { !$0.isEvent } }
+
+    /// Events, oldest first, including terminal records still within retention.
+    public func outboundEvents() -> [OutboundMessage] { records.filter(\.isEvent) }
 
     /// An independent stream per call.
     public func updates() -> AsyncStream<DeliveryUpdate> {
@@ -260,9 +412,12 @@ public actor DeliveryEngine {
             emit(.dropped(fromNode: packet.from, reason: verdict.rawValue))
             return
         case .duplicate:
-            // The sender is retrying, so our earlier receipt was probably lost.
-            if case .text = opened.body {
+            // The sender is retrying, so our earlier receipt was probably lost (texts and events alike).
+            switch opened.body {
+            case .text, .event:
                 changed = queueReReceipt(from: packet.from, msgId: opened.msgId, now: now)
+            case .receipts, .rosterAnnounce:
+                break
             }
         case .accept:
             // The window entry must be durable, or a restart accepts this packet again.
@@ -282,9 +437,14 @@ public actor DeliveryEngine {
                 _ = applyReceipts(batch, from: packet.from, now: now)
             case .rosterAnnounce(let announce):
                 emit(.roster(fromNode: packet.from, announce))
-            case .event:
-                // Draft 9 codec only: receipting and surfacing events is the delivery brief of Phase 5.
-                break
+            case .event(let body):
+                // Receipted exactly like a text (spec 11); never given a read entry by the engine.
+                emit(.incomingEvent(IncomingEvent(
+                    fromNode: packet.from, msgId: opened.msgId, event: body, sentAtMs: body.sentAtMs,
+                    receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
+                    hopsAway: packet.hopsAway)))
+                recordInboundEventPair(Receipt(fromNode: packet.from, msgId: opened.msgId))
+                queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
             }
         }
         if changed { await persist() }
@@ -461,7 +621,12 @@ public actor DeliveryEngine {
         var record = record
         record.updatedAtMs = now
         records[index] = record
-        emit(.outbound(record))
+        emit(Self.update(for: record))
+    }
+
+    /// `.outboundEvent` for an event record, `.outbound` for a text.
+    private static func update(for record: OutboundMessage) -> DeliveryUpdate {
+        record.isEvent ? .outboundEvent(record) : .outbound(record)
     }
 
     // MARK: Receipts in
@@ -491,7 +656,8 @@ public actor DeliveryEngine {
                 record.recipients[slot].deliveredAtMs = now
                 touched = true
             }
-            if isRead, record.recipients[slot].readAtMs == nil {
+            // There is nothing to read in an event: a read entry naming one is a receipt (spec 11).
+            if isRead, !record.isEvent, record.recipients[slot].readAtMs == nil {
                 record.recipients[slot].readAtMs = now
                 touched = true
             }
@@ -537,14 +703,14 @@ public actor DeliveryEngine {
         return nextAttemptDeadline()
     }
 
-    /// Spec 11 "Expiry": at least `maxOutboundAgeMs` (inclusive) since it was queued, whatever the
-    /// state of an unfinished text and whatever keeps it from finishing.
+    /// Spec 11 "Expiry": at least `maxAgeMs(for:)` (inclusive) since it was queued, whatever the
+    /// state of an unfinished record and whatever keeps it from finishing.
     private func isExpired(_ record: OutboundMessage, now: Int64) -> Bool {
-        now - record.sentAtMs >= config.maxOutboundAgeMs
+        now - record.sentAtMs >= maxAgeMs(for: record)
     }
 
     private func isDue(_ record: OutboundMessage, now: Int64) -> Bool {
-        !record.state.isTerminal && !isExpired(record, now: now) && record.attempts < effectiveMaxAttempts
+        !record.state.isTerminal && !isExpired(record, now: now) && record.attempts < maxAttempts(for: record)
             && (record.nextAttemptAtMs ?? Int64.max) <= now && !unsavedMsgIds.contains(record.msgId)
     }
 
@@ -558,7 +724,7 @@ public actor DeliveryEngine {
             // First, so that expiry wins over a retry or a verdict falling due at the same instant.
             if isExpired(record, now: now) {
                 fail(&record, .expired)
-            } else if record.attempts >= effectiveMaxAttempts,
+            } else if record.attempts >= maxAttempts(for: record),
                       let due = record.nextAttemptAtMs, due <= now {
                 fail(&record, .noReceipt)
             } else {
@@ -567,12 +733,14 @@ public actor DeliveryEngine {
             commit(record, at: index, now: now)
             changed = true
         }
-        // Purge by age, then keep only the newest `maxTerminalRecords` terminal ones.
+        // Purge by age, then keep only the newest `maxTerminalRecords` terminal ones of each kind.
         var purged = records.filter { $0.state.isTerminal && now - $0.updatedAtMs >= config.terminalRetentionMs }
-        var terminal = records.filter { $0.state.isTerminal && !purged.contains($0) }
-        if terminal.count > config.maxTerminalRecords {
-            terminal.sort { $0.updatedAtMs < $1.updatedAtMs }
-            purged += terminal.prefix(terminal.count - config.maxTerminalRecords)
+        for events in [false, true] {
+            var terminal = records.filter { $0.isEvent == events && $0.state.isTerminal && !purged.contains($0) }
+            if terminal.count > config.maxTerminalRecords {
+                terminal.sort { $0.updatedAtMs < $1.updatedAtMs }
+                purged += terminal.prefix(terminal.count - config.maxTerminalRecords)
+            }
         }
         if !purged.isEmpty {
             let gone = Set(purged.map(\.msgId))
@@ -612,9 +780,7 @@ public actor DeliveryEngine {
         var record = records[index]
         let payload: Data
         do {
-            payload = try cipher.seal(
-                .text(TextMessage(sentAtMs: record.sentAtMs, text: record.text, replyTo: record.replyTo)),
-                fromNode: myNode, nonce: record.nonce)
+            payload = try cipher.seal(Self.body(of: record), fromNode: myNode, nonce: record.nonce)
         } catch {
             // Unreachable after send()'s validation; fail rather than loop forever.
             fail(&record, (error as? EnvelopeError) == .payloadTooLarge ? .tooLarge : .rejectedByNode)
@@ -647,7 +813,8 @@ public actor DeliveryEngine {
         do {
             let packetId = try await sendUntilExpiry(OutgoingPacket(
                 payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
-                wantAck: true, hopLimit: MeshKit.defaultHopLimit), expiresAtMs: current.sentAtMs + config.maxOutboundAgeMs)
+                wantAck: true, hopLimit: MeshKit.defaultHopLimit),
+                msgId: msgId, expiresAtMs: current.sentAtMs + maxAgeMs(for: current))
             // No await between mapping and taking the early results.
             packetToMsg[packetId] = msgId
             packetsByMsg[msgId, default: []].append(packetId)
@@ -685,26 +852,46 @@ public actor DeliveryEngine {
             // It never left the phone: refund the attempt and wait for ready/time.
             sendsInFlight -= 1
             if sendsInFlight == 0 { earlyResults.removeAll() }
+            // Cancelled because a newer event superseded it: nothing is wrong with the link, so the
+            // pass goes on (the superseding event is usually next).
+            let superseded = records.first(where: { $0.msgId == msgId })?.failure == .superseded
             refund(msgId: msgId)
-            sendBlockedUntilMs = max(sendBlockedUntilMs, clock.nowMs() + config.sendErrorRetryDelayMs)
+            if !superseded {
+                sendBlockedUntilMs = max(sendBlockedUntilMs, clock.nowMs() + config.sendErrorRetryDelayMs)
+            }
             await persist()
-            return false
+            return superseded
         }
+    }
+
+    /// What a record seals as: its event, or its text. Always with the record's `sentAtMs`, so every
+    /// attempt is the same plaintext under the same nonce (spec 11).
+    private static func body(of record: OutboundMessage) -> EnvelopeBody {
+        if var event = record.event {
+            event.sentAtMs = record.sentAtMs
+            return .event(event)
+        }
+        return .text(TextMessage(sentAtMs: record.sentAtMs, text: record.text, replyTo: record.replyTo))
     }
 
     /// `sender.send` in a child task that is cancelled when the text expires (spec 11 "Expiry":
     /// after it nothing more of the text is written). The send may wait for a free node slot
     /// and for the write lock; a cancelled send writes nothing and throws `CancellationError`,
     /// which the caller treats as "never left the phone". Cancelling this task cancels it too.
-    private func sendUntilExpiry(_ packet: OutgoingPacket, expiresAtMs: Int64) async throws -> UInt32 {
+    /// The send is also cancelled when its event is superseded (`inFlightSends`).
+    private func sendUntilExpiry(_ packet: OutgoingPacket, msgId: UInt64, expiresAtMs: Int64) async throws -> UInt32 {
         let sender = self.sender
         let clock = self.clock
         let send = Task { try await sender.send(packet) }
+        inFlightSends[msgId] = send
         let timer = Task {
             do { try await clock.sleep(forMs: expiresAtMs - clock.nowMs()) } catch { return }
             send.cancel()
         }
-        defer { timer.cancel() }
+        defer {
+            timer.cancel()
+            inFlightSends[msgId] = nil
+        }
         return try await withTaskCancellationHandler { try await send.value } onCancel: { send.cancel() }
     }
 
@@ -737,10 +924,10 @@ public actor DeliveryEngine {
                 consider(record.updatedAtMs + config.terminalRetentionMs)
                 continue
             }
-            consider(record.sentAtMs + config.maxOutboundAgeMs)
+            consider(record.sentAtMs + maxAgeMs(for: record))
             // `send` signals the loop once the first save is in: no busy wait meanwhile.
             guard let due = record.nextAttemptAtMs, !unsavedMsgIds.contains(record.msgId) else { continue }
-            if record.attempts >= effectiveMaxAttempts {
+            if record.attempts >= maxAttempts(for: record) {
                 // The final wait for a receipt runs on its absolute deadline, link or not.
                 consider(due)
             } else if isReady {
@@ -770,6 +957,18 @@ public actor DeliveryEngine {
 
     private func hasSentRead(_ pair: Receipt) -> Bool {
         readPairs.contains(pair)
+    }
+
+    private func isInboundEvent(_ pair: Receipt) -> Bool {
+        inboundEventPairs.contains(pair)
+    }
+
+    private func recordInboundEventPair(_ pair: Receipt) {
+        guard !isInboundEvent(pair) else { return }
+        inboundEventPairs.append(pair)
+        if inboundEventPairs.count > Self.maxInboundEventPairs {
+            inboundEventPairs.removeFirst(inboundEventPairs.count - Self.maxInboundEventPairs)
+        }
     }
 
     private func recordReadPair(_ pair: Receipt) {
@@ -827,7 +1026,10 @@ public actor DeliveryEngine {
         case notSent
     }
 
-    /// The user has read a text this client accepted (spec 11, "Read receipts"). False when the
+    /// The user has read a text this client accepted (spec 11, "Read receipts"). Texts only: an
+    /// event gets no read entry (spec 11). The pair of one of the last 64 accepted events is
+    /// refused (`.notSent`); that list is not persisted, so the caller still must not pass an
+    /// event's pair. False when the
     /// engine is stopped or its store is not loaded, so the caller does not mark the text read;
     /// true otherwise, also when nothing is sent (see `ReadMarkOutcome`).
     @discardableResult
@@ -846,6 +1048,8 @@ public actor DeliveryEngine {
         // No await from here to the persist: the checks and the queueing are atomic.
         guard sendsReads else { return .notSent }
         let pair = Receipt(fromNode: fromNode, msgId: msgId)
+        // There is nothing to read in an event (spec 11): nothing is queued or remembered.
+        if isInboundEvent(pair) { return .notSent }
         if hasSentRead(pair) { return .notSent }
         if pending.contains(where: { $0.pair == pair && $0.read }) { return .notSent }
         if now - receivedAtMs > config.receiptMaxAgeMs {
@@ -887,7 +1091,9 @@ public actor DeliveryEngine {
         guard reReceiptQueuedAtMs[key] == nil else { return false }
         reReceiptQueuedAtMs[key] = now
         // A text the user has read gets its re-receipt in both lists (spec 11), unless reads are off.
-        let read = sendsReads && (hasSentRead(pair) || pending.contains { $0.pair == pair && $0.read })
+        // An event never does: a receiver MUST NOT send a read entry for one.
+        let read = sendsReads && !isInboundEvent(pair)
+            && (hasSentRead(pair) || pending.contains { $0.pair == pair && $0.read })
         appendPending(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now, read: read, withReceipt: read))
         return true
     }
@@ -1043,7 +1249,8 @@ public actor DeliveryEngine {
 public struct DeliveryRetryLimits: Sendable, Equatable {
     /// Multiplies the delay after each attempt (and the final wait for a receipt), cap included.
     public var retryDelayFactor: Double
-    /// Replaces `DeliveryConfig.maxAttempts` (at least 1 is used) when set.
+    /// Replaces `DeliveryConfig.maxAttempts` (at least 1 is used) when set; an event uses the
+    /// lower of it and `eventMaxAttempts`.
     public var maxAttempts: Int?
 
     public init(retryDelayFactor: Double = 1, maxAttempts: Int? = nil) {

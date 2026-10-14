@@ -301,6 +301,9 @@ extension MeshRuntime {
             }
         case .roster, .dropped, .receiptsSent, .receiptsReceived:
             break
+        case .outboundEvent, .incomingEvent:
+            // The demo app sends and shows no events (festy does).
+            break
         }
     }
 

@@ -6,14 +6,14 @@ Where tests and their helpers live (`Tests/MeshKitTests/`), so an agent can pick
 |---|---|---|
 | Crew crypto, envelope, QR, replay, size limits | `Crew/` (`VectorTests` replays `spec/vectors/`; `EventBodyTests` is the spec 5 event table and the roster node rule) | none needed; pure functions |
 | Session (handshake, send, receive, echo, restart hold) | `Session/` | `SessionRig`, `SessionCollector` in `Session/SessionTestSupport.swift` |
-| Delivery (retry, expiry, persistence, ordering) | `Delivery/` | `DeliveryHarness`, `DeliveryFakeSender`, `DeliveryFlakyStore` in `Delivery/DeliveryTestSupport.swift` |
+| Delivery (retry, expiry, persistence, ordering; events in `DeliveryEventTests`, roster announce in `RosterAnnounceTests`) | `Delivery/` | `DeliveryHarness`, `DeliveryFakeSender`, `DeliveryFlakyStore` in `Delivery/DeliveryTestSupport.swift` |
 | NodeConfig (plan, executor, SOS, discard, restart, send gate) | `NodeConfig/` (`NodeConfigVectorTests`, `SendGateTests`) | `MockFirmware` (incl. `MockAdminFaults`) and `MockNode` in `Fixtures/`, extensions in `NodeConfig/NodeConfigTestSupport.swift` |
 | Location | `Location/` | `LocationFakeSource`, `LocationFakeProvider` in `Location/LocationTestSupport.swift` |
 | BLE transport | `BLE/` | `FakeBLEPeripheral`, `FakeBLECentral` in `BLE/FakeBLE.swift`; `BLERig`, `FakeMeshtasticNode` in `BLE/BLETestSupport.swift` |
 | Serial transport, framing, capture redaction | `Transport/` | `MockTransport`, `RecordingTransport` (in `Sources/MeshKit/Transport/`) |
 | `meshctl` | `CLI/` | `CLIPty` and `CLINodeDriver` in `CLI/CLINodeDriver.swift` (a pty plays the node; never a real port) |
 | Several layers together, soak | `Integration/` | `IntegrationMesh`; the 200-seed sweep is `IntegrationSoakSweepTests` |
-| Demo-app helpers (airtime, app state and secrets, timeline, explanations, status) | `AppSupport/`, `Delivery/DeliveryAirtimeLimitTests` | none needed; pure or in-memory stores |
+| Demo-app helpers (airtime, app state and secrets, timeline, explanations, status, roster announce timing in `RosterAnnouncePolicyTests`) | `AppSupport/`, `Delivery/DeliveryAirtimeLimitTests` | none needed; pure or in-memory stores |
 | Phone logs (P3-14: redaction, mapper, recorder, snapshots, retention, leak test; benchmark only with `MESHKIT_BENCH=1`) | `Diagnostics/` | `InMemoryDiagnosticStore` (in `Sources/`), helpers in `Diagnostics/DiagnosticTestSupport.swift` |
 | Simulated node (the app's no-hardware mode) | `Simulation/` | `SimRig` in `Simulation/SimulatedNodeTestSupport.swift` |
 | Executor marks and status, position request, peripheral cache | `NodeConfig/NodeConfigMarkStoreTests`, `NodeConfigStatusTests`, `Session/SessionPositionRequestTests`, `BLE/PeripheralCacheTests` | `InMemoryNodeMarkStore`, `FakeBLE` types |

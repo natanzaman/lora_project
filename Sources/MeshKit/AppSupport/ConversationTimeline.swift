@@ -73,6 +73,9 @@ public struct DeliveryPresentation: Sendable, Equatable {
             (label, detail) = ("Failed: not saved", "The phone could not save the message, so it was not sent. Send it again.")
         case .notCrewChannel?:
             (label, detail) = ("Failed: wrong channel", "The message was refused because it was not for the crew channel.")
+        case .superseded?:
+            // Events only; texts are never superseded.
+            (label, detail) = ("Replaced", "A newer update on the same thing was sent instead.")
         case nil:
             (label, detail) = ("Failed", nil)
         }

@@ -93,6 +93,9 @@ public enum DiagnosticMapper {
             return [.receiptsEnvelope(direction: .sent, node: NodeTag(node), receipts: receipts, reads: reads)]
         case .receiptsReceived(let node, let receipts, let reads):
             return [.receiptsEnvelope(direction: .received, node: NodeTag(node), receipts: receipts, reads: reads)]
+        case .outboundEvent, .incomingEvent:
+            // No diagnostic kinds for events yet (Phase 6 compile fix only).
+            return []
         }
     }
 

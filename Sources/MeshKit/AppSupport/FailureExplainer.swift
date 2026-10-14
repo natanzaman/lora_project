@@ -311,6 +311,9 @@ public enum FailureExplainer {
             return Explanation(
                 title: "That message cannot be sent", detail: "The text is empty or has characters that are not allowed.",
                 advice: ["Change the text and try again"])
+        case .invalidEvent:
+            return Explanation(
+                title: "That update cannot be sent", detail: "It is missing a detail it needs, or has one that is not allowed.")
         case .queueFull:
             return Explanation(
                 title: "Too many messages are waiting", detail: "Earlier messages have not been sent or confirmed yet.",

@@ -39,6 +39,9 @@ public enum DeliveryFailure: String, Sendable, Codable, Equatable {
     /// The client refused its packet under the crew-channel rule (spec 11, 13.5): final, no
     /// attempt counted. Unreachable while the engine writes the crew channel, index 0.
     case notCrewChannel
+    /// An event only: a newer status event on the same `ref` was queued before it finished, so it
+    /// is never written again (spec 11, Superseding). A later receipt still delivers it.
+    case superseded
 }
 
 /// What one crew member did with one of our texts, in our clock (spec 11, "Sender side").
@@ -55,9 +58,10 @@ public struct RecipientStatus: Sendable, Codable, Equatable {
     }
 }
 
-/// One text we sent, with its tracked delivery state. Persisted verbatim.
+/// One text or event we sent, with its tracked delivery state. Persisted verbatim.
 public struct OutboundMessage: Sendable, Codable, Equatable {
     public var msgId: UInt64
+    /// Empty for an event.
     public var text: String
     /// Fixed forever: retries re-send the same bytes so receivers dedupe by msgId.
     public var sentAtMs: Int64
@@ -79,6 +83,9 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
     public var handedAtMs: Int64?
     /// The first time it was heard on the mesh. Set once, never cleared.
     public var heardAtMs: Int64?
+    /// Set for an event (spec 5, type 4), nil for a text. Its `sentAtMs` equals the record's;
+    /// the record's is the one sealed (fixed, so retries re-send the same bytes).
+    public var event: EventMessage?
 
     // Persisted internals the engine needs to resume.
     /// The 12-byte envelope nonce; `msgId` is its first 8 bytes.
@@ -93,7 +100,7 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         deliveredTo: [UInt32] = [], updatedAtMs: Int64 = 0,
         nonce: Data = Data(), sealedFromNode: UInt32? = nil, rejectCount: Int = 0,
         replyTo: Receipt? = nil, recipients: [RecipientStatus] = [],
-        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil
+        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil, event: EventMessage? = nil
     ) {
         self.msgId = msgId
         self.text = text
@@ -111,14 +118,18 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         self.recipients = recipients
         self.handedAtMs = handedAtMs
         self.heardAtMs = heardAtMs
+        self.event = event
     }
+
+    /// True for an event record (`event != nil`).
+    public var isEvent: Bool { event != nil }
 
     private enum CodingKeys: String, CodingKey {
         case msgId, text, sentAtMs, state, attempts, nextAttemptAtMs, failure, deliveredTo, updatedAtMs
-        case nonce, sealedFromNode, rejectCount, replyTo, recipients, handedAtMs, heardAtMs
+        case nonce, sealedFromNode, rejectCount, replyTo, recipients, handedAtMs, heardAtMs, event
     }
 
-    /// Files written before replies and read receipts have none of the new keys (and, as
+    /// Files written before replies, read receipts or events have none of the new keys (and, as
     /// synthesized Codable did, omit nil optionals): they decode with the defaults.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -138,6 +149,7 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         recipients = try c.decodeIfPresent([RecipientStatus].self, forKey: .recipients) ?? []
         handedAtMs = try c.decodeIfPresent(Int64.self, forKey: .handedAtMs)
         heardAtMs = try c.decodeIfPresent(Int64.self, forKey: .heardAtMs)
+        event = try c.decodeIfPresent(EventMessage.self, forKey: .event)
     }
 }
 
@@ -166,16 +178,56 @@ public struct IncomingText: Sendable, Equatable {
     }
 }
 
+/// A new, valid event from a crew member (never emitted twice for the same msgId). What it
+/// means for the app (status per `(fromNode, ref)`, premade message) is app policy (spec 5).
+public struct IncomingEvent: Sendable, Equatable {
+    public var fromNode: UInt32
+    public var msgId: UInt64
+    public var event: EventMessage
+    public var sentAtMs: Int64
+    public var receivedAtMs: Int64
+    public var hopsAway: Int?
+
+    public init(
+        fromNode: UInt32, msgId: UInt64, event: EventMessage, sentAtMs: Int64,
+        receivedAtMs: Int64, hopsAway: Int? = nil
+    ) {
+        self.fromNode = fromNode
+        self.msgId = msgId
+        self.event = event
+        self.sentAtMs = sentAtMs
+        self.receivedAtMs = receivedAtMs
+        self.hopsAway = hopsAway
+    }
+}
+
+/// What `DeliveryEngine.announce` did with one roster announce (spec 11, Roster). Nothing is
+/// tracked, retried or persisted in any case.
+public enum AnnounceResult: Sendable, Equatable {
+    /// Written to the node as this packet (untracked, `want_ack` false).
+    case sent(packetId: UInt32)
+    /// No ready session (handshake not done, or the engine is stopped): nothing was sealed.
+    case notReady
+    /// The sender refused it (send gate, node restarting, link trouble): dropped, not retried.
+    case gated(PacketSendError)
+    /// `uid` or `displayName` is outside the spec 5 limits.
+    case invalid(EnvelopeError)
+}
+
 public enum DeliveryUpdate: Sendable, Equatable {
-    /// Any change to an outbound record.
+    /// Any change to an outbound text record.
     case outbound(OutboundMessage)
+    /// Any change to an outbound event record (`event != nil`).
+    case outboundEvent(OutboundMessage)
     case incomingText(IncomingText)
+    /// A new event from another member; a receipt for it is queued like for a text.
+    case incomingEvent(IncomingEvent)
     /// New valid roster announce; the app owns the roster, we only surface it.
     case roster(fromNode: UInt32, RosterAnnounce)
     /// An inbound envelope was rejected. `reason` is an `EnvelopeError` or
     /// `ReplayVerdict` raw value, or `storageFailed` (diagnostics only).
     case dropped(fromNode: UInt32, reason: String)
-    /// An authentic crew envelope (text, receipts or roster announce) from another node passed Open
+    /// An authentic crew envelope (text, receipts, roster announce or event) from another node passed Open
     /// and the replay window, at `atMs` on the engine's clock: that node is in this crew and can
     /// currently respond. Not emitted for duplicates, stale or future envelopes, or the phone's own node.
     case memberHeard(node: UInt32, atMs: Int64)
@@ -189,7 +241,10 @@ public enum DeliveryUpdate: Sendable, Equatable {
 
 public enum DeliveryError: Error, Sendable, Equatable {
     case invalidText(EnvelopeError)
-    /// Too many queued-or-in-flight texts (`DeliveryConfig.maxOutbound`).
+    /// The event fails the spec 5 limits or the per-kind presence rules.
+    case invalidEvent(EnvelopeError)
+    /// Too many queued-or-in-flight texts (`DeliveryConfig.maxOutbound`), or events
+    /// (`maxOutboundEvents`); each kind is counted on its own.
     case queueFull
     /// The nonce source kept returning msgIds already stored (or the wrong length).
     case nonceCollision
@@ -208,8 +263,17 @@ public struct DeliveryConfig: Sendable, Equatable {
     public var maxOutboundAgeMs: Int64 = 12 * 3_600_000
     /// Delivered/failed records are purged this long after their last update.
     public var terminalRetentionMs: Int64 = 24 * 3_600_000
-    /// Bound on persisted terminal records, independent of the time retention.
+    /// Bound on persisted terminal records, independent of the time retention. Counted per
+    /// kind, so events never push finished texts out (or the reverse).
     public var maxTerminalRecords = 200
+
+    // Events (spec 11, Events): delivered like texts with these in place of the text values.
+    /// Cap on unfinished events, counted apart from texts.
+    public var maxOutboundEvents = 50
+    /// Unfinished events this old fail `.expired`, inclusive (2 h).
+    public var eventMaxAgeMs: Int64 = 2 * 3_600_000
+    /// Attempts per event (0, 20 and 60 s with no jitter; `noReceipt` at 140 s).
+    public var eventMaxAttempts = 3
 
     // Retry schedule: delay(n) = min(max, base * factor^(n-1)) * (1 + jitter * (2r - 1))
     public var baseRetryDelayMs: Int64 = 20_000

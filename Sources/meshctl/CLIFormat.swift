@@ -295,8 +295,39 @@ enum CLIFormat {
         case .rosterAnnounce:
             return "crew roster announce from \(nodeId(from))"
         case .event(let e):
-            return "crew event from \(nodeId(from)) msg \(msgId(opened.msgId)) kind \(e.kind.rawValue)"
+            return "crew event from \(nodeId(from)) msg \(msgId(opened.msgId)) " + eventFields(e)
         }
+    }
+
+    /// Spec 5 name of an event kind (without the `EVENT_KIND_` prefix).
+    static func eventKindName(_ kind: EventKind) -> String {
+        switch kind {
+        case .going: return "GOING"
+        case .maybe: return "MAYBE"
+        case .here: return "HERE"
+        case .checkedIn: return "CHECKED_IN"
+        case .cleared: return "CLEARED"
+        case .message: return "MESSAGE"
+        case .sharingPaused: return "SHARING_PAUSED"
+        case .sharingResumed: return "SHARING_RESUMED"
+        }
+    }
+
+    /// `kind NAME` and whichever of ref, code and eta_min the event carries.
+    static func eventFields(_ e: EventMessage) -> String {
+        var s = "kind \(eventKindName(e.kind))"
+        if let ref = e.ref, !ref.isEmpty { s += " ref \(quoted(ref))" }
+        if let code = e.code, code != 0 { s += " code \(code)" }
+        if let eta = e.etaMin, eta != 0 { s += " eta_min \(eta)" }
+        return s
+    }
+
+    /// The JSON fields of an event, by their spec 5 names.
+    static func eventJSON(_ e: EventMessage, into d: inout [String: Any]) {
+        d["kind"] = eventKindName(e.kind)
+        if let ref = e.ref, !ref.isEmpty { d["ref"] = ref }
+        if let code = e.code, code != 0 { d["code"] = Int(code) }
+        if let eta = e.etaMin, eta != 0 { d["eta_min"] = Int(eta) }
     }
 
     static func packetLine(_ p: ReceivedPacket, cipher: CrewCipher? = nil) -> String {
@@ -423,6 +454,13 @@ enum CLIFormat {
         switch update {
         case .outbound(let r):
             return "outbound \(msgId(r.msgId)) \(deliveryStateText(r))"
+        case .outboundEvent(let r):
+            let fields = r.event.map(eventFields) ?? ""
+            return "outbound event \(msgId(r.msgId)) \(fields) \(deliveryStateText(r))"
+        case .incomingEvent(let e):
+            var s = "event from \(nodeId(e.fromNode)) (msg \(msgId(e.msgId))) \(eventFields(e.event))"
+            if let h = e.hopsAway { s += " hops=\(h)" }
+            return s
         case .incomingText(let t):
             var s = "text from \(nodeId(t.fromNode)) (msg \(msgId(t.msgId))) \(quoted(t.text))"
             if let reply = t.replyTo { s += " reply_to \(messageRef(reply))" }
@@ -451,6 +489,21 @@ enum CLIFormat {
             d["attempts"] = r.attempts
             d["deliveredTo"] = r.deliveredTo.map(nodeId)
             if let f = r.failure { d["failure"] = f.rawValue }
+        case .outboundEvent(let r):
+            d["event"] = "outboundEvent"
+            d["msgId"] = msgId(r.msgId)
+            if let e = r.event { eventJSON(e, into: &d) }
+            d["state"] = r.state.rawValue
+            d["attempts"] = r.attempts
+            d["deliveredTo"] = r.deliveredTo.map(nodeId)
+            if let f = r.failure { d["failure"] = f.rawValue }
+        case .incomingEvent(let e):
+            d["event"] = "incomingEvent"
+            d["from"] = nodeId(e.fromNode)
+            d["msgId"] = msgId(e.msgId)
+            eventJSON(e.event, into: &d)
+            d["sentAtMs"] = e.sentAtMs
+            if let h = e.hopsAway { d["hops"] = h }
         case .incomingText(let t):
             d["event"] = "incomingText"
             d["from"] = nodeId(t.fromNode)

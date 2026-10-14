@@ -128,28 +128,37 @@ extension SimulatedNode {
             out.append(routingResult(requestId: p.id, error: .none, from: from, channel: p.channel))
         }
         if data.portnum.rawValue == MeshKit.privateAppPort, let crew = s.crew,
-           let opened = try? CrewCipher(crewKey: crew).open(data.payload, fromNode: Self.ownNodeNum),
-           case .text = opened.body {
-            if s.autoReceipts {
-                scheduleReceipts(forMsgId: opened.msgId, delayMs: s.receiptDelayMs, readDelayMs: s.readDelayMs)
+           let opened = try? CrewCipher(crewKey: crew).open(data.payload, fromNode: Self.ownNodeNum) {
+            switch opened.body {
+            case .text:
+                if s.autoReceipts {
+                    scheduleReceipts(forMsgId: opened.msgId, delayMs: s.receiptDelayMs, readDelayMs: s.readDelayMs)
+                }
+                scheduleScriptedReply(toMsgId: opened.msgId)
+            case .event:
+                // Receipted like a text, but never read (spec 11) and never answered.
+                if s.autoReceipts {
+                    scheduleReceipts(forMsgId: opened.msgId, delayMs: s.receiptDelayMs, readDelayMs: nil)
+                }
+            case .receipts, .rosterAnnounce:
+                break
             }
-            scheduleScriptedReply(toMsgId: opened.msgId)
         }
         return out
     }
 
     // MARK: Friends' replies
 
-    /// Every friend receipts the text; then the first friend alone reads it `readDelayMs` later, so
-    /// Message info has both a "read by" and a "delivered to" row.
-    private func scheduleReceipts(forMsgId msgId: UInt64, delayMs: Int64, readDelayMs: Int64) {
+    /// Every friend receipts the text; then, with a `readDelayMs`, the first friend alone reads it
+    /// that much later, so Message info has both a "read by" and a "delivered to" row.
+    private func scheduleReceipts(forMsgId msgId: UInt64, delayMs: Int64, readDelayMs: Int64?) {
         schedule(afterMs: delayMs) { node in
             let friends = node.locked { node.state.friends }
             for friend in friends {
                 guard let packet = node.receiptPacket(from: friend.nodeNum, msgIds: [msgId]) else { continue }
                 node.emitIfLinked([.fromRadio(packet)])
             }
-            guard let reader = friends.first else { return }
+            guard let readDelayMs, let reader = friends.first else { return }
             node.schedule(afterMs: readDelayMs) { node in
                 guard let packet = node.receiptPacket(from: reader.nodeNum, msgIds: [], reads: [msgId]) else { return }
                 node.emitIfLinked([.fromRadio(packet)])

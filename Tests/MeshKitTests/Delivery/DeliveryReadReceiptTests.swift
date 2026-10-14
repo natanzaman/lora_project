@@ -839,7 +839,7 @@ final class DeliveryReadReceiptTests: XCTestCase {
     func testASnapshotWrittenBeforeRepliesAndReadsDecodesWithDefaults() throws {
         let snapshot = try JSONDecoder().decode(DeliverySnapshot.self, from: Data(oldSnapshotJSON.utf8))
         XCTAssertEqual(snapshot.version, 1)
-        XCTAssertEqual(DeliverySnapshot.currentVersion, 2, "files are written as 2; a version 1 file still decodes")
+        XCTAssertEqual(DeliverySnapshot.currentVersion, 3, "files are written as 3; a version 1 file still decodes")
         let record = try XCTUnwrap(snapshot.outbound.first)
         XCTAssertEqual(record.msgId, 123)
         XCTAssertEqual(record.deliveredTo, [2_864_434_397])

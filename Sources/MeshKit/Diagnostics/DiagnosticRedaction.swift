@@ -178,6 +178,7 @@ public struct DiagnosticCode: Sendable, Hashable, Codable, CustomStringConvertib
         case let e as DeliveryError:
             switch e {
             case .invalidText: self.init(group: "delivery", "invalid_text")
+            case .invalidEvent: self.init(group: "delivery", "invalid_event")
             case .queueFull: self.init(group: "delivery", "queue_full")
             case .nonceCollision: self.init(group: "delivery", "nonce_collision")
             case .storageFailed: self.init(group: "delivery", "storage_failed")
