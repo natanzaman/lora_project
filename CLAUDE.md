@@ -1,6 +1,6 @@
 # MeshKit (lora_project)
 
-Standalone Swift package plus a disposable demo app that talks to Meshtastic LoRa nodes over BLE: off-grid crew location and text messaging. Built to move into `festy_app` later (do **not** modify `festy_app` from here). **`plan.md` is the roadmap; update its Progress log after every session.** `decisions.md` holds the key decisions, the Phase 2a spec decisions and the deferred findings; reviewers read it instead of `plan.md`.
+Standalone Swift package plus a disposable demo app that talks to Meshtastic LoRa nodes over BLE: off-grid crew location and text messaging. Consumed by `festy_app` as a git SPM dependency pinned to an annotated tag `0.x.y` of `https://github.com/natanzaman/lora_project.git` (roadmap: `festy_app/docs/mesh-integration-plan.md`); a lora phase that festy needs ends with gate, commit, tag and push, and festy bumps `exactVersion`. Edit `festy_app` only in a festy phase, never from a lora chat. **`plan.md` is the roadmap; update its Progress log after every session.** `decisions.md` holds the key decisions, the Phase 2a spec decisions and the deferred findings; reviewers read it instead of `plan.md`.
 
 ## Layout
 - `Sources/MeshProto/`: generated SwiftProtobuf code (Meshtastic protobufs plus `festy_mesh.proto`). Never hand-edit; run `tools/gen-proto.sh`. Generated files are committed.
@@ -12,7 +12,7 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
 - `App/` + `project.yml`: demo app `MeshKitDemo` (XcodeGen, SwiftUI, iOS 17; `App/Model` = `AppModel` + `MeshRuntime` glue, `App/Views`, `App/Platform` = Keychain, CoreLocation, storage, `App/Debug` = simulated node, `#if DEBUG`). Uses only MeshKit's public API; logic that can be tested lives in MeshKit. The generated `MeshKitDemo.xcodeproj` is gitignored; `App/Info.plist` is generated and committed.
 
 ## Commands
-- Full gate (run before every commit): `tools/check.sh` (zero-warning build incl. tests, `swift test` x3, iOS Simulator build, Python vectors + unit tests, secret scan, festy_app untouched; `CHECK_TEST_RUNS=N` for more runs)
+- Full gate (run before every commit): `tools/check.sh` (zero-warning build incl. tests, `swift test` x3, iOS Simulator build, Python vectors + unit tests, secret scan; `CHECK_TEST_RUNS=N` for more runs)
 - Build and test: `swift build`, `swift test`
 - Regenerate MeshProto: `tools/gen-proto.sh` (needs `brew install protobuf swift-protobuf`)
 - Python checker: `tools/ref_python/.venv/bin/python tools/ref_python/check_vectors.py` (run from the repo root); Python unit tests: `cd tools/ref_python && .venv/bin/python -m unittest discover -s tests -t .`
@@ -37,14 +37,14 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
 - The Swift and Python implementations are written independently from the spec. Do not copy one from the other.
 - Never hand-edit `Sources/MeshProto/` or the Xcode project (`tools/gen-proto.sh`, `xcodegen generate`).
 - `Package.swift`, `proto/`, `spec/`, `plan.md`, `decisions.md`, shared protocols and git operations belong to the orchestrating agent; delegated agents edit only the files named in their brief.
-- Do not modify `/Users/natanzamanzadeh/festy_app`. Ask the user before: `brew install`, any dependency beyond SwiftProtobuf, a new Python venv, editing CI or hooks, and opening any Bluetooth or serial connection to a real device. Tests never touch real Bluetooth or a real `/dev/cu.*` port.
+- Do not modify `/Users/natanzamanzadeh/festy_app` from a lora chat (festy phases of the mesh integration run in their own chats under festy's gate). Ask the user before: `brew install`, any dependency beyond SwiftProtobuf, a new Python venv, editing CI or hooks, and opening any Bluetooth or serial connection to a real device. Tests never touch real Bluetooth or a real `/dev/cu.*` port.
 
 ## Orchestrating a session
 - One phase per chat; a large phase or batch uses two (see Context). When the checks and the exit review pass, update the Progress log and status table in `plan.md`, commit, then STOP. Do not start the next phase. The final message is ONE fenced markdown block, under about 80 lines, describing the final state only; write "unknown" rather than leaving a line out:
   ```
   # Handoff report: <phase name>
   - Commit(s): <hashes and one-line subjects>; branch; working tree clean? <yes/no>
-  - Gate: tools/check.sh result (tests count and runs, warnings, iOS build, vectors, Python tests, secret scan, festy_app untouched)
+  - Gate: tools/check.sh result (tests count and runs, warnings, iOS build, vectors, Python tests, secret scan)
   - What changed: <5 to 10 bullets, files or areas>
   - Decisions I made (that the user should know about): <bullets, each with the reason and how to reverse it>
   - Decisions needed from the user: <numbered, each with options and my recommendation>

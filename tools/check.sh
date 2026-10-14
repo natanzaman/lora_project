@@ -11,8 +11,8 @@
 # Steps: Swift build with zero warnings (library, CLI and tests, -warnings-as-errors),
 # swift test N times (the soak sweep only in the first), iOS Simulator library build with zero warnings in Sources/,
 # demo app: reproducible xcodegen output and an iOS Simulator build with zero warnings in Sources/ and App/,
-# Python vector checker and unit tests, field report tests (stdlib python3), secret scan of tracked files, and
-# festy_app untouched. Logs go to .build-check/logs/.
+# Python vector checker and unit tests, field report tests (stdlib python3), and a secret scan of tracked
+# files. Logs go to .build-check/logs/.
 set -u -o pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,7 +21,6 @@ SCRATCH="$ROOT/.build-check"
 LOGS="$SCRATCH/logs"
 DERIVED="$ROOT/.build-xcode"
 PY="$ROOT/tools/ref_python/.venv/bin/python"
-FESTY_APP="${FESTY_APP:-/Users/natanzamanzadeh/festy_app}"
 RUNS="${CHECK_TEST_RUNS:-3}"
 mkdir -p "$LOGS"
 
@@ -96,15 +95,8 @@ if [ "${1:-}" = "--quick" ]; then
     if python3 tools/check_secrets.py --self-test && python3 tools/check_secrets.py; then pass "secret scan"
     else fail "secret scan"; fi
 
-    step "quick: festy_app untouched"
-    if [ ! -d "$FESTY_APP/.git" ]; then
-        results+=("SKIP  festy_app not found at $FESTY_APP")
-    elif [ -z "$(git -C "$FESTY_APP" status --porcelain)" ]; then
-        pass "festy_app git status clean"
-    else
-        git -C "$FESTY_APP" status --short | head -20
-        fail "festy_app has changes"
-    fi
+    # festy_app is edited in its own phases under its own gate (mesh integration, 2026-10-14); it is no longer checked here.
+    results+=("SKIP  festy_app untouched (dropped 2026-10-14)")
 
     echo
     echo "==== check.sh --quick summary ===="
@@ -239,16 +231,9 @@ else
     fail "secret scan"
 fi
 
-# 6. festy_app must stay untouched by this project.
-step "festy_app untouched"
-if [ ! -d "$FESTY_APP/.git" ]; then
-    results+=("SKIP  festy_app not found at $FESTY_APP")
-elif [ -z "$(git -C "$FESTY_APP" status --porcelain)" ]; then
-    pass "festy_app git status clean"
-else
-    git -C "$FESTY_APP" status --short | head -20
-    fail "festy_app has changes"
-fi
+# 6. festy_app used to have to stay untouched by this project. Since the mesh integration (2026-10-14) festy is
+# edited in its own phases under its own gate, so a dirty festy tree is not this gate's business.
+results+=("SKIP  festy_app untouched (dropped 2026-10-14)")
 
 echo
 echo "==== check.sh summary ===="
