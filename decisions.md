@@ -18,6 +18,17 @@ These refine the plan's "App envelope" section; they are in `spec/PROTOCOL.md`.
 - **Crew channel name** for the node = `fm` + keyId as 8 hex digits (10 chars, under the firmware's 12-byte limit including terminator).
 - **QR** = `festymesh://join?v=1&id=<keyId hex>&k=<base64url key>&n=<percent-encoded name>`.
 
+## Festy integration decisions (planning chat, 2026-10-14)
+
+Roadmap: `festy_app/docs/mesh-integration-plan.md` (festy owns it). Decided with the user:
+
+- **Packaging:** festy consumes MeshKit as a git SPM dependency pinned to an annotated tag `0.x.y` of `https://github.com/natanzaman/lora_project.git` (remote created 2026-10-14; `origin` is added in phase 1). SwiftProtobuf arrives transitively (approved). A lora phase ends with gate, commit, tag, push; the festy phase that needs it bumps `exactVersion`. Reverse: switch festy's `project.yml` package to `path:`.
+- **`check.sh` festy-untouched step** becomes a SKIP in phase 1: festy is edited only in festy phases under its own gate, and a dirty festy tree must not fail this gate.
+- **Crew key in the cloud:** the owner's app mints the key and stores the `festymesh://` invite at `groups/$gid/meshKey` (members read; create-once); QR of the same invite is the offline fallback; Keychain stays canonical. Spec section 12 gains a paragraph (everyone who can read that store is an insider; no in-band rotation; the SDK cache holds a copy). Reverse: delete the node, QR only.
+- **Spec Draft 9 scope (phase 5):** `EventBody` type 4 (`sent_at_ms`, `kind`, `ref` 1..96 bytes, `code` 1..65535, `eta_min` 1..1440; kinds GOING, MAYBE, HERE, CHECKED_IN, CLEARED, MESSAGE, SHARING_PAUSED, SHARING_RESUMED; worst-case envelope 156 bytes); roster rules (`node_num` must equal the sealing node, vectored; announce on ready, every 30 min ±20 %, stranger rule; untracked, no `want_ack`); section 14 roster bullet closes. Events are tracked like texts (3 attempts, 2 h expiry, queue cap 50, supersede per ref, receipts, no reads).
+- **Roster store** lives in festy (`MeshRoster`, cloud `meshNodes/` beats mesh announces); MeshKit gets only `RosterAnnouncePolicy` and `DeliveryEngine.announce`. Closes P3-4 and the Phase 2 "open: roster store" item once phase 6 lands.
+- **Accepted risks:** insider forgery of roster and relay attribution (section 12); a Draft 8 receiver drops type 4 as `unknownType` (nothing deployed); phone clock skew (±10 min / 24 h windows), offset correction deferred.
+
 ## Deferred findings
 
 One line each: finding (severity), owner, when to revisit.
