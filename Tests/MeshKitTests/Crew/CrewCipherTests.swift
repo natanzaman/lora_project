@@ -168,7 +168,8 @@ final class CrewCipherTests: XCTestCase {
         let bodies: [EnvelopeBody] = [
             text("hello, crew \u{1F600} \u{00E9}"),
             .receipts(ReceiptBatch(sentAtMs: 42, receipts: [Receipt(fromNode: 1, msgId: .max), Receipt(fromNode: .max, msgId: 0)])),
-            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "firebase-uid-123", displayName: "Nat", nodeNum: 0xDEAD_BEEF)),
+            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "firebase-uid-123", displayName: "Nat", nodeNum: node)),
+            .event(EventMessage(sentAtMs: 42, kind: .going, ref: "pin1", etaMin: 30)),
         ]
         for body in bodies {
             let sealed = try cipher.seal(body, fromNode: node, nonce: nonce)
@@ -206,7 +207,7 @@ final class CrewCipherTests: XCTestCase {
     func testEverySingleByteMutationIsRejected() throws {
         for body in [text("mutate me"),
                      .receipts(ReceiptBatch(sentAtMs: 9, receipts: [Receipt(fromNode: 5, msgId: 6)])),
-                     .rosterAnnounce(RosterAnnounce(sentAtMs: 9, uid: "u", displayName: "n", nodeNum: 3))] {
+                     .rosterAnnounce(RosterAnnounce(sentAtMs: 9, uid: "u", displayName: "n", nodeNum: node))] {
             let valid = try cipher.seal(body, fromNode: node, nonce: nonce)
             for i in 0..<valid.count {
                 for mask: UInt8 in [0x01, 0x80, 0xFF] {
@@ -283,7 +284,8 @@ final class CrewCipherTests: XCTestCase {
 
     func testUnknownType() {
         let ct = [UInt8](repeating: 0, count: 20)
-        for t: UInt64? in [0, 4, 99, nil, 1 << 32 | 1] {
+        // Draft 9 knows type 4; 5 and above, 0, absent, and anything past 32 bits are unknown.
+        for t: UInt64? in [0, 5, 99, nil, 1 << 32 | 1, 1 << 32 | 4] {
             let env = RawEnvelope(version: 1, type: t, keyId: key.keyId, nonce: [UInt8](nonce), ciphertext: ct).bytes()
             assertOpenFails(env, .unknownType)
         }
@@ -388,6 +390,11 @@ final class CrewCipherTests: XCTestCase {
             var m = FestyMesh_RosterAnnounceBody(); m.sentAtMs = at; m.uid = uid; m.displayName = name; m.nodeNum = node
             return [UInt8](try m.serializedData())
         }
+        func eventPT(_ kind: UInt32, ref: String = "", code: UInt32 = 0, eta: UInt32 = 0, at: Int64 = 5) throws -> [UInt8] {
+            var m = FestyMesh_EventBody(); m.sentAtMs = at; m.kind = FestyMesh_EventKind(rawValue: Int(kind)) ?? .unspecified
+            m.ref = ref; m.code = code; m.etaMin = eta
+            return [UInt8](try m.serializedData())
+        }
         let cases: [(String, UInt8, [UInt8])] = [
             ("empty text", 1, try textPT(5, "")),
             ("text 161", 1, try textPT(5, String(repeating: "a", count: 161))),
@@ -398,13 +405,26 @@ final class CrewCipherTests: XCTestCase {
             ("0 receipts", 2, try receiptsPT(0)),
             ("11 receipts", 2, try receiptsPT(11)),
             ("receipts sentAt 2^42", 2, RawWire.varintField(1, 1 << 42) + RawWire.lenField(2, [0x0d, 1, 0, 0, 0])),
-            ("empty uid", 3, try rosterPT(uid: "", name: "n", node: 1)),
-            ("uid 65", 3, try rosterPT(uid: String(repeating: "u", count: 65), name: "n", node: 1)),
-            ("empty name", 3, try rosterPT(uid: "u", name: "", node: 1)),
-            ("name 33", 3, try rosterPT(uid: "u", name: String(repeating: "n", count: 33), node: 1)),
+            ("empty uid", 3, try rosterPT(uid: "", name: "n", node: node)),
+            ("uid 65", 3, try rosterPT(uid: String(repeating: "u", count: 65), name: "n", node: node)),
+            ("empty name", 3, try rosterPT(uid: "u", name: "", node: node)),
+            ("name 33", 3, try rosterPT(uid: "u", name: String(repeating: "n", count: 33), node: node)),
             ("node 0", 3, try rosterPT(uid: "u", name: "n", node: 0)),
-            ("roster sentAt 2^42", 3, try rosterPT(uid: "u", name: "n", node: 1, at: 1 << 42)),
+            ("node not the sender", 3, try rosterPT(uid: "u", name: "n", node: node ^ 1)),
+            ("roster sentAt 2^42", 3, try rosterPT(uid: "u", name: "n", node: node, at: 1 << 42)),
             ("no fields at all", 1, [0x78, 0x01]),  // only an unknown field: text is empty
+            ("event kind 0", 4, try eventPT(0, ref: "p")),
+            ("event kind 9", 4, RawWire.varintField(2, 9) + RawWire.lenField(3, [0x70])),
+            ("going without ref", 4, try eventPT(1)),
+            ("ref 97", 4, try eventPT(1, ref: String(repeating: "r", count: 97))),
+            ("control character in ref", 4, try eventPT(1, ref: "p\u{0000}")),
+            ("code on going", 4, try eventPT(1, ref: "p", code: 1)),
+            ("message without code", 4, try eventPT(6, ref: "p")),
+            ("code 65536", 4, try eventPT(6, code: 65536)),
+            ("eta on here", 4, try eventPT(3, ref: "p", eta: 1)),
+            ("eta 1441", 4, try eventPT(1, ref: "p", eta: 1441)),
+            ("ref on sharing paused", 4, try eventPT(7, ref: "p")),
+            ("event sentAt 2^42", 4, try eventPT(8, at: 1 << 42)),
         ]
         for (name, type, pt) in cases {
             let env = try envelopeFor(plaintext: pt, key: key, type: type, fromNode: node, nonce: n)
@@ -416,7 +436,10 @@ final class CrewCipherTests: XCTestCase {
         for (name, type, pt) in [
             ("text 160", UInt8(1), try textPT((1 << 42) - 1, String(repeating: "a", count: 160))),
             ("10 receipts", 2, try receiptsPT(10)),
-            ("roster max", 3, try rosterPT(uid: String(repeating: "u", count: 64), name: String(repeating: "n", count: 32), node: 1)),
+            ("roster max", 3, try rosterPT(uid: String(repeating: "u", count: 64), name: String(repeating: "n", count: 32), node: node)),
+            ("going max", 4, try eventPT(1, ref: String(repeating: "r", count: 96), eta: 1440, at: (1 << 42) - 1)),
+            ("message max", 4, try eventPT(6, ref: String(repeating: "r", count: 96), code: 65535)),
+            ("sharing resumed", 4, try eventPT(8)),
         ] {
             let env = try envelopeFor(plaintext: pt, key: key, type: type, fromNode: node, nonce: n)
             XCTAssertNoThrow(try cipher.open(env, fromNode: node), name)
@@ -433,11 +456,14 @@ final class CrewCipherTests: XCTestCase {
             .text(TextMessage(sentAtMs: 1 << 42, text: "x")),
             .receipts(ReceiptBatch(sentAtMs: 0, receipts: [])),
             .receipts(ReceiptBatch(sentAtMs: 0, receipts: Array(repeating: Receipt(fromNode: 1, msgId: 1), count: 11))),
-            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "", displayName: "n", nodeNum: 1)),
-            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "u", displayName: "", nodeNum: 1)),
+            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "", displayName: "n", nodeNum: node)),
+            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "u", displayName: "", nodeNum: node)),
             .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "u", displayName: "n", nodeNum: 0)),
-            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: String(repeating: "u", count: 65), displayName: "n", nodeNum: 1)),
-            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "u", displayName: String(repeating: "n", count: 33), nodeNum: 1)),
+            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: String(repeating: "u", count: 65), displayName: "n", nodeNum: node)),
+            .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "u", displayName: String(repeating: "n", count: 33), nodeNum: node)),
+            .event(EventMessage(sentAtMs: 0, kind: .going)),
+            .event(EventMessage(sentAtMs: 0, kind: .message)),
+            .event(EventMessage(sentAtMs: -1, kind: .sharingPaused)),
         ]
         for body in bad {
             XCTAssertThrowsError(try cipher.seal(body, fromNode: node, nonce: nonce), "\(body)") {
@@ -535,6 +561,8 @@ final class CrewCipherTests: XCTestCase {
         try EnvelopeBody.text(TextMessage(sentAtMs: (1 << 42) - 1, text: String(repeating: "a", count: 160))).validate()
         try EnvelopeBody.receipts(ReceiptBatch(sentAtMs: 1, receipts: [Receipt()])).validate()
         try EnvelopeBody.rosterAnnounce(RosterAnnounce(sentAtMs: 1, uid: "u", displayName: "n", nodeNum: 1)).validate()
+        try EnvelopeBody.event(EventMessage(sentAtMs: 0, kind: .sharingPaused)).validate()
+        try EnvelopeBody.event(EventMessage(sentAtMs: (1 << 42) - 1, kind: .going, ref: String(repeating: "r", count: 96), etaMin: 1440)).validate()
     }
 
     func testBodyCodableRoundTrip() throws {
@@ -542,6 +570,7 @@ final class CrewCipherTests: XCTestCase {
             text("c"),
             .receipts(ReceiptBatch(sentAtMs: 1, receipts: [Receipt(fromNode: 2, msgId: .max)])),
             .rosterAnnounce(RosterAnnounce(sentAtMs: 1, uid: "u", displayName: "n", nodeNum: 4)),
+            .event(EventMessage(sentAtMs: 1, kind: .message, ref: "p", code: 2)),
         ]
         for b in bodies {
             let data = try JSONEncoder().encode(OpenedEnvelope(msgId: .max, body: b))

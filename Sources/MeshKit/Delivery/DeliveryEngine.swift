@@ -282,6 +282,9 @@ public actor DeliveryEngine {
                 _ = applyReceipts(batch, from: packet.from, now: now)
             case .rosterAnnounce(let announce):
                 emit(.roster(fromNode: packet.from, announce))
+            case .event:
+                // Draft 9 codec only: receipting and surfacing events is the delivery brief of Phase 5.
+                break
             }
         }
         if changed { await persist() }

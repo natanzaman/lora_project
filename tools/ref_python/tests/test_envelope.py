@@ -77,7 +77,8 @@ def receipts_body(n: int = 2) -> dict:
     return {"sent_at_ms": SENT, "receipts": [{"from_node": 0x10000000 + i, "msg_id": 0x1122334455667788 + i} for i in range(n)]}
 
 
-ROSTER = {"sent_at_ms": SENT, "uid": "uid-1", "display_name": "Alice", "node_num": 0xDEADBEEF}
+ROSTER = {"sent_at_ms": SENT, "uid": "uid-1", "display_name": "Alice", "node_num": NODE}  # spec 7: node_num == fromNode
+EVENT = {"sent_at_ms": SENT, "kind": 1, "ref": "pin:42", "eta_min": 15}
 VALID = seal(KEY, NODE, "text", text_body(), NONCE)
 
 
@@ -107,7 +108,7 @@ class ByteExactTests(unittest.TestCase):
         self.assertEqual(detail["msg_id"], 0x0102030405060708)
 
     def test_hand_assembled_roster_and_receipts(self) -> None:
-        pt = (fvar(1, SENT) + fld(2, b"uid-1") + fld(3, b"Alice") + b"\x25" + struct.pack("<I", 0xDEADBEEF))
+        pt = (fvar(1, SENT) + fld(2, b"uid-1") + fld(3, b"Alice") + b"\x25" + struct.pack("<I", NODE))
         self.assertEqual(E.encode_body("roster_announce", ROSTER), pt)
         r = receipts_body(2)
         pt = fvar(1, SENT)
@@ -150,7 +151,8 @@ class ByteExactTests(unittest.TestCase):
 
 class RoundTripTests(unittest.TestCase):
     def test_all_types(self) -> None:
-        for t, body in (("text", text_body("héllo 😀")), ("receipts", receipts_body(10)), ("roster_announce", ROSTER)):
+        for t, body in (("text", text_body("héllo 😀")), ("receipts", receipts_body(10)), ("roster_announce", ROSTER),
+                        ("event", EVENT)):
             env = seal(KEY, NODE, t, body)
             got_t, msg_id, got = open_envelope(KEY, NODE, env)
             self.assertEqual((got_t, got), (t, body))
@@ -170,7 +172,8 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "receipts", body))[2], body)
 
     def test_every_byte_flip_fails(self) -> None:
-        for t, body in (("text", text_body()), ("receipts", receipts_body(3)), ("roster_announce", ROSTER)):
+        for t, body in (("text", text_body()), ("receipts", receipts_body(3)), ("roster_announce", ROSTER),
+                        ("event", EVENT)):
             env = seal(KEY, NODE, t, body, NONCE)
             for i in range(len(env)):
                 for mask in (0x01, 0x80, 0xFF):
@@ -218,9 +221,15 @@ class OpenErrorTableTests(unittest.TestCase):
         self.assertEqual(op(b"\x08\x02\x10\x09\x22\x01\x00"), "unsupportedVersion")
 
     def test_3_unknown_type(self) -> None:
-        for t in (0, 4, 255, 1 << 40):
+        for t in (0, 5, 6, 255, 1 << 40):
             data = b"\x08\x01" + fvar(2, t) + VALID[4:]
             self.assertEqual(op(data), "unknownType", t)
+        # type 4 is known in Draft 9: these bytes reach GCM under an AAD with type 4
+        self.assertEqual(op(b"\x08\x01" + fvar(2, 4) + VALID[4:]), "authFailed")
+        # the check-order intent: type 5 beats a bad nonce, and a repeated type takes the last
+        self.assertEqual(op(b"\x08\x01" + fvar(2, 5) + VALID[4:9] + fld(4, bytes(5)) + VALID[23:]), "unknownType")
+        self.assertEqual(op(b"\x08\x01" + fvar(2, 1) + fvar(2, 5) + VALID[4:]), "unknownType")
+        self.assertEqual(op(b"\x08\x01" + fvar(2, 5) + fvar(2, 1) + VALID[4:]), "OK")
         self.assertEqual(op(b"\x08\x01" + VALID[4:]), "unknownType")  # absent type
         self.assertEqual(op(b"\x08\x01" + fvar(2, -1) + VALID[4:]), "unknownType")
 
@@ -299,6 +308,7 @@ class OpenErrorTableTests(unittest.TestCase):
             "33-byte name": (3, fvar(1, SENT) + fld(2, b"u") + fld(3, b"n" * 33) + f32(4, 1)),
             "node_num 0": (3, fvar(1, SENT) + fld(2, b"u") + fld(3, b"n")),
             "node_num explicit 0": (3, fvar(1, SENT) + fld(2, b"u") + fld(3, b"n") + f32(4, 0)),
+            "node_num not from_node": (3, fvar(1, SENT) + fld(2, b"u") + fld(3, b"n") + f32(4, NODE ^ 1)),
             "negative sent_at_ms": (1, fvar(1, -1) + fld(2, b"x")),
             "sent_at_ms 2**42": (1, fvar(1, 1 << 42) + fld(2, b"x")),
             "sent_at_ms 2**63": (1, fvar(1, 1 << 63) + fld(2, b"x")),
@@ -315,7 +325,7 @@ class OpenErrorTableTests(unittest.TestCase):
             "text 1": (1, fld(2, b"a")),
             "10 receipts": (2, fvar(1, SENT) + rcpt * 10),
             "sent_at 2**42-1": (1, fvar(1, (1 << 42) - 1) + fld(2, b"x")),
-            "uid 64 name 32": (3, fvar(1, SENT) + fld(2, b"u" * 64) + fld(3, b"n" * 32) + f32(4, 1)),
+            "uid 64 name 32": (3, fvar(1, SENT) + fld(2, b"u" * 64) + fld(3, b"n" * 32) + f32(4, NODE)),
         }
         for label, (t, pt) in ok.items():
             self.assertEqual(op(raw_envelope(pt, type_id=t)), "OK", label)
@@ -356,6 +366,7 @@ class SealErrorTests(unittest.TestCase):
             ("roster_announce", dict(ROSTER, node_num=0)),
             ("roster_announce", dict(ROSTER, node_num=1 << 32)),
             ("roster_announce", dict(ROSTER, sent_at_ms=1 << 42)),
+            ("roster_announce", dict(ROSTER, node_num=NODE ^ 1)),
         ]
         for t, body in bad:
             self.assertEqual(self.seal_code(t, body), "invalidBody", (t, body))
@@ -457,8 +468,8 @@ class ToleranceTests(unittest.TestCase):
             (1, b"\x08\x85\x80\x00" + fld(2, b"hi"), {"sent_at_ms": 5, "text": "hi"}),
             (1, fld(2, b"old") + fvar(1, 5) + fld(2, b"hi"), {"sent_at_ms": 5, "text": "hi"}),  # last wins
             (1, fvar(1, 0) + fld(2, b"hi"), {"sent_at_ms": 0, "text": "hi"}),
-            (3, f32(4, 9) + fld(3, b"N") + fld(2, b"U") + fvar(1, 5),
-             {"sent_at_ms": 5, "uid": "U", "display_name": "N", "node_num": 9}),
+            (3, f32(4, NODE) + fld(3, b"N") + fld(2, b"U") + fvar(1, 5),
+             {"sent_at_ms": 5, "uid": "U", "display_name": "N", "node_num": NODE}),
             (2, fld(2, f64(2, 7) + f32(1, 3) + fvar(9, 1)) + fvar(1, 5),
              {"sent_at_ms": 5, "receipts": [{"from_node": 3, "msg_id": 7}]}),
             (2, fld(2, b"") + fvar(1, 5), {"sent_at_ms": 5, "receipts": [{"from_node": 0, "msg_id": 0}]}),
@@ -643,7 +654,7 @@ class BodyDecodingRuleTests(unittest.TestCase):
             self.assertEqual(body_of(fld(2, s.encode("utf-8"))), {"sent_at_ms": 0, "text": s}, repr(s))
             env = seal(KEY, NODE, "text", text_body(s))
             self.assertEqual(open_envelope(KEY, NODE, env)[2]["text"], s)
-        roster = {"sent_at_ms": SENT, "uid": "\ufeffu", "display_name": "\ufeffn", "node_num": 1}
+        roster = {"sent_at_ms": SENT, "uid": "\ufeffu", "display_name": "\ufeffn", "node_num": NODE}
         self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "roster_announce", roster))[2], roster)
 
     def test_malformed_body_before_invalid_body(self) -> None:
@@ -787,6 +798,369 @@ class ReplyAndReadsTests(unittest.TestCase):
     def test_reads_bad_wire_type_and_entry(self) -> None:
         self.assertEqual(body_of(self.entry(2, self.REF) + fvar(3, 1), 2), "malformedBody")
         self.assertEqual(body_of(self.entry(2, self.REF) + fld(3, fvar(1, 1)), 2), "malformedBody")
+
+
+# ---- Draft 9: events (type 4) and the roster node_num rule ------------------------
+
+def ev_pt(kind: int = 0, ref: bytes = b"", code: int = 0, eta: int = 0, sent: int = SENT) -> bytes:
+    """Test-local canonical event plaintext (zero/empty fields omitted)."""
+    pt = fvar(1, sent) if sent else b""
+    if kind:
+        pt += fvar(2, kind)
+    if ref:
+        pt += fld(3, ref)
+    if code:
+        pt += fvar(4, code)
+    if eta:
+        pt += fvar(5, eta)
+    return pt
+
+
+def ev_open(pt: bytes):
+    return body_of(pt, 4)
+
+
+def ev_seal(body) -> str:
+    return code(lambda: seal(KEY, NODE, "event", body, NONCE))
+
+
+GOING, MAYBE, HERE, CHECKED_IN, CLEARED, MESSAGE, SHARING_PAUSED, SHARING_RESUMED = range(1, 9)
+
+
+class EventPresenceTests(unittest.TestCase):
+    """Spec 5 presence table, every kind against every combination of ref/code/eta_min."""
+
+    # Written out from the spec table, independently of the implementation's own table.
+    TABLE = {
+        GOING: ("required", "absent", "optional"),
+        MAYBE: ("required", "absent", "absent"),
+        HERE: ("required", "absent", "absent"),
+        CHECKED_IN: ("required", "absent", "absent"),
+        CLEARED: ("required", "absent", "absent"),
+        MESSAGE: ("optional", "required", "absent"),
+        SHARING_PAUSED: ("absent", "absent", "absent"),
+        SHARING_RESUMED: ("absent", "absent", "absent"),
+    }
+
+    @staticmethod
+    def conforms(rules, present) -> bool:
+        return all(not (r == "required" and not p) and not (r == "absent" and p) for r, p in zip(rules, present))
+
+    def test_every_kind_every_combination_seal_and_open(self) -> None:
+        for kind, rules in self.TABLE.items():
+            for mask in range(8):
+                has_ref, has_code, has_eta = bool(mask & 1), bool(mask & 2), bool(mask & 4)
+                want = "OK" if self.conforms(rules, (has_ref, has_code, has_eta)) else "invalidBody"
+                body = {"sent_at_ms": SENT, "kind": kind}
+                if has_ref:
+                    body["ref"] = "poi:7"
+                if has_code:
+                    body["code"] = 3
+                if has_eta:
+                    body["eta_min"] = 30
+                self.assertEqual(ev_seal(body), want, body)
+                pt = ev_pt(kind, b"poi:7" if has_ref else b"", 3 if has_code else 0, 30 if has_eta else 0)
+                got = ev_open(pt)
+                if want == "OK":
+                    self.assertEqual(got, body, body)
+                else:
+                    self.assertEqual(got, "invalidBody", body)
+
+    def test_spec_listed_cases(self) -> None:
+        # the Draft 9 cases of spec 10, on Seal (dict) and on Open (wire)
+        cases = {
+            "kind 0 (absent)": ({"sent_at_ms": SENT, "kind": 0, "ref": "r"}, ev_pt(0, b"r")),
+            "kind 9": ({"sent_at_ms": SENT, "kind": 9, "ref": "r"}, ev_pt(9, b"r")),
+            "GOING without ref": ({"sent_at_ms": SENT, "kind": GOING}, ev_pt(GOING)),
+            "ref 97 bytes": ({"sent_at_ms": SENT, "kind": GOING, "ref": "r" * 97}, ev_pt(GOING, b"r" * 97)),
+            "ref control char": ({"sent_at_ms": SENT, "kind": GOING, "ref": "a\tb"}, ev_pt(GOING, b"a\tb")),
+            "code on GOING": ({"sent_at_ms": SENT, "kind": GOING, "ref": "r", "code": 1}, ev_pt(GOING, b"r", 1)),
+            "MESSAGE without code": ({"sent_at_ms": SENT, "kind": MESSAGE, "ref": "r", "code": 0}, ev_pt(MESSAGE, b"r")),
+            "code 65536": ({"sent_at_ms": SENT, "kind": MESSAGE, "code": 65536}, ev_pt(MESSAGE, code=65536)),
+            "eta_min on HERE": ({"sent_at_ms": SENT, "kind": HERE, "ref": "r", "eta_min": 1}, ev_pt(HERE, b"r", eta=1)),
+            "eta_min 1441": ({"sent_at_ms": SENT, "kind": GOING, "ref": "r", "eta_min": 1441}, ev_pt(GOING, b"r", eta=1441)),
+            "sent_at_ms 2**42": ({"sent_at_ms": 1 << 42, "kind": GOING, "ref": "r"}, ev_pt(GOING, b"r", sent=1 << 42)),
+            "ref on SHARING_PAUSED": ({"sent_at_ms": SENT, "kind": SHARING_PAUSED, "ref": "r"}, ev_pt(SHARING_PAUSED, b"r")),
+            "code on SHARING_RESUMED": ({"sent_at_ms": SENT, "kind": SHARING_RESUMED, "code": 1}, ev_pt(SHARING_RESUMED, code=1)),
+            "eta_min on MESSAGE": ({"sent_at_ms": SENT, "kind": MESSAGE, "code": 1, "eta_min": 1}, ev_pt(MESSAGE, code=1, eta=1)),
+        }
+        for label, (body, pt) in cases.items():
+            self.assertEqual(ev_seal(body), "invalidBody", f"seal {label}")
+            self.assertEqual(ev_open(pt), "invalidBody", f"open {label}")
+
+    def test_limits_accepted_at_boundary(self) -> None:
+        ok = {
+            "ref 96": ({"sent_at_ms": SENT, "kind": MAYBE, "ref": "r" * 96}, ev_pt(MAYBE, b"r" * 96)),
+            "ref 1": ({"sent_at_ms": SENT, "kind": CLEARED, "ref": "r"}, ev_pt(CLEARED, b"r")),
+            "code 1": ({"sent_at_ms": SENT, "kind": MESSAGE, "code": 1}, ev_pt(MESSAGE, code=1)),
+            "code 65535": ({"sent_at_ms": SENT, "kind": MESSAGE, "code": 65535}, ev_pt(MESSAGE, code=65535)),
+            "eta 1": ({"sent_at_ms": SENT, "kind": GOING, "ref": "r", "eta_min": 1}, ev_pt(GOING, b"r", eta=1)),
+            "eta 1440": ({"sent_at_ms": SENT, "kind": GOING, "ref": "r", "eta_min": 1440}, ev_pt(GOING, b"r", eta=1440)),
+            "sent_at 0": ({"sent_at_ms": 0, "kind": HERE, "ref": "r"}, ev_pt(HERE, b"r", sent=0)),
+            "sent_at 2**42-1": ({"sent_at_ms": (1 << 42) - 1, "kind": HERE, "ref": "r"}, ev_pt(HERE, b"r", sent=(1 << 42) - 1)),
+            "C1 control in ref": ({"sent_at_ms": SENT, "kind": HERE, "ref": "a\u0085b"}, ev_pt(HERE, "a\u0085b".encode())),
+            "ref with BOM and U+FFFF": ({"sent_at_ms": SENT, "kind": HERE, "ref": "﻿￿"}, ev_pt(HERE, "﻿￿".encode())),
+        }
+        for label, (body, pt) in ok.items():
+            self.assertEqual(ev_seal(body), "OK", f"seal {label}")
+            self.assertEqual(ev_open(pt), body, f"open {label}")
+
+    def test_control_characters_in_ref(self) -> None:
+        for cp in (0x00, 0x01, 0x0A, 0x1F, 0x7F):
+            body = {"sent_at_ms": SENT, "kind": GOING, "ref": f"a{chr(cp)}b"}
+            self.assertEqual(ev_seal(body), "invalidBody", hex(cp))
+            self.assertEqual(ev_open(ev_pt(GOING, body["ref"].encode())), "invalidBody", hex(cp))
+        # length is in bytes: 32 three-byte characters are 96 bytes, 33 are 99
+        self.assertEqual(ev_seal({"sent_at_ms": SENT, "kind": GOING, "ref": "€" * 32}), "OK")
+        self.assertEqual(ev_seal({"sent_at_ms": SENT, "kind": GOING, "ref": "€" * 33}), "invalidBody")
+        self.assertEqual(ev_open(ev_pt(GOING, "€".encode() * 33)), "invalidBody")
+
+    def test_full_64_bit_compare_on_wire(self) -> None:
+        # rule 9 of 3.2: never truncated to 32 bits (2^32 + 1 would otherwise read as 1)
+        self.assertEqual(ev_open(ev_pt((1 << 32) + 1, b"r")), "invalidBody")
+        self.assertEqual(ev_open(ev_pt((1 << 32) + 6, b"r", code=1)), "invalidBody")
+        self.assertEqual(ev_open(ev_pt(MESSAGE, code=(1 << 32) + 1)), "invalidBody")
+        self.assertEqual(ev_open(ev_pt(GOING, b"r", eta=(1 << 32) + 1)), "invalidBody")
+        self.assertEqual(ev_open(ev_pt(GOING, b"r", eta=(1 << 64) - 1)), "invalidBody")
+        self.assertEqual(ev_open(ev_pt((1 << 64) - 1, b"r")), "invalidBody")
+        # the same values given to Seal
+        for body in ({"sent_at_ms": SENT, "kind": (1 << 32) + 1, "ref": "r"},
+                     {"sent_at_ms": SENT, "kind": MESSAGE, "code": (1 << 32) + 1},
+                     {"sent_at_ms": SENT, "kind": GOING, "ref": "r", "eta_min": (1 << 32) + 1},
+                     {"sent_at_ms": SENT, "kind": -1, "ref": "r"},
+                     {"sent_at_ms": SENT, "kind": MESSAGE, "code": -1},
+                     {"sent_at_ms": SENT, "kind": GOING, "ref": "r", "eta_min": -1},
+                     {"sent_at_ms": SENT, "kind": True, "ref": "r"},
+                     {"sent_at_ms": SENT, "kind": GOING, "ref": 5},
+                     {"sent_at_ms": SENT, "kind": GOING, "ref": b"r"},
+                     {"sent_at_ms": SENT, "kind": "GOING", "ref": "r"},
+                     {"sent_at_ms": SENT, "ref": "r"}):
+            self.assertEqual(ev_seal(body), "invalidBody", body)
+
+    def test_presence_by_value_on_seal(self) -> None:
+        # None, "" and 0 are all the absent field and encode to nothing
+        for body in ({"sent_at_ms": SENT, "kind": GOING, "ref": "r", "code": 0, "eta_min": None},
+                     {"sent_at_ms": SENT, "kind": GOING, "ref": "r", "code": None, "eta_min": 0},
+                     {"sent_at_ms": SENT, "kind": SHARING_PAUSED, "ref": "", "code": 0, "eta_min": 0},
+                     {"sent_at_ms": SENT, "kind": SHARING_PAUSED, "ref": None}):
+            self.assertEqual(ev_seal(body), "OK", body)
+        self.assertEqual(E.encode_body("event", {"sent_at_ms": SENT, "kind": GOING, "ref": "r", "code": 0}),
+                         ev_pt(GOING, b"r"))
+        self.assertEqual(E.encode_body("event", {"sent_at_ms": 0, "kind": SHARING_PAUSED, "ref": ""}), b"\x10\x07")
+        self.assertEqual(ev_seal({"sent_at_ms": SENT, "kind": MESSAGE, "ref": "", "code": 0}), "invalidBody")
+
+
+class EventRefErrorClassTests(unittest.TestCase):
+    """Spec 5: invalid UTF-8 in ref is malformedBody (encoding), a control character or a bad
+    length is invalidBody (limit); on Open encoding is checked first, on Seal everything is invalidBody."""
+
+    def test_open_invalid_utf8_is_malformed_body(self) -> None:
+        for raw in (b"\xff", b"a\xc3", b"\xc0\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\x80"):
+            self.assertEqual(ev_open(ev_pt(GOING, raw)), "malformedBody", raw.hex())
+
+    def test_open_limit_faults_are_invalid_body(self) -> None:
+        self.assertEqual(ev_open(ev_pt(GOING, b"a\x00b")), "invalidBody")
+        self.assertEqual(ev_open(ev_pt(GOING, b"\x7f")), "invalidBody")
+        self.assertEqual(ev_open(ev_pt(GOING, b"r" * 97)), "invalidBody")
+
+    def test_open_both_faults_is_malformed_body(self) -> None:
+        # encoding before limits (spec 7, checks 7 and 8)
+        self.assertEqual(ev_open(ev_pt(GOING, b"\x01\xff")), "malformedBody")
+        self.assertEqual(ev_open(ev_pt(GOING, b"\xff" + b"a" * 96)), "malformedBody")  # 97 bytes and invalid
+        self.assertEqual(ev_open(ev_pt(GOING, b"\xff" * 97)), "malformedBody")
+        # ...and before every other limit of the body, kind 0 and 9 included
+        self.assertEqual(ev_open(ev_pt(0, b"\xff")), "malformedBody")
+        self.assertEqual(ev_open(ev_pt(9, b"\xff", code=65536, eta=1441)), "malformedBody")
+        self.assertEqual(ev_open(ev_pt(SHARING_PAUSED, b"\xff")), "malformedBody")
+        # a replaced occurrence is still checked (rule 10), even one replaced by the empty field
+        self.assertEqual(ev_open(ev_pt(GOING, b"\xff") + fld(3, b"ok")), "malformedBody")
+        self.assertEqual(ev_open(ev_pt(SHARING_PAUSED, b"\xff") + fld(3, b"")), "malformedBody")
+
+    def test_seal_every_fault_is_invalid_body(self) -> None:
+        for ref in ("\ud800", "a\udfffb", "\ud800\x01", "a\x01b", "r" * 97, "\x7f", ""):
+            self.assertEqual(ev_seal({"sent_at_ms": SENT, "kind": GOING, "ref": ref}), "invalidBody", repr(ref))
+        # ...and before the nonce check (step 1 before step 2)
+        self.assertEqual(code(lambda: seal(KEY, NODE, "event", {"sent_at_ms": SENT, "kind": GOING, "ref": "\ud800"}, b"")),
+                         "invalidBody")
+        self.assertEqual(code(lambda: seal(KEY, NODE, "event", {"sent_at_ms": SENT, "kind": GOING, "ref": "r"}, b"")),
+                         "badNonceLength")
+
+
+class EventRoundTripTests(unittest.TestCase):
+    BODIES = {
+        GOING: {"sent_at_ms": SENT, "kind": GOING, "ref": "pin:1", "eta_min": 1440},
+        MAYBE: {"sent_at_ms": SENT, "kind": MAYBE, "ref": "poi:café"},
+        HERE: {"sent_at_ms": 0, "kind": HERE, "ref": "r" * 96},
+        CHECKED_IN: {"sent_at_ms": (1 << 42) - 1, "kind": CHECKED_IN, "ref": "😀"},
+        CLEARED: {"sent_at_ms": SENT, "kind": CLEARED, "ref": "x"},
+        MESSAGE: {"sent_at_ms": SENT, "kind": MESSAGE, "ref": "pin:1", "code": 65535},
+        SHARING_PAUSED: {"sent_at_ms": SENT, "kind": SHARING_PAUSED},
+        SHARING_RESUMED: {"sent_at_ms": 1, "kind": SHARING_RESUMED},
+    }
+
+    def test_each_kind_round_trips(self) -> None:
+        for kind, body in self.BODIES.items():
+            env = seal(KEY, NODE, "event", body, NONCE)
+            t, msg_id, got = open_envelope(KEY, NODE, env)
+            self.assertEqual((t, msg_id, got), ("event", 0x0102030405060708, body), kind)
+            self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "event", E.EventBody.from_dict(body)))[2], body)
+            self.assertEqual(E.EventBody.decode(E.encode_body("event", body)), E.EventBody.from_dict(body))
+            self.assertEqual(E.EventBody.from_dict(body).as_dict(), body)
+        # a GOING without eta_min and a MESSAGE without ref are the other valid shapes
+        for body in ({"sent_at_ms": SENT, "kind": GOING, "ref": "r"}, {"sent_at_ms": SENT, "kind": MESSAGE, "code": 1}):
+            self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "event", body))[2], body)
+
+    def test_canonical_bytes(self) -> None:
+        self.assertEqual(E.encode_body("event", self.BODIES[GOING]), fvar(1, SENT) + b"\x10\x01" + fld(3, b"pin:1") + b"\x28\xa0\x0b")
+        self.assertEqual(E.encode_body("event", self.BODIES[MESSAGE]), fvar(1, SENT) + b"\x10\x06" + fld(3, b"pin:1") + b"\x20\xff\xff\x03")
+        self.assertEqual(E.encode_body("event", self.BODIES[SHARING_PAUSED]), fvar(1, SENT) + b"\x10\x07")
+        self.assertEqual(E.encode_body("event", {"sent_at_ms": 0, "kind": SHARING_RESUMED}), b"\x10\x08")
+        d = E.seal_detailed(KEY, NODE, "event", self.BODIES[GOING], NONCE)
+        self.assertEqual(d["aad"], aad(1, 4, KEY.key_id, NODE))
+        self.assertEqual(d["envelope"][:4], b"\x08\x01\x10\x04")
+
+    def test_dataclass_api(self) -> None:
+        e = E.EventBody(SENT, GOING, "r")
+        self.assertEqual(e.as_dict(), {"sent_at_ms": SENT, "kind": GOING, "ref": "r"})
+        self.assertEqual(E.EventBody(SENT, SHARING_PAUSED, "", 0, 0).as_dict(), {"sent_at_ms": SENT, "kind": SHARING_PAUSED})
+        self.assertEqual(E.EventBody(SENT, MESSAGE, None, 7, None).encode(), fvar(1, SENT) + b"\x10\x06\x20\x07")
+        self.assertEqual(E.EventBody.decode(b"\x10\x06\x20\x07"), E.EventBody(0, MESSAGE, None, 7, None))
+        for bad in (E.EventBody(SENT, GOING), E.EventBody(SENT, 0, "r"), E.EventBody(SENT, 9, "r"),
+                    E.EventBody(SENT, MESSAGE, "r"), E.EventBody(SENT, GOING, "r", 1), E.EventBody(SENT, HERE, "r", 0, 1)):
+            self.assertEqual(code(bad.validate), "invalidBody", bad)
+            self.assertEqual(code(bad.encode), "invalidBody", bad)
+        self.assertEqual(code(lambda: E.EventBody.decode(fld(3, b"\xff"))), "malformedBody")
+        self.assertEqual(code(lambda: E.EventBody.decode(b"\x10\x09")), "invalidBody")
+        self.assertEqual(E.EVENT_KINDS["GOING"], 1)
+        self.assertEqual(E.EVENT_KINDS["SHARING_RESUMED"], 8)
+        self.assertEqual((E.MAX_REF_BYTES, E.MAX_PREMADE_CODE, E.MAX_EVENT_ETA_MIN), (96, 65535, 1440))
+
+
+class EventDecodingRuleTests(unittest.TestCase):
+    """Spec 3.2 applied to the event body."""
+
+    def test_non_canonical_accepted(self) -> None:
+        want = {"sent_at_ms": 5, "kind": GOING, "ref": "r", "eta_min": 9}
+        cases = {
+            "fields out of order": fvar(5, 9) + fld(3, b"r") + fvar(2, GOING) + fvar(1, 5),
+            "repeated kind, last wins": fvar(1, 5) + fvar(2, MESSAGE) + fld(3, b"r") + fvar(5, 9) + fvar(2, GOING),
+            "repeated ref, last wins": fvar(1, 5) + fvar(2, GOING) + fld(3, b"old") + fvar(5, 9) + fld(3, b"r"),
+            "non-minimal varints": b"\x08\x85\x80\x00" + b"\x10\x81\x80\x80\x00" + b"\x1a\x81\x00r" + b"\x28\x89\x00",
+            "unknown fields": fvar(1, 5) + fvar(6, 1) + fvar(2, GOING) + fld(7, b"\xff") + fld(3, b"r") + f64(8, 1) + fvar(5, 9) + f32(99, 2),
+            "explicit zero code": fvar(1, 5) + fvar(2, GOING) + fld(3, b"r") + fvar(4, 0) + fvar(5, 9),
+            "code replaced by zero": fvar(1, 5) + fvar(2, GOING) + fld(3, b"r") + fvar(4, 3) + fvar(5, 9) + fvar(4, 0),
+            "10-byte varint of kind": fvar(1, 5) + b"\x10\x81" + b"\x80" * 8 + b"\x00" + fld(3, b"r") + fvar(5, 9),
+        }
+        for label, pt in cases.items():
+            self.assertEqual(ev_open(pt), want, label)
+        # an empty ref on the wire is the absent field
+        self.assertEqual(ev_open(fvar(2, SHARING_PAUSED) + fld(3, b"")), {"sent_at_ms": 0, "kind": SHARING_PAUSED})
+        self.assertEqual(ev_open(fvar(2, GOING) + fld(3, b"r") + fld(3, b"")), "invalidBody")  # replaced by absent
+
+    def test_known_fields_and_wire_types(self) -> None:
+        base = fvar(2, GOING) + fld(3, b"r")
+        bad = {
+            "kind as length": fld(2, b"\x01") + fld(3, b"r"),
+            "kind as fixed32": f32(2, 1) + fld(3, b"r"),
+            "ref as varint": fvar(2, GOING) + fvar(3, 1),
+            "ref as fixed64": fvar(2, GOING) + f64(3, 1),
+            "code as length": base + fld(4, b"\x01"),
+            "code as fixed32": base + f32(4, 1),
+            "eta as length": base + fld(5, b"\x01"),
+            "eta as fixed64": base + f64(5, 1),
+            "sent_at as length": fld(1, b"\x01") + base,
+            "truncated ref": base + b"\x1a\x05ab",
+            "truncated kind varint": b"\x10\x81",
+            "varint overflow": base + b"\x28" + b"\xff" * 9 + b"\x02",
+            "field 0": base + b"\x00\x00",
+            "field 2^29": base + varint(1 << 32) + b"\x00",
+        }
+        for label, pt in bad.items():
+            self.assertEqual(ev_open(pt), "malformedBody", label)
+        for wt in (3, 4, 6, 7):
+            for field in (1, 2, 3, 4, 5, 9):
+                self.assertEqual(ev_open(base + tag(field, wt) + bytes(8)), "malformedBody", (field, wt))
+        # fields 2, 4 and 5 are varints only in an event: in a text they are unknown or reply_to
+        self.assertEqual(body_of(fld(2, b"x") + fvar(4, 1) + fvar(5, 1)), {"sent_at_ms": 0, "text": "x"})
+        self.assertEqual(body_of(fld(2, b"u") + fld(3, b"n") + f32(4, NODE) + fvar(5, 1), 3),
+                         {"sent_at_ms": 0, "uid": "u", "display_name": "n", "node_num": NODE})
+        self.assertEqual(body_of(fld(2, b"u") + fld(3, b"n") + f32(4, NODE) + fvar(2, 1), 3), "malformedBody")
+
+    def test_type_4_envelope_checks(self) -> None:
+        env = seal(KEY, NODE, "event", EVENT, NONCE)
+        self.assertEqual(op(env, node=NODE ^ 1), "authFailed")
+        self.assertEqual(op(env, key=OTHER), "keyIdMismatch")
+        self.assertEqual(op(env.replace(b"\x10\x04", b"\x10\x01", 1)), "authFailed")
+        self.assertEqual(op(env.replace(b"\x10\x04", b"\x10\x05", 1)), "unknownType")
+        # a Draft 8 text re-labelled as an event is authFailed, not a decoding error
+        self.assertEqual(op(VALID.replace(b"\x10\x01", b"\x10\x04", 1)), "authFailed")
+
+
+class EventSizeTests(unittest.TestCase):
+    """Spec 6.2 rows for events, from this encoder."""
+
+    MAX_SENT = (1 << 42) - 1
+
+    def test_going_worst_case_151(self) -> None:
+        d = E.seal_detailed(KEY, NODE, "event", {"sent_at_ms": self.MAX_SENT, "kind": GOING, "ref": "r" * 96, "eta_min": 1440}, NONCE)
+        self.assertEqual(len(d["body_plaintext"]), 110)
+        self.assertEqual(len(d["ciphertext"]), 126)
+        self.assertEqual(len(d["envelope"]), 151)
+        self.assertEqual(d["envelope"][23:25], b"\x2a\x7e")  # one-byte length varint
+
+    def test_message_worst_case_152(self) -> None:
+        d = E.seal_detailed(KEY, NODE, "event", {"sent_at_ms": self.MAX_SENT, "kind": MESSAGE, "ref": "r" * 96, "code": 65535}, NONCE)
+        self.assertEqual(len(d["body_plaintext"]), 111)
+        self.assertEqual(len(d["ciphertext"]), 127)
+        self.assertEqual(len(d["envelope"]), 152)
+
+    def test_invalid_upper_bound_156(self) -> None:
+        body = {"sent_at_ms": self.MAX_SENT, "kind": 8, "ref": "r" * 96, "code": 65535, "eta_min": 1440}
+        self.assertEqual(ev_seal(body), "invalidBody")  # no kind carries all three
+        pt = E._opt_varint(1, self.MAX_SENT) + E._encode_event_fields(body)
+        self.assertEqual(len(pt), 114)
+        ct = AESGCM(KEY.envelope_key).encrypt(NONCE, pt, E.build_aad(1, 4, KEY.key_id, NODE))
+        self.assertEqual(len(ct), 130)
+        env = E.encode_envelope(4, KEY.key_id, NONCE, ct)
+        self.assertEqual(len(env), 156)
+        self.assertEqual(env[23:26], b"\x2a\x82\x01")  # two-byte length varint
+        self.assertEqual(op(env), "invalidBody")  # Open accepts the size, the body fails section 5
+
+
+class RosterNodeRuleTests(unittest.TestCase):
+    """Spec 7 step 1 and check 9: node_num must equal fromNode on Seal and on Open."""
+
+    def test_seal(self) -> None:
+        self.assertEqual(code(lambda: seal(KEY, NODE, "roster_announce", ROSTER, NONCE)), "OK")
+        for n in (NODE ^ 1, 1, 0xFFFFFFFF, NODE + 1):
+            self.assertEqual(code(lambda: seal(KEY, NODE, "roster_announce", dict(ROSTER, node_num=n), NONCE)),
+                             "invalidBody", n)
+            self.assertEqual(code(lambda: seal(KEY, n, "roster_announce", ROSTER, NONCE)), "invalidBody", n)
+        self.assertEqual(code(lambda: seal(KEY, 7, "roster_announce", dict(ROSTER, node_num=7), NONCE)), "OK")
+        # step 1 before the nonce check (step 2)
+        self.assertEqual(code(lambda: seal(KEY, NODE, "roster_announce", dict(ROSTER, node_num=NODE ^ 1), b"")),
+                         "invalidBody")
+        self.assertEqual(code(lambda: seal(KEY, NODE, "roster_announce", ROSTER, b"")), "badNonceLength")
+
+    def test_open(self) -> None:
+        pt = fvar(1, SENT) + fld(2, b"u") + fld(3, b"n")
+        self.assertEqual(body_of(pt + f32(4, NODE), 3), {"sent_at_ms": SENT, "uid": "u", "display_name": "n", "node_num": NODE})
+        for n in (NODE ^ 1, 1, 0xFFFFFFFF):
+            self.assertEqual(body_of(pt + f32(4, n), 3), "invalidBody", n)
+        # an authentic envelope sealed by node 7 that claims node 7 opens for node 7 only
+        env = seal(KEY, 7, "roster_announce", dict(ROSTER, node_num=7))
+        self.assertEqual(op(env, node=7), "OK")
+        self.assertEqual(op(env, node=8), "authFailed")  # check 6 comes first: no body is seen
+        # malformedBody and the other section 5 limits come before (or with) the node check
+        self.assertEqual(body_of(pt + f32(4, NODE ^ 1) + fld(3, b"\xff"), 3), "malformedBody")
+        self.assertEqual(body_of(fld(2, b"u") + fld(3, b"n") + f32(4, 0), 3), "invalidBody")
+
+    def test_other_types_ignore_from_node_body_fields(self) -> None:
+        # only a roster body carries node_num; a receipt's from_node is not checked against fromNode
+        body = {"sent_at_ms": SENT, "receipts": [{"from_node": NODE ^ 1, "msg_id": 1}]}
+        self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "receipts", body))[2], body)
+        text = {"sent_at_ms": SENT, "text": "x", "reply_to": {"from_node": NODE ^ 1, "msg_id": 1}}
+        self.assertEqual(open_envelope(KEY, NODE, seal(KEY, NODE, "text", text))[2], text)
 
 
 if __name__ == "__main__":

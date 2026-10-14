@@ -41,6 +41,12 @@ final class VectorTests: XCTestCase {
         init(_ d: String) { description = d }
     }
 
+    /// A `seal_errors` body the Swift model cannot hold (an event `kind` of 0 or 9): spec 10 lets a
+    /// checker with a closed enum count its own refusal to construct the body as `invalidBody`.
+    struct UnconstructibleBody: Error {
+        let kind: Int64
+    }
+
     // MARK: file loading
 
     /// `MESHKIT_VECTOR_DIR` overrides the default `<package root>/spec/vectors`.
@@ -155,6 +161,17 @@ final class VectorTests: XCTestCase {
             return .rosterAnnounce(RosterAnnounce(
                 sentAtMs: sentAt, uid: try str(b, "uid"), displayName: try str(b, "display_name"),
                 nodeNum: try u32(b, "node_num")))
+        case "event":
+            // `kind` is always present, 0 to 2^32 - 1; an absent key, "" and 0 mean the same absent field.
+            let kindValue = try int(b, "kind")
+            guard kindValue >= 0, kindValue <= Int64(UInt32.max) else { throw VectorError("'kind' out of uint32 range: \(kindValue)") }
+            guard let kind = EventKind(rawValue: UInt32(kindValue)) else { throw UnconstructibleBody(kind: kindValue) }
+            let ref = b["ref"] == nil ? nil : try str(b, "ref")
+            let code = b["code"] == nil ? nil : try u32(b, "code")
+            let eta = b["eta_min"] == nil ? nil : try u32(b, "eta_min")
+            return .event(EventMessage(
+                sentAtMs: sentAt, kind: kind, ref: ref.flatMap { $0.isEmpty ? nil : $0 },
+                code: code.flatMap { $0 == 0 ? nil : $0 }, etaMin: eta.flatMap { $0 == 0 ? nil : $0 }))
         default:
             throw VectorError("unknown type '\(type)'")
         }
@@ -165,6 +182,7 @@ final class VectorTests: XCTestCase {
         case .text: return "text"
         case .receipts: return "receipts"
         case .rosterAnnounce: return "roster_announce"
+        case .event: return "event"
         }
     }
 
@@ -207,10 +225,10 @@ final class VectorTests: XCTestCase {
         let openOk = try Self.array(file, "open_ok")
         let openErrors = try Self.array(file, "open_errors")
         let sealErrors = try Self.array(file, "seal_errors")
-        requireAtLeast(42, sealOpen, "envelope.seal_open")
-        requireAtLeast(68, openOk, "envelope.open_ok")
-        requireAtLeast(173, openErrors, "envelope.open_errors")
-        requireAtLeast(37, sealErrors, "envelope.seal_errors")
+        requireAtLeast(68, sealOpen, "envelope.seal_open")
+        requireAtLeast(90, openOk, "envelope.open_ok")
+        requireAtLeast(238, openErrors, "envelope.open_errors")
+        requireAtLeast(69, sealErrors, "envelope.seal_errors")
         for c in sealOpen { try checkSealOpen(c) }
         for c in openOk { try checkOpenOk(c) }
         for c in openErrors { try checkOpenError(c) }
@@ -296,7 +314,14 @@ final class VectorTests: XCTestCase {
         let cipher = CrewCipher(crewKey: try Self.crewKey(c))
         let expected = try Self.str(c, "expect_error")
         guard let bodyJSON = c["body"] as? [String: Any] else { throw VectorError("\(name): body is not an object") }
-        let body = try Self.parseBody(type: try Self.str(c, "type"), bodyJSON)
+        let body: EnvelopeBody
+        do {
+            body = try Self.parseBody(type: try Self.str(c, "type"), bodyJSON)
+        } catch let u as UnconstructibleBody {
+            // The closed `EventKind` refuses such a body before Seal could: that refusal is invalidBody (spec 10).
+            XCTAssertEqual(EnvelopeError.invalidBody.rawValue, expected, "\(name): kind \(u.kind) is unconstructible")
+            return
+        }
         do {
             _ = try cipher.seal(body, fromNode: try Self.u32(c, "from_node"), nonce: try Self.hex(c, "nonce"))
             XCTFail("\(name): seal succeeded, expected \(expected)")

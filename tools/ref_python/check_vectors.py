@@ -169,6 +169,20 @@ def body_from_json(type_name: str, body: Any) -> dict:
             "uid": get(body, "uid"), "display_name": get(body, "display_name"),
             "node_num": jint(get(body, "node_num"), "node_num"),
         }
+    if type_name == "event":
+        # spec 10: kind is always present; ref/code/eta_min only when carried, and an
+        # absent key, an empty ref, a code or eta_min of 0 all mean "absent on the wire".
+        out = {"sent_at_ms": jint(get(body, "sent_at_ms"), "sent_at_ms"), "kind": jint(get(body, "kind"), "kind")}
+        ref = body.get("ref", "")
+        if not isinstance(ref, str):
+            raise FormatError("ref must be a JSON string")
+        if ref:
+            out["ref"] = ref
+        for k in ("code", "eta_min"):
+            v = jint(body.get(k, 0), k)
+            if v:
+                out[k] = v
+        return out
     raise FormatError(f"unknown type {type_name!r}")
 
 
@@ -258,7 +272,10 @@ def check_envelope(data: dict, rep: Reporter) -> None:
             got_type, got_msg_id, got_body = env.open_envelope(key, from_node, exp["envelope"])
             expect_eq(rep, name, "open type", type_name, got_type)
             expect_eq(rep, name, "open msg_id", f"{exp_msg_id:016x}", f"{got_msg_id:016x}")
-            expect_eq(rep, name, "open body", get(case, "body"), body_to_json(got_type, got_body))
+            if type_name == "event":  # absent key and zero value are alike (spec 10): compare normalised
+                expect_eq(rep, name, "open body", body, got_body)
+            else:
+                expect_eq(rep, name, "open body", get(case, "body"), body_to_json(got_type, got_body))
 
             expect_eq(rep, name, "envelope_length", exp_len, len(exp["envelope"]))
             if len(exp["envelope"]) > 212:
@@ -308,7 +325,9 @@ def check_envelope(data: dict, rep: Reporter) -> None:
             type_name = get(case, "type")
             body = get(case, "body")
             # Bodies in error vectors may be deliberately invalid, so convert leniently:
-            # only the msg_id hex strings of receipts are rewritten to ints.
+            # only the msg_id hex strings of receipts are rewritten to ints. An event body
+            # needs no conversion (kind, code, eta_min are integers; ref a string), and a
+            # kind of 0, an empty ref, a code or eta_min of 0 are absent to seal as well.
             def fix(r: Any) -> Any:
                 return dict(r, msg_id=msg_id_int(r["msg_id"])) if isinstance(r, dict) and isinstance(r.get("msg_id"), str) else r
 
@@ -605,7 +624,7 @@ def check_node_config(data: dict, rep: Reporter) -> None:
 # disappears) must fail, not pass with zero cases.
 MINIMUMS: dict[str, dict[str, int]] = {
     "crew_key.json": {"cases": 11},
-    "envelope.json": {"seal_open": 35, "open_ok": 50, "open_errors": 153, "seal_errors": 28},
+    "envelope.json": {"seal_open": 68, "open_ok": 90, "open_errors": 238, "seal_errors": 69},
     "qr.json": {"encode": 17, "decode_ok": 38, "decode_errors": 97},
     "replay.json": {"scenarios": 19},
     "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 27, "transaction_abort": 25,

@@ -77,11 +77,47 @@ public struct RosterAnnounce: Sendable, Equatable, Codable {
     }
 }
 
+/// `EventKind` of `proto/festy_mesh.proto` (spec 5): the raw value is the wire value.
+/// `UNSPECIFIED` (0) is never valid, so it has no case.
+public enum EventKind: UInt32, Sendable, Codable, CaseIterable {
+    case going = 1
+    case maybe
+    case here
+    case checkedIn
+    case cleared
+    case message
+    case sharingPaused
+    case sharingResumed
+}
+
+/// A member's status on an app-level reference, a premade message, or a sharing change (spec 5).
+/// Presence is by value: an empty `ref` and a `code` or `etaMin` of 0 are the absent field, as
+/// `nil` is. Open always returns `nil` for an absent field, so compare opened bodies with `nil`.
+public struct EventMessage: Sendable, Equatable, Codable {
+    public var sentAtMs: Int64
+    public var kind: EventKind
+    /// Opaque to the protocol: UTF-8, 1 to 96 bytes, no control character; the app defines its grammar.
+    public var ref: String?
+    /// Premade message id, 1 to 65535; the catalogue is the app's.
+    public var code: UInt32?
+    /// Expected arrival, minutes after `sentAtMs`, 1 to 1440.
+    public var etaMin: UInt32?
+
+    public init(sentAtMs: Int64 = 0, kind: EventKind = .going, ref: String? = nil, code: UInt32? = nil, etaMin: UInt32? = nil) {
+        self.sentAtMs = sentAtMs
+        self.kind = kind
+        self.ref = ref
+        self.code = code
+        self.etaMin = etaMin
+    }
+}
+
 /// The decrypted payload of a `FestyEnvelope` (spec section 5).
 public enum EnvelopeBody: Sendable, Equatable, Codable {
     case text(TextMessage)
     case receipts(ReceiptBatch)
     case rosterAnnounce(RosterAnnounce)
+    case event(EventMessage)
 
     /// Every body starts with `sent_at_ms` so one freshness check covers all types.
     public var sentAtMs: Int64 {
@@ -89,13 +125,15 @@ public enum EnvelopeBody: Sendable, Equatable, Codable {
         case .text(let b): return b.sentAtMs
         case .receipts(let b): return b.sentAtMs
         case .rosterAnnounce(let b): return b.sentAtMs
+        case .event(let b): return b.sentAtMs
         }
     }
 
     /// Upper bound (exclusive) for `sentAtMs`: keeps its varint at 6 bytes (size budget).
     static let sentAtMsLimit: Int64 = 1 << 42
 
-    /// Applies the spec section 5 limits. Run both before sealing and after opening.
+    /// Applies the spec section 5 limits that need no `fromNode`: what a caller can check
+    /// before it knows the node it will seal with (a queued text or event has none yet).
     public func validate() throws {
         guard sentAtMs >= 0, sentAtMs < Self.sentAtMsLimit else { throw EnvelopeError.invalidBody }
         switch self {
@@ -109,7 +147,45 @@ public enum EnvelopeBody: Sendable, Equatable, Codable {
             try Self.require(length: b.uid.utf8.count, in: 1...CrewCipher.maxUidBytes)
             try Self.require(length: b.displayName.utf8.count, in: 1...CrewCipher.maxDisplayNameBytes)
             guard b.nodeNum != 0 else { throw EnvelopeError.invalidBody }
+        case .event(let b):
+            try Self.validateEvent(b)
         }
+    }
+
+    /// Every limit of spec section 5, including the one that needs `fromNode`: a roster
+    /// announce can only claim the node it is sealed with (spec 7, step 1 and check 9).
+    /// Seal and Open run this.
+    public func validate(fromNode: UInt32) throws {
+        try validate()
+        if case .rosterAnnounce(let b) = self, b.nodeNum != fromNode { throw EnvelopeError.invalidBody }
+    }
+
+    /// The per-kind table of spec 5. Presence is by value, so "" and 0 count as absent.
+    private static func validateEvent(_ b: EventMessage) throws {
+        let ref = b.ref.flatMap { $0.isEmpty ? nil : $0 }
+        let code = b.code.flatMap { $0 == 0 ? nil : $0 }
+        let eta = b.etaMin.flatMap { $0 == 0 ? nil : $0 }
+        if let ref {
+            try require(length: ref.utf8.count, in: 1...CrewCipher.maxRefBytes)
+            // C0 controls and DEL are a limit (invalidBody), as for the crew name (spec 8); C1 is allowed.
+            guard !ref.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+                throw EnvelopeError.invalidBody
+            }
+        }
+        if let code { guard (1...CrewCipher.maxPremadeCode).contains(code) else { throw EnvelopeError.invalidBody } }
+        if let eta { guard (1...CrewCipher.maxEventEtaMin).contains(eta) else { throw EnvelopeError.invalidBody } }
+        let refRequired: Bool, codeRequired: Bool, etaAllowed: Bool
+        switch b.kind {
+        case .going: (refRequired, codeRequired, etaAllowed) = (true, false, true)
+        case .maybe, .here, .checkedIn, .cleared: (refRequired, codeRequired, etaAllowed) = (true, false, false)
+        case .message: (refRequired, codeRequired, etaAllowed) = (false, true, false)
+        case .sharingPaused, .sharingResumed:
+            guard ref == nil else { throw EnvelopeError.invalidBody }
+            (refRequired, codeRequired, etaAllowed) = (false, false, false)
+        }
+        guard (ref != nil) || !refRequired else { throw EnvelopeError.invalidBody }
+        guard (code != nil) == codeRequired else { throw EnvelopeError.invalidBody }
+        guard eta == nil || etaAllowed else { throw EnvelopeError.invalidBody }
     }
 
     private static func require(length: Int, in range: ClosedRange<Int>) throws {

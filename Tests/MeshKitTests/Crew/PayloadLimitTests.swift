@@ -120,6 +120,27 @@ final class PayloadLimitTests: XCTestCase {
         await rig.stop()
     }
 
+    /// The largest valid event (spec 6.2) seals to 152 bytes and the Session writes it both ways.
+    func testMaxEventSealsTo152AndIsWrittenAsBroadcastAndDirect() async throws {
+        let rig = await SessionRig.make()
+        await rig.startAndWaitReady()
+        let ref = String(repeating: "r", count: CrewCipher.maxRefBytes)
+        let envelope = try cipher.seal(
+            .event(EventMessage(sentAtMs: maxSentAt, kind: .message, ref: ref, code: CrewCipher.maxPremadeCode)), fromNode: rig.ownNum)
+        XCTAssertEqual(envelope.count, 152)
+        XCTAssertEqual(envelope[3], 4, "type 4 in the frame")
+        for to in [MeshKit.broadcastNode, UInt32(0x77)] {
+            _ = try await rig.session.send(OutgoingPacket(payload: envelope, to: to, wantAck: true))
+        }
+        XCTAssertEqual(rig.sentPackets.map(payloadOf), [envelope, envelope])
+        XCTAssertEqual(rig.sentPackets.map(\.to), [MeshKit.broadcastNode, 0x77])
+        await rig.stop()
+        // One byte over the ref cap is refused before anything is sealed.
+        XCTAssertThrowsError(try cipher.seal(.event(EventMessage(sentAtMs: 1, kind: .message, ref: ref + "r", code: 1)), fromNode: 1)) {
+            XCTAssertEqual($0 as? EnvelopeError, .invalidBody)
+        }
+    }
+
     func testMaxReplySealsTo212AndTheEngineCapsItAt144() async throws {
         let rig = await SessionRig.make()
         await rig.startAndWaitReady()

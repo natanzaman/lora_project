@@ -22,6 +22,9 @@ final class SizeBudgetTests: XCTestCase {
 
     func testConstantsMatchSpec() {
         XCTAssertEqual(CrewCipher.maxTextBytes, 160)
+        XCTAssertEqual(CrewCipher.maxRefBytes, 96)
+        XCTAssertEqual(CrewCipher.maxPremadeCode, 65535)
+        XCTAssertEqual(CrewCipher.maxEventEtaMin, 1440)
         XCTAssertEqual(CrewCipher.maxEnvelopeBytes, 219)
         XCTAssertEqual(MeshKit.maxBroadcastPayloadBytes, 231)
         XCTAssertEqual(MeshKit.maxDirectPayloadBytes, 219)
@@ -124,12 +127,31 @@ final class SizeBudgetTests: XCTestCase {
         }
     }
 
+    /// A valid event of a random kind, with the fields its kind allows (spec 5 table).
+    private func randomEvent(_ rng: inout SplitMix64) -> EventMessage {
+        let kind = EventKind.allCases.randomElement(using: &rng)!
+        var e = EventMessage(sentAtMs: randomSentAt(&rng), kind: kind)
+        switch kind {
+        case .going:
+            e.ref = randomString(&rng, maxBytes: CrewCipher.maxRefBytes)
+            if Bool.random(using: &rng) { e.etaMin = UInt32.random(in: 1...CrewCipher.maxEventEtaMin, using: &rng) }
+        case .maybe, .here, .checkedIn, .cleared:
+            e.ref = randomString(&rng, maxBytes: CrewCipher.maxRefBytes)
+        case .message:
+            e.code = UInt32.random(in: 1...CrewCipher.maxPremadeCode, using: &rng)
+            if Bool.random(using: &rng) { e.ref = randomString(&rng, maxBytes: CrewCipher.maxRefBytes) }
+        case .sharingPaused, .sharingResumed:
+            break
+        }
+        return e
+    }
+
     func testRandomValidBodiesStayWithinBudgetAndRoundTrip() throws {
         var rng = SplitMix64(seed: 0xFE57_1CAB_0000_0001)
         var biggest = 0
-        for i in 0..<3000 {
+        for i in 0..<4000 {
             let body: EnvelopeBody
-            switch i % 3 {
+            switch i % 4 {
             case 0:
                 body = .text(TextMessage(
                     sentAtMs: randomSentAt(&rng), text: randomString(&rng, maxBytes: CrewCipher.maxTextBytes)))
@@ -138,12 +160,16 @@ final class SizeBudgetTests: XCTestCase {
                 body = .receipts(ReceiptBatch(sentAtMs: randomSentAt(&rng), receipts: (0..<n).map { _ in
                     Receipt(fromNode: UInt32.random(in: 0...UInt32.max, using: &rng), msgId: UInt64.random(in: 0...UInt64.max, using: &rng))
                 }))
-            default:
+            case 2:
                 body = .rosterAnnounce(RosterAnnounce(
                     sentAtMs: randomSentAt(&rng), uid: randomString(&rng, maxBytes: 64),
                     displayName: randomString(&rng, maxBytes: 32), nodeNum: UInt32.random(in: 1...UInt32.max, using: &rng)))
+            default:
+                body = .event(randomEvent(&rng))
             }
-            let from = UInt32.random(in: 0...UInt32.max, using: &rng)
+            // A roster announce can only be sealed by the node it names (spec 7).
+            var from = UInt32.random(in: 0...UInt32.max, using: &rng)
+            if case .rosterAnnounce(let a) = body { from = a.nodeNum }
             let sealed = try cipher.seal(body, fromNode: from)
             biggest = max(biggest, sealed.count)
             XCTAssertLessThanOrEqual(sealed.count, maxValidEnvelope, "iteration \(i)")
@@ -192,6 +218,67 @@ final class SizeBudgetTests: XCTestCase {
         for ref in [fullRef, Receipt(), Receipt(fromNode: 1, msgId: 0)] {
             for s in [String(repeating: "a", count: 145), String(repeating: "\u{00E9}", count: 72) + "a", String(repeating: "\u{1F600}", count: 37)] {
                 let body = EnvelopeBody.text(TextMessage(sentAtMs: 1, text: s, replyTo: ref))
+                XCTAssertThrowsError(try body.validate()) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+                XCTAssertThrowsError(try cipher.seal(body, fromNode: node)) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+            }
+        }
+    }
+
+    // MARK: Draft 9: events
+
+    private let maxRef = String(repeating: "r", count: 96)
+
+    /// The three event rows of the spec 6.2 table: the two valid worst cases seal to 151 and 152
+    /// (a 1-byte ciphertext length); the all-fields upper bound is 156 and never seals.
+    func testEventWorstCaseSizesMatchSpecTable() throws {
+        let going = try seal(.event(EventMessage(sentAtMs: maxSentAt, kind: .going, ref: maxRef, etaMin: 1440)))
+        XCTAssertEqual(going.count, 151)
+        XCTAssertEqual(try CrewCipher.serialize(.event(EventMessage(sentAtMs: maxSentAt, kind: .going, ref: maxRef, etaMin: 1440))).count, 110)
+        let message = try seal(.event(EventMessage(sentAtMs: maxSentAt, kind: .message, ref: maxRef, code: 65535)))
+        XCTAssertEqual(message.count, 152)
+        XCTAssertEqual(try CrewCipher.serialize(.event(EventMessage(sentAtMs: maxSentAt, kind: .message, ref: maxRef, code: 65535))).count, 111)
+        // Multi-byte refs at the cap give the same sizes.
+        for s in [String(repeating: "\u{00E9}", count: 48), String(repeating: "\u{20AC}", count: 32), String(repeating: "\u{1F600}", count: 24)] {
+            XCTAssertEqual(s.utf8.count, 96)
+            XCTAssertEqual(try seal(.event(EventMessage(sentAtMs: maxSentAt, kind: .going, ref: s, etaMin: 1440))).count, 151)
+            XCTAssertEqual(try seal(.event(EventMessage(sentAtMs: maxSentAt, kind: .message, ref: s, code: 65535))).count, 152)
+        }
+
+        // The upper bound: every field at its maximum is an invalid combination (code on a GOING with
+        // an eta), so it is refused by Seal and by Open; by hand its envelope is 156 bytes.
+        let bound = EnvelopeBody.event(EventMessage(sentAtMs: maxSentAt, kind: .going, ref: maxRef, code: 65535, etaMin: 1440))
+        let plaintext = [UInt8](try CrewCipher.serialize(bound))
+        XCTAssertEqual(plaintext.count, 114)
+        XCTAssertThrowsError(try cipher.seal(bound, fromNode: node)) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+        let envelope = try envelopeFor(plaintext: plaintext, key: testCrewKey(), type: 4, fromNode: node, nonce: (1...12).map { UInt8($0) })
+        XCTAssertEqual(envelope.count, 156)
+        XCTAssertThrowsError(try cipher.open(envelope, fromNode: node)) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
+        // Draft 9 changes no limit: events sit at least 56 bytes under the 212 cap.
+        XCTAssertEqual(212 - envelope.count, 56)
+        XCTAssertEqual(CrewCipher.maxEnvelopeBytes, 219)
+    }
+
+    func testEveryValidRefLengthAndEtaStaysWithin152() throws {
+        for n in 1...CrewCipher.maxRefBytes {
+            let ref = String(repeating: "r", count: n)
+            XCTAssertLessThanOrEqual(try seal(.event(EventMessage(sentAtMs: maxSentAt, kind: .going, ref: ref, etaMin: 1440))).count, 151, "going \(n)")
+            XCTAssertLessThanOrEqual(try seal(.event(EventMessage(sentAtMs: maxSentAt, kind: .message, ref: ref, code: 65535))).count, 152, "message \(n)")
+        }
+        for eta: UInt32 in [1, 127, 128, 1440] {
+            XCTAssertLessThanOrEqual(try seal(.event(EventMessage(sentAtMs: maxSentAt, kind: .going, ref: maxRef, etaMin: eta))).count, 151, "eta \(eta)")
+        }
+        for code: UInt32 in [1, 127, 128, 16383, 16384, 65535] {
+            XCTAssertLessThanOrEqual(try seal(.event(EventMessage(sentAtMs: maxSentAt, kind: .message, ref: maxRef, code: code))).count, 152, "code \(code)")
+        }
+        // The smallest valid event: kind only, sent_at_ms 0.
+        XCTAssertEqual(try seal(.event(EventMessage(sentAtMs: 0, kind: .sharingPaused))).count, 24 + 1 + 2 + 16)
+    }
+
+    /// One byte over the ref cap would give 152 or 153; it never gets that far (spec 6.2).
+    func testRefOver96BytesIsRejectedByValidateAndSeal() {
+        for s in [String(repeating: "r", count: 97), String(repeating: "\u{00E9}", count: 48) + "a", String(repeating: "\u{1F600}", count: 25)] {
+            XCTAssertGreaterThan(s.utf8.count, 96)
+            for body in [EnvelopeBody.event(EventMessage(sentAtMs: 1, kind: .going, ref: s)), .event(EventMessage(sentAtMs: 1, kind: .message, ref: s, code: 1))] {
                 XCTAssertThrowsError(try body.validate()) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
                 XCTAssertThrowsError(try cipher.seal(body, fromNode: node)) { XCTAssertEqual($0 as? EnvelopeError, .invalidBody) }
             }

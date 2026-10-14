@@ -14,6 +14,7 @@ enum PayloadType {
   PAYLOAD_TYPE_TEXT = 1;
   PAYLOAD_TYPE_RECEIPTS = 2;
   PAYLOAD_TYPE_ROSTER_ANNOUNCE = 3;
+  PAYLOAD_TYPE_EVENT = 4;
 }
 
 // Outer, unencrypted frame. Tags are all <= 15 to keep each field header one byte.
@@ -67,6 +68,38 @@ message RosterAnnounceBody {
   string uid = 2;
   // 1...32 UTF-8 bytes.
   string display_name = 3;
-  // The member's paired node, Meshtastic node number.
+  // The member's paired node, Meshtastic node number. Must equal the node
+  // number the envelope is sealed with (spec section 7).
   fixed32 node_num = 4;
+}
+
+// What an event says. 0 is never valid on the wire (an absent kind is
+// invalidBody). Which other fields each kind carries is in spec section 5.
+enum EventKind {
+  EVENT_KIND_UNSPECIFIED = 0;
+  // Status on a ref: ref required; GOING may add eta_min.
+  EVENT_KIND_GOING = 1;
+  EVENT_KIND_MAYBE = 2;
+  EVENT_KIND_HERE = 3;
+  EVENT_KIND_CHECKED_IN = 4;
+  EVENT_KIND_CLEARED = 5;
+  // Premade message: code required, ref optional.
+  EVENT_KIND_MESSAGE = 6;
+  // The sending member's sharing state: no other field.
+  EVENT_KIND_SHARING_PAUSED = 7;
+  EVENT_KIND_SHARING_RESUMED = 8;
+}
+
+// A member's status on an app-level reference, a premade message, or a
+// sharing change. Delivered like a text (spec section 11, Events).
+message EventBody {
+  int64 sent_at_ms = 1;
+  EventKind kind = 2;
+  // UTF-8, 1...96 bytes, no control characters; opaque to the protocol (the
+  // app defines its grammar, festy: a pin id or a `poi:` reference).
+  string ref = 3;
+  // Premade message id, 1...65535; the catalogue is the app's.
+  uint32 code = 4;
+  // Expected arrival, minutes after sent_at_ms, 1...1440.
+  uint32 eta_min = 5;
 }

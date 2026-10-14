@@ -202,7 +202,7 @@ final class IntegrationQueueModel: @unchecked Sendable {
 // MARK: - Air
 
 enum IntegrationKind: Sendable, Equatable {
-    case text, receipts, roster
+    case text, receipts, roster, event
     /// Not a crew envelope (or sealed under another key).
     case other
 }
@@ -693,6 +693,7 @@ final class IntegrationMesh: @unchecked Sendable {
             case .text: kind = .text
             case .receipts: kind = .receipts
             case .rosterAnnounce: kind = .roster
+            case .event: kind = .event
             }
             digest = Self.contentDigest(opened)
         }

@@ -159,10 +159,11 @@ final class WireDecodingTests: XCTestCase {
                     RawWire.varintField(1, 2), RawWire.lenField(2, Array("second".utf8)))
         XCTAssertEqual(try cipher.open(try body(1, t), fromNode: node).body, text("second", at: 2))
 
+        // The last node_num is the sender's, so the roster check of spec 7 passes only if last wins.
         let r = cat(RawWire.lenField(2, Array("u1".utf8)), RawWire.lenField(3, Array("n1".utf8)), [0x25], RawWire.le32(1),
-                    RawWire.lenField(3, Array("n2".utf8)), [0x25], RawWire.le32(7), RawWire.lenField(2, Array("u2".utf8)))
+                    RawWire.lenField(3, Array("n2".utf8)), [0x25], RawWire.le32(node), RawWire.lenField(2, Array("u2".utf8)))
         XCTAssertEqual(try cipher.open(try body(3, r), fromNode: node).body,
-                       .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "u2", displayName: "n2", nodeNum: 7)))
+                       .rosterAnnounce(RosterAnnounce(sentAtMs: 0, uid: "u2", displayName: "n2", nodeNum: node)))
 
         // Inside a Receipt too.
         let entry = cat([0x0d], RawWire.le32(1), [0x11], RawWire.le64(1), [0x0d], RawWire.le32(5), [0x11], RawWire.le64(6))
@@ -394,6 +395,144 @@ final class WireDecodingTests: XCTestCase {
         // Non-canonical order: reply_to before sent_at_ms.
         XCTAssertEqual(try cipher.open(try body(1, cat(refEntry(3, ref(1, 2)), text, RawWire.varintField(1, 8))), fromNode: node).body,
                        .text(TextMessage(sentAtMs: 8, text: "re", replyTo: Receipt(fromNode: 1, msgId: 2))))
+    }
+
+    // MARK: Draft 9: the event body (rules 5, 7, 9, 10) and `type` 4
+
+    private func ev(_ kind: EventKind, ref: String? = nil, code: UInt32? = nil, eta: UInt32? = nil, at: Int64 = 0) -> EnvelopeBody {
+        .event(EventMessage(sentAtMs: at, kind: kind, ref: ref, code: code, etaMin: eta))
+    }
+
+    func testTypeFourIsKnownAndFiveAndAboveAreUnknownType() throws {
+        let ct = [UInt8](repeating: 0, count: 20)
+        for t: UInt64 in [0, 5, 6, 99, 1 << 32 | 4, 1 << 32 | 5, .max] {
+            assertOpenFails(RawEnvelope(version: 1, type: t, keyId: key.keyId, nonce: nonce, ciphertext: ct).bytes(), .unknownType, "\(t)")
+        }
+        // Type 4 passes check 2: these zero bytes then fail authentication, not the type check.
+        assertOpenFails(RawEnvelope(version: 1, type: 4, keyId: key.keyId, nonce: nonce, ciphertext: ct).bytes(), .authFailed)
+        // Check order: type 5 beats a bad nonce; type 4 with a bad nonce is badNonceLength.
+        assertOpenFails(RawEnvelope(version: 1, type: 5, keyId: key.keyId, nonce: [1], ciphertext: ct).bytes(), .unknownType)
+        assertOpenFails(RawEnvelope(version: 1, type: 4, keyId: key.keyId, nonce: [1], ciphertext: ct).bytes(), .badNonceLength)
+        // A repeated type takes the last value.
+        let good = try cipher.seal(ev(.here, ref: "p"), fromNode: node, nonce: Data(nonce))
+        assertOpenFails(good + RawWire.varintField(2, 5), .unknownType, "last type 5")
+        XCTAssertEqual(try cipher.open(Data(RawWire.varintField(2, 5)) + good, fromNode: node).body, ev(.here, ref: "p"), "last type 4")
+    }
+
+    func testEventFieldsAreKnownOnlyInAnEventBody() throws {
+        // Field 4 is `code` here: as a varint it is read, as anything else it is a mismatch (rule 5).
+        XCTAssertEqual(try cipher.open(try body(4, cat(RawWire.varintField(2, 6), RawWire.varintField(4, 7))), fromNode: node).body, ev(.message, code: 7))
+        assertOpenFails(try body(4, cat(RawWire.varintField(2, 6), RawWire.lenField(4, [0x07]))), .malformedBody, "code as bytes")
+        assertOpenFails(try body(4, cat(RawWire.varintField(2, 6), [0x25], RawWire.le32(7))), .malformedBody, "code as fixed32")
+        assertOpenFails(try body(4, cat(RawWire.varintField(2, 6), [0x29], RawWire.le64(7))), .malformedBody, "eta as fixed64")
+        assertOpenFails(try body(4, cat(RawWire.lenField(2, [0x01]), RawWire.lenField(3, [0x70]))), .malformedBody, "kind as bytes")
+        assertOpenFails(try body(4, cat(RawWire.varintField(2, 3), RawWire.varintField(3, 1))), .malformedBody, "ref as varint")
+        assertOpenFails(try body(4, cat(RawWire.varintField(2, 3), [0x1d], RawWire.le32(1))), .malformedBody, "ref as fixed32")
+        assertOpenFails(try body(4, cat([0x09], RawWire.le64(1), RawWire.varintField(2, 8))), .malformedBody, "sent_at_ms as fixed64")
+        // In a text body field 4 and 5 are unknown and skipped, whatever they hold.
+        XCTAssertEqual(try cipher.open(try body(1, cat(RawWire.lenField(2, [0x74]), RawWire.lenField(4, [0xFF]), RawWire.varintField(5, 1 << 40))), fromNode: node).body,
+                       text("t", at: 0))
+        // In an event body field 6 and up are unknown, including invalid UTF-8 inside one.
+        XCTAssertEqual(try cipher.open(try body(4, cat(RawWire.varintField(2, 7), RawWire.lenField(6, [0xFF, 0xFE]), RawWire.varintField(15, 9))), fromNode: node).body,
+                       ev(.sharingPaused))
+    }
+
+    func testEventDecoderAcceptsAnyOrderRepetitionAndNonMinimalVarints() throws {
+        // Fields reversed, non-minimal varints for kind and eta.
+        let pt = cat([0x28, 0x9e, 0x00], RawWire.lenField(3, Array("pin".utf8)), [0x10, 0x81, 0x80, 0x00], RawWire.varintField(1, 9))
+        XCTAssertEqual(try cipher.open(try body(4, pt), fromNode: node).body, ev(.going, ref: "pin", eta: 30, at: 9))
+        // A repeated kind takes the last value; so do ref, code and eta.
+        let twice = cat(RawWire.varintField(2, 6), RawWire.lenField(3, Array("a".utf8)), RawWire.varintField(4, 1),
+                        RawWire.varintField(2, 3), RawWire.lenField(3, Array("b".utf8)), RawWire.varintField(4, 0))
+        XCTAssertEqual(try cipher.open(try body(4, twice), fromNode: node).body, ev(.here, ref: "b"))
+        // A later empty ref or zero code is the absent field (presence by value).
+        let cleared = cat(RawWire.varintField(2, 7), RawWire.lenField(3, Array("a".utf8)), [0x1a, 0x00])
+        XCTAssertEqual(try cipher.open(try body(4, cleared), fromNode: node).body, ev(.sharingPaused))
+        // An explicit zero code on the wire is the absent field, and a kind that needs it is invalidBody.
+        assertOpenFails(try body(4, cat(RawWire.varintField(2, 6), RawWire.varintField(4, 0))), .invalidBody, "code 0")
+        // A kind seen first as 9 and last as 1 is GOING.
+        XCTAssertEqual(try cipher.open(try body(4, cat(RawWire.varintField(2, 9), RawWire.lenField(3, [0x70]), RawWire.varintField(2, 1))), fromNode: node).body,
+                       ev(.going, ref: "p"))
+    }
+
+    func testEventIntegersAreComparedAsFull64BitValues() throws {
+        let ref = RawWire.lenField(3, Array("pin".utf8))
+        // kind 2^32 + 1 would be GOING if truncated; it is above 8.
+        for k: UInt64 in [0, 9, 10, 255, 1 << 32, 1 << 32 | 1, 1 << 32 | 6, 1 << 63, .max] {
+            assertOpenFails(try body(4, cat(RawWire.varintField(2, k), ref)), .invalidBody, "kind \(k)")
+        }
+        // code 2^32 + 1 would be 1 if truncated; it is above 65535.
+        for c: UInt64 in [65536, 1 << 32, 1 << 32 | 1, 1 << 32 | 7, .max] {
+            assertOpenFails(try body(4, cat(RawWire.varintField(2, 6), RawWire.varintField(4, c))), .invalidBody, "code \(c)")
+        }
+        // eta 2^32 + 1 would be 1 if truncated; it is above 1440.
+        for e: UInt64 in [1441, 1 << 32, 1 << 32 | 1, .max] {
+            assertOpenFails(try body(4, cat(RawWire.varintField(2, 1), ref, RawWire.varintField(5, e))), .invalidBody, "eta \(e)")
+        }
+        // The boundaries just inside open.
+        XCTAssertEqual(try cipher.open(try body(4, cat(RawWire.varintField(2, 8))), fromNode: node).body, ev(.sharingResumed))
+        XCTAssertEqual(try cipher.open(try body(4, cat(RawWire.varintField(2, 6), RawWire.varintField(4, 65535))), fromNode: node).body, ev(.message, code: 65535))
+        XCTAssertEqual(try cipher.open(try body(4, cat(RawWire.varintField(2, 1), ref, RawWire.varintField(5, 1440))), fromNode: node).body, ev(.going, ref: "pin", eta: 1440))
+        // sent_at_ms as unsigned, as in every body.
+        assertOpenFails(try body(4, cat(RawWire.varintField(1, 1 << 63), RawWire.varintField(2, 8))), .invalidBody, "sent_at_ms 2^63")
+        // A varint that overflows in any of them is a violation, so malformedBody even with the kind out of range.
+        for field: UInt8 in [0x10, 0x20, 0x28] {
+            assertOpenFails(try body(4, cat([field], [UInt8](repeating: 0xFF, count: 9), [0x02], RawWire.varintField(2, 9))), .malformedBody, "overflow in field \(field)")
+        }
+    }
+
+    func testEventRefFollowsTheStringRulesAndEncodingBeatsLimits() throws {
+        let kind = RawWire.varintField(2, 1)
+        // Invalid UTF-8 is malformedBody, even in an occurrence a later one replaces.
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [0xFF]))), .malformedBody, "invalid ref")
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [0xED, 0xA0, 0x80]), RawWire.lenField(3, [0x70]))), .malformedBody, "replaced invalid ref")
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [0x70]), RawWire.lenField(3, [0xC0, 0x80]))), .malformedBody, "last ref invalid")
+        // Check 7 before 8: invalid UTF-8 together with every limit fault is still malformedBody.
+        assertOpenFails(try body(4, cat(RawWire.varintField(2, 9), RawWire.lenField(3, [0xFF]))), .malformedBody, "with kind 9")
+        assertOpenFails(try body(4, cat(RawWire.varintField(2, 0), RawWire.lenField(3, [0xFF]))), .malformedBody, "with kind 0")
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [UInt8](repeating: 0xFF, count: 97)))), .malformedBody, "97 invalid bytes")
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [0x00, 0xFF]))), .malformedBody, "control character and invalid UTF-8")
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [0xFF]), RawWire.varintField(4, 1 << 40))), .malformedBody, "with a bad code")
+        // The limit faults alone are invalidBody.
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [UInt8](repeating: 0x72, count: 97)))), .invalidBody, "97 bytes")
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [0x70, 0x00]))), .invalidBody, "NUL")
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [0x0a]))), .invalidBody, "LF")
+        assertOpenFails(try body(4, cat(kind, RawWire.lenField(3, [0x7f]))), .invalidBody, "DEL")
+        assertOpenFails(try body(4, cat(kind, [0x1a, 0x00])), .invalidBody, "empty ref on GOING is absent")
+        assertOpenFails(try body(4, kind), .invalidBody, "GOING without ref")
+        // C1 controls, BOM and noncharacters are kept.
+        let s = "\u{FEFF}p\u{0085}\u{FFFF}\u{10FFFF}"
+        XCTAssertEqual(try cipher.open(try body(4, cat(kind, RawWire.lenField(3, Array(s.utf8)))), fromNode: node).body, ev(.going, ref: s))
+        XCTAssertEqual(try cipher.open(try body(4, cat(kind, RawWire.lenField(3, [UInt8](repeating: 0x72, count: 96)))), fromNode: node).body,
+                       ev(.going, ref: String(repeating: "r", count: 96)))
+    }
+
+    func testEventBodyViolationsAreMalformedBody() throws {
+        let kind = RawWire.varintField(2, 8)
+        let cases: [(String, [UInt8])] = [
+            ("group", kind + [0x7b, 0x7c]),
+            ("wire type 6", kind + [0x7e, 0x00]),
+            ("field number 0", kind + [0x00, 0x00]),
+            ("field number 2^29", kind + tag(1 << 29, 0) + [0x00]),
+            ("truncated ref", kind + [0x1a, 0x05, 0x70]),
+            ("truncated kind", [0x10]),
+            ("ref length past the end", kind + [0x1a] + [UInt8](repeating: 0xFF, count: 9) + [0x01]),
+        ]
+        for (name, pt) in cases {
+            assertOpenFails(try body(4, pt), .malformedBody, name)
+        }
+        // An empty body is not a violation: kind is absent, so invalidBody.
+        assertOpenFails(try body(4, [0x78, 0x01]), .invalidBody, "only an unknown field")
+    }
+
+    func testSealChecksEventBodiesBeforeNonceLength() {
+        for bad in [ev(.going), ev(.message, ref: "p"), ev(.sharingPaused, ref: "p"), ev(.here, ref: "p\u{0001}")] {
+            for n in [0, 11, 13] {
+                XCTAssertThrowsError(try cipher.seal(bad, fromNode: node, nonce: Data(repeating: 0, count: n))) {
+                    XCTAssertEqual($0 as? EnvelopeError, .invalidBody, "nonce \(n)")
+                }
+            }
+        }
     }
 
     func testSealChecksReplyAndReadsBodiesBeforeNonceLength() {

@@ -4,7 +4,7 @@ Where tests and their helpers live (`Tests/MeshKitTests/`), so an agent can pick
 
 | Area | Tests | Helpers |
 |---|---|---|
-| Crew crypto, envelope, QR, replay, size limits | `Crew/` (`VectorTests` replays `spec/vectors/`) | none needed; pure functions |
+| Crew crypto, envelope, QR, replay, size limits | `Crew/` (`VectorTests` replays `spec/vectors/`; `EventBodyTests` is the spec 5 event table and the roster node rule) | none needed; pure functions |
 | Session (handshake, send, receive, echo, restart hold) | `Session/` | `SessionRig`, `SessionCollector` in `Session/SessionTestSupport.swift` |
 | Delivery (retry, expiry, persistence, ordering) | `Delivery/` | `DeliveryHarness`, `DeliveryFakeSender`, `DeliveryFlakyStore` in `Delivery/DeliveryTestSupport.swift` |
 | NodeConfig (plan, executor, SOS, discard, restart, send gate) | `NodeConfig/` (`NodeConfigVectorTests`, `SendGateTests`) | `MockFirmware` (incl. `MockAdminFaults`) and `MockNode` in `Fixtures/`, extensions in `NodeConfig/NodeConfigTestSupport.swift` |

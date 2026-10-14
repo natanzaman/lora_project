@@ -31,6 +31,7 @@ public nonisolated enum FestyMesh_PayloadType: SwiftProtobuf.Enum, Swift.CaseIte
   case text // = 1
   case receipts // = 2
   case rosterAnnounce // = 3
+  case event // = 4
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -43,6 +44,7 @@ public nonisolated enum FestyMesh_PayloadType: SwiftProtobuf.Enum, Swift.CaseIte
     case 1: self = .text
     case 2: self = .receipts
     case 3: self = .rosterAnnounce
+    case 4: self = .event
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -53,6 +55,7 @@ public nonisolated enum FestyMesh_PayloadType: SwiftProtobuf.Enum, Swift.CaseIte
     case .text: return 1
     case .receipts: return 2
     case .rosterAnnounce: return 3
+    case .event: return 4
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -63,6 +66,77 @@ public nonisolated enum FestyMesh_PayloadType: SwiftProtobuf.Enum, Swift.CaseIte
     .text,
     .receipts,
     .rosterAnnounce,
+    .event,
+  ]
+
+}
+
+/// What an event says. 0 is never valid on the wire (an absent kind is
+/// invalidBody). Which other fields each kind carries is in spec section 5.
+public nonisolated enum FestyMesh_EventKind: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// Status on a ref: ref required; GOING may add eta_min.
+  case going // = 1
+  case maybe // = 2
+  case here // = 3
+  case checkedIn // = 4
+  case cleared // = 5
+
+  /// Premade message: code required, ref optional.
+  case message // = 6
+
+  /// The sending member's sharing state: no other field.
+  case sharingPaused // = 7
+  case sharingResumed // = 8
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .going
+    case 2: self = .maybe
+    case 3: self = .here
+    case 4: self = .checkedIn
+    case 5: self = .cleared
+    case 6: self = .message
+    case 7: self = .sharingPaused
+    case 8: self = .sharingResumed
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .going: return 1
+    case .maybe: return 2
+    case .here: return 3
+    case .checkedIn: return 4
+    case .cleared: return 5
+    case .message: return 6
+    case .sharingPaused: return 7
+    case .sharingResumed: return 8
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [FestyMesh_EventKind] = [
+    .unspecified,
+    .going,
+    .maybe,
+    .here,
+    .checkedIn,
+    .cleared,
+    .message,
+    .sharingPaused,
+    .sharingResumed,
   ]
 
 }
@@ -172,8 +246,35 @@ public nonisolated struct FestyMesh_RosterAnnounceBody: Sendable {
   /// 1...32 UTF-8 bytes.
   public var displayName: String = String()
 
-  /// The member's paired node, Meshtastic node number.
+  /// The member's paired node, Meshtastic node number. Must equal the node
+  /// number the envelope is sealed with (spec section 7).
   public var nodeNum: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// A member's status on an app-level reference, a premade message, or a
+/// sharing change. Delivered like a text (spec section 11, Events).
+public nonisolated struct FestyMesh_EventBody: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sentAtMs: Int64 = 0
+
+  public var kind: FestyMesh_EventKind = .unspecified
+
+  /// UTF-8, 1...96 bytes, no control characters; opaque to the protocol (the
+  /// app defines its grammar, festy: a pin id or a `poi:` reference).
+  public var ref: String = String()
+
+  /// Premade message id, 1...65535; the catalogue is the app's.
+  public var code: UInt32 = 0
+
+  /// Expected arrival, minutes after sent_at_ms, 1...1440.
+  public var etaMin: UInt32 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -185,7 +286,11 @@ public nonisolated struct FestyMesh_RosterAnnounceBody: Sendable {
 fileprivate nonisolated let _protobuf_package = "festy_mesh"
 
 nonisolated extension FestyMesh_PayloadType: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PAYLOAD_TYPE_UNSPECIFIED\0\u{1}PAYLOAD_TYPE_TEXT\0\u{1}PAYLOAD_TYPE_RECEIPTS\0\u{1}PAYLOAD_TYPE_ROSTER_ANNOUNCE\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PAYLOAD_TYPE_UNSPECIFIED\0\u{1}PAYLOAD_TYPE_TEXT\0\u{1}PAYLOAD_TYPE_RECEIPTS\0\u{1}PAYLOAD_TYPE_ROSTER_ANNOUNCE\0\u{1}PAYLOAD_TYPE_EVENT\0")
+}
+
+nonisolated extension FestyMesh_EventKind: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0EVENT_KIND_UNSPECIFIED\0\u{1}EVENT_KIND_GOING\0\u{1}EVENT_KIND_MAYBE\0\u{1}EVENT_KIND_HERE\0\u{1}EVENT_KIND_CHECKED_IN\0\u{1}EVENT_KIND_CLEARED\0\u{1}EVENT_KIND_MESSAGE\0\u{1}EVENT_KIND_SHARING_PAUSED\0\u{1}EVENT_KIND_SHARING_RESUMED\0")
 }
 
 nonisolated extension FestyMesh_FestyEnvelope: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -397,6 +502,56 @@ nonisolated extension FestyMesh_RosterAnnounceBody: SwiftProtobuf.Message, Swift
     if lhs.uid != rhs.uid {return false}
     if lhs.displayName != rhs.displayName {return false}
     if lhs.nodeNum != rhs.nodeNum {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension FestyMesh_EventBody: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".EventBody"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}sent_at_ms\0\u{1}kind\0\u{1}ref\0\u{1}code\0\u{3}eta_min\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt64Field(value: &self.sentAtMs) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.ref) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.code) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.etaMin) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.sentAtMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.sentAtMs, fieldNumber: 1)
+    }
+    if self.kind != .unspecified {
+      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 2)
+    }
+    if !self.ref.isEmpty {
+      try visitor.visitSingularStringField(value: self.ref, fieldNumber: 3)
+    }
+    if self.code != 0 {
+      try visitor.visitSingularUInt32Field(value: self.code, fieldNumber: 4)
+    }
+    if self.etaMin != 0 {
+      try visitor.visitSingularUInt32Field(value: self.etaMin, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: FestyMesh_EventBody, rhs: FestyMesh_EventBody) -> Bool {
+    if lhs.sentAtMs != rhs.sentAtMs {return false}
+    if lhs.kind != rhs.kind {return false}
+    if lhs.ref != rhs.ref {return false}
+    if lhs.code != rhs.code {return false}
+    if lhs.etaMin != rhs.etaMin {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

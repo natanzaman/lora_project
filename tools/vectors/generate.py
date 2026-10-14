@@ -26,7 +26,18 @@ MAX_REPLY_TEXT_BYTES = 144  # a text with reply_to (spec 5, 6.2)
 MAX_ENVELOPE_BYTES = 219
 MAX_VALID_ENVELOPE = 212
 MAX_FUTURE_MS = 600_000
-TYPES = {"text": 1, "receipts": 2, "roster_announce": 3}
+TYPES = {"text": 1, "receipts": 2, "roster_announce": 3, "event": 4}
+# Spec section 5, Draft 9 event limits and per-kind presence (ref, code, eta_min): True required, False absent, None optional.
+MAX_REF_BYTES = 96
+MAX_PREMADE_CODE = 65535
+MAX_EVENT_ETA_MIN = 1440
+GOING, MAYBE, HERE, CHECKED_IN, CLEARED, MESSAGE, SHARING_PAUSED, SHARING_RESUMED = range(1, 9)
+EVENT_PRESENCE = {
+    GOING: (True, False, None),
+    MAYBE: (True, False, False), HERE: (True, False, False), CHECKED_IN: (True, False, False), CLEARED: (True, False, False),
+    MESSAGE: (None, True, False),
+    SHARING_PAUSED: (False, False, False), SHARING_RESUMED: (False, False, False),
+}
 
 # ---------------------------------------------------------------- primitives
 
@@ -141,11 +152,34 @@ def enc_roster(b):
     )
 
 
-ENC = {"text": enc_text, "receipts": enc_receipts, "roster_announce": enc_roster}
+def enc_event(b):
+    """Presence is by value (spec 5): an empty ref or a zero code / eta_min is the absent field."""
+    out = f_varint(1, b["sent_at_ms"]) if b["sent_at_ms"] else b""
+    if b["kind"]:
+        out += f_varint(2, b["kind"])
+    if b.get("ref"):
+        out += f_ld(3, b["ref"].encode())
+    if b.get("code"):
+        out += f_varint(4, b["code"])
+    if b.get("eta_min"):
+        out += f_varint(5, b["eta_min"])
+    return out
+
+
+ENC = {"text": enc_text, "receipts": enc_receipts, "roster_announce": enc_roster, "event": enc_event}
 
 
 def ref_json(r):
     return {"from_node": r["from_node"], "msg_id": f"{r['msg_id']:016x}"}
+
+
+def event_json(b):
+    """`kind` always present; `ref`, `code`, `eta_min` only when the body carries the field (spec 10)."""
+    out = {"sent_at_ms": b["sent_at_ms"], "kind": b["kind"]}
+    for k in ("ref", "code", "eta_min"):
+        if b.get(k):
+            out[k] = b[k]
+    return out
 
 
 def body_json(type_name, b):
@@ -155,6 +189,8 @@ def body_json(type_name, b):
         if "reads" in b:
             out["reads"] = [ref_json(r) for r in b["reads"]]
         return out
+    if type_name == "event":
+        return event_json(b)
     out = dict(b)
     if type_name == "text" and "reply_to" in b:
         out["reply_to"] = ref_json(b["reply_to"])
@@ -302,16 +338,38 @@ def o_body(type_id, pt):
             body["reads"] = reads
         ok = 1 <= len(entries) + len(reads) <= 10
         name = "receipts"
-    else:
+    elif type_id == 3:
         m = o_message(pt, {1: 0, 2: 2, 3: 2, 4: 5}, strings=(2, 3))
         body = {"sent_at_ms": m.get(1, 0), "uid": m.get(2, ""), "display_name": m.get(3, ""),
                 "node_num": struct.unpack("<I", m.get(4, bytes(4)))[0]}
         ok = (1 <= len(body["uid"].encode()) <= 64 and 1 <= len(body["display_name"].encode()) <= 32
               and body["node_num"] != 0)
         name = "roster_announce"
+    else:
+        m = o_message(pt, {1: 0, 2: 0, 3: 2, 4: 0, 5: 0}, strings=(3,))
+        body = event_json({"sent_at_ms": m.get(1, 0), "kind": m.get(2, 0), "ref": m.get(3, ""),
+                           "code": m.get(4, 0), "eta_min": m.get(5, 0)})
+        ok = event_ok(body)
+        name = "event"
     if not (body["sent_at_ms"] < 1 << 42 and ok):
         raise ValueError("invalidBody")
     return name, body
+
+
+def event_ok(b):
+    """Section 5 event limits and per-kind presence, on the field values (kind, code, eta_min as full 64-bit values)."""
+    kind, ref, code, eta = b["kind"], b.get("ref", ""), b.get("code", 0), b.get("eta_min", 0)
+    if not 1 <= kind <= 8:
+        return False
+    rb = ref.encode()
+    if rb and not (len(rb) <= MAX_REF_BYTES and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in ref)):
+        return False
+    if code and not code <= MAX_PREMADE_CODE:
+        return False
+    if eta and not eta <= MAX_EVENT_ETA_MIN:
+        return False
+    present = (bool(rb), code != 0, eta != 0)
+    return all(rule is None or rule == got for rule, got in zip(EVENT_PRESENCE[kind], present))
 
 
 def oracle_open(key, from_node, env):
@@ -331,7 +389,7 @@ def oracle_open(key, from_node, env):
     if fields.get(1, 0) != 1:
         return "unsupportedVersion"
     t = fields.get(2, 0)
-    if t not in (1, 2, 3):
+    if t not in (1, 2, 3, 4):
         return "unknownType"
     nonce = fields.get(4, b"")
     if len(nonce) != 12:
@@ -351,18 +409,23 @@ def oracle_open(key, from_node, env):
         return "malformedBody"
     except ValueError:
         return "invalidBody"
+    if name == "roster_announce" and body["node_num"] != from_node:  # check 9 (spec 7)
+        return "invalidBody"
     return name, int.from_bytes(nonce[:8], "big"), body
 
 
-def oracle_seal_error(type_name, body, nonce):
+def oracle_seal_error(type_name, body, nonce, from_node):
     ts = body["sent_at_ms"]
     if type_name == "text":
         ok = 1 <= len(body["text"].encode()) <= (MAX_REPLY_TEXT_BYTES if "reply_to" in body else MAX_TEXT_BYTES)
     elif type_name == "receipts":
         ok = 1 <= len(body["receipts"]) + len(body.get("reads", [])) <= 10
-    else:
+    elif type_name == "roster_announce":
+        # step 1 (spec 7): the limits of section 5 and node_num == the fromNode given to Seal
         ok = (1 <= len(body["uid"].encode()) <= 64 and 1 <= len(body["display_name"].encode()) <= 32
-              and body["node_num"] != 0)
+              and body["node_num"] != 0 and body["node_num"] == from_node)
+    else:
+        ok = event_ok(body)
     if not (0 <= ts < 1 << 42 and ok):
         return "invalidBody"
     if len(nonce) != 12:
@@ -433,6 +496,9 @@ def json_body_to_ints(type_name, b):
         if "reply_to" in b:
             out["reply_to"] = ints(b["reply_to"])
         return out
+    if type_name == "event":
+        # a seal-error case may spell an absent field as "" or 0 (spec 10); the oracle reports absent fields by omission
+        return event_json(b)
     if type_name != "receipts":
         return dict(b)
     out = {"sent_at_ms": b["sent_at_ms"], "receipts": [ints(r) for r in b["receipts"]]}
@@ -446,7 +512,7 @@ def verify_envelope(doc):
     """Every hand-written expectation must match the oracle."""
     for c in doc["seal_open"]:
         key, nonce = bytes.fromhex(c["crew_key"]), bytes.fromhex(c["nonce"])
-        assert oracle_seal_error(c["type"], json_body_to_ints(c["type"], c["body"]), nonce) is None, c["name"]
+        assert oracle_seal_error(c["type"], json_body_to_ints(c["type"], c["body"]), nonce, c["from_node"]) is None, c["name"]
         got = oracle_open(key, c["from_node"], bytes.fromhex(c["envelope"]))
         assert got == (c["type"], int(c["msg_id"], 16), json_body_to_ints(c["type"], c["body"])), (c["name"], got)
     for c in doc["open_ok"]:
@@ -456,8 +522,45 @@ def verify_envelope(doc):
         got = oracle_open(bytes.fromhex(c["crew_key"]), c["from_node"], bytes.fromhex(c["envelope"]))
         assert got == c["expect_error"], (c["name"], got, c["expect_error"])
     for c in doc["seal_errors"]:
-        got = oracle_seal_error(c["type"], json_body_to_ints(c["type"], c["body"]), bytes.fromhex(c["nonce"]))
+        got = oracle_seal_error(c["type"], json_body_to_ints(c["type"], c["body"]), bytes.fromhex(c["nonce"]), c["from_node"])
         assert got == c["expect_error"], (c["name"], got)
+    verify_roster_from_node(doc)
+
+
+# Spec 10 (Draft 9): every roster case is sealed and opened with from_node == node_num, so each roster error
+# case isolates its own limit; only these cases carry the mismatch itself (or combine it with another fault).
+ROSTER_MISMATCH_CASES = {
+    "roster_node_num_not_from_node", "roster_node_num_differs_and_uid_65_bytes", "roster_node_num_differs_wins_over_empty_nonce",
+    "body_roster_node_num_not_from_node", "body_roster_node_num_differs_and_uid_65_bytes_open",
+    "body_roster_node_num_differs_and_invalid_utf8_uid_is_malformed", "body_roster_node_num_repeated_last_differs_from_from_node",
+}
+
+
+def verify_roster_from_node(doc):
+    def check(name, node_num, from_node):
+        assert (node_num == from_node) != (name in ROSTER_MISMATCH_CASES), (name, node_num, from_node)
+
+    for sec in ("seal_open", "open_ok", "seal_errors"):
+        for c in doc[sec]:
+            if c["type"] == "roster_announce":
+                check(c["name"], c["body"]["node_num"], c["from_node"])
+    for c in doc["open_errors"]:
+        key, env = bytes.fromhex(c["crew_key"]), bytes.fromhex(c["envelope"])
+        try:
+            fields = {f: v for f, w, v in o_fields(env)}
+            if fields.get(2) != 3 or len(fields.get(4, b"")) != 12:
+                continue
+            pt = AESGCM(envelope_key(key)).decrypt(fields[4], fields[5], aad(1, 3, key_id(key), c["from_node"]))
+        except Exception:
+            continue  # not a roster envelope this crew and node can read; the mismatch is not what it tests
+        node_num = 0
+        try:
+            for f, w, v in o_fields(pt):
+                if f == 4 and w == 5:
+                    node_num = struct.unpack("<I", v)[0]
+        except Violation:
+            pass  # the last node_num read before the violation is the one the case carries
+        check(c["name"], node_num, c["from_node"])
 
 
 def verify_qr(doc):
@@ -621,7 +724,11 @@ def gen_open_errors():
     add("version_2", env_bytes(2, 1, kid, nonce, ct), "unsupportedVersion")
     add("version_2_pow32_plus_1_not_truncated", f_varint(1, (1 << 32) + 1) + f_varint(2, 1) + f_fixed32(3, kid) + f_ld(4, nonce) + f_ld(5, ct), "unsupportedVersion")
     add("type_absent", env_bytes(1, 0, kid, nonce, ct), "unknownType")
-    add("type_4", env_bytes(1, 4, kid, nonce, ct), "unknownType")
+    # Draft 9: type 4 is an event, so a text envelope with its type byte changed reaches GCM under an AAD of type 4
+    add("type_4", env_bytes(1, 4, kid, nonce, ct), "authFailed")
+    add("type_5", env_bytes(1, 5, kid, nonce, ct), "unknownType")
+    add("type_4_key_id_mismatch_before_auth", env_bytes(1, 4, kid, nonce, ct), "keyIdMismatch", k=K2)
+    add("type_4_ciphertext_16_bytes_too_short", env_bytes(1, 4, kid, nonce, bytes(16)), "ciphertextTooShort")
     add("type_pow32_plus_1_not_truncated", f_varint(1, 1) + f_varint(2, (1 << 32) + 1) + f_fixed32(3, kid) + f_ld(4, nonce) + f_ld(5, ct), "unknownType")
     add("nonce_absent", env_bytes(1, 1, kid, b"", ct), "badNonceLength")
     add("nonce_11_bytes", env_bytes(1, 1, kid, nonce[:11], ct), "badNonceLength")
@@ -649,15 +756,15 @@ def gen_open_errors():
     add("wrong_key_forged_key_id", forged, "authFailed")
     add("wrong_key_honest_key_id", other["env"], "keyIdMismatch")
 
-    # authenticated but bad bodies
-    def body_case(name, type_id, plaintext, code, n=0):
+    # authenticated but bad bodies (roster bodies are sealed and opened with from_node == node_num, spec 10)
+    def body_case(name, type_id, plaintext, code, f=fn):
         n_ = det(f"body/{name}", 12)
-        e, _ = seal_raw_body(key, fn, type_id, plaintext, n_)
-        add(name, e, code)
+        e, _ = seal_raw_body(key, f, type_id, plaintext, n_)
+        add(name, e, code, f=f)
 
     bad_utf8 = f_varint(1, TS) + f_ld(2, b"ok\xff\xfe")
     body_case("body_invalid_utf8_text", 1, bad_utf8, "malformedBody")
-    body_case("body_invalid_utf8_uid", 3, f_varint(1, TS) + f_ld(2, b"\xc3\x28") + f_ld(3, b"n") + f_fixed32(4, 1), "malformedBody")
+    body_case("body_invalid_utf8_uid", 3, f_varint(1, TS) + f_ld(2, b"\xc3\x28") + f_ld(3, b"n") + f_fixed32(4, 1), "malformedBody", f=1)
     body_case("body_truncated_text", 1, f_varint(1, TS) + tag(2, 2) + varint(10) + b"abc", "malformedBody")
     body_case("body_text_field_as_varint", 1, f_varint(1, TS) + f_varint(2, 5), "malformedBody")
     body_case("body_group_wire_type", 1, f_varint(1, TS) + f_ld(2, b"hi") + bytes([(9 << 3) | 3]), "malformedBody")
@@ -669,12 +776,13 @@ def gen_open_errors():
     body_case("body_ts_negative", 1, f_varint(1, (1 << 64) - 1) + f_ld(2, b"hi"), "invalidBody")
     body_case("body_receipts_zero_entries", 2, f_varint(1, TS), "invalidBody")
     body_case("body_receipts_11_entries", 2, f_varint(1, TS) + b"".join(f_ld(2, enc_receipt(R(i + 1, i + 1))) for i in range(11)), "invalidBody")
-    body_case("body_roster_uid_empty", 3, f_varint(1, TS) + f_ld(3, b"n") + f_fixed32(4, 1), "invalidBody")
-    body_case("body_roster_uid_65_bytes", 3, f_varint(1, TS) + f_ld(2, b"u" * 65) + f_ld(3, b"n") + f_fixed32(4, 1), "invalidBody")
-    body_case("body_roster_name_empty", 3, f_varint(1, TS) + f_ld(2, b"u") + f_fixed32(4, 1), "invalidBody")
-    body_case("body_roster_name_33_bytes", 3, f_varint(1, TS) + f_ld(2, b"u") + f_ld(3, b"n" * 33) + f_fixed32(4, 1), "invalidBody")
-    body_case("body_roster_node_num_zero", 3, f_varint(1, TS) + f_ld(2, b"u") + f_ld(3, b"n") + f_fixed32(4, 0), "invalidBody")
-    body_case("body_roster_node_num_absent", 3, f_varint(1, TS) + f_ld(2, b"u") + f_ld(3, b"n"), "invalidBody")
+    body_case("body_roster_uid_empty", 3, f_varint(1, TS) + f_ld(3, b"n") + f_fixed32(4, 1), "invalidBody", f=1)
+    body_case("body_roster_uid_65_bytes", 3, f_varint(1, TS) + f_ld(2, b"u" * 65) + f_ld(3, b"n") + f_fixed32(4, 1), "invalidBody", f=1)
+    body_case("body_roster_name_empty", 3, f_varint(1, TS) + f_ld(2, b"u") + f_fixed32(4, 1), "invalidBody", f=1)
+    body_case("body_roster_name_33_bytes", 3, f_varint(1, TS) + f_ld(2, b"u") + f_ld(3, b"n" * 33) + f_fixed32(4, 1), "invalidBody", f=1)
+    # node_num 0 is sealed and opened with from_node 0 so the only fault is the node_num != 0 limit
+    body_case("body_roster_node_num_zero", 3, f_varint(1, TS) + f_ld(2, b"u") + f_ld(3, b"n") + f_fixed32(4, 0), "invalidBody", f=0)
+    body_case("body_roster_node_num_absent", 3, f_varint(1, TS) + f_ld(2, b"u") + f_ld(3, b"n"), "invalidBody", f=0)
     # empty plaintext: 16-byte ciphertext, too short before any GCM work
     e16, ct16 = seal_raw_body(key, fn, 1, b"", det("body/empty", 12))
     assert len(ct16) == 16
@@ -688,12 +796,12 @@ def gen_open_ok():
     kid = key_id(key)
     out = []
 
-    def case(name, env, type_name, msg_id, body):
+    def case(name, env, type_name, msg_id, body, from_node=fn):
         out.append(
             {
                 "name": name,
                 "crew_key": hx(key),
-                "from_node": fn,
+                "from_node": from_node,
                 "envelope": hx(env),
                 "type": type_name,
                 "msg_id": f"{msg_id:016x}",
@@ -723,10 +831,11 @@ def gen_open_ok():
     case("duplicate_nonce_last_wins", f_ld(4, bytes(12)) + base, "text", msg_id, body)
 
     # body-level tolerance: authenticated plaintext in non-canonical but valid encodings
-    def body_case(name, type_name, plaintext, expected_body, n):
+    # (roster bodies are sealed and opened with from_node == node_num, spec 10)
+    def body_case(name, type_name, plaintext, expected_body, n, from_node=fn):
         n_ = det(f"open_ok/{n}", 12)
-        e, _ = seal_raw_body(key, fn, TYPES[type_name], plaintext, n_)
-        case(name, e, type_name, int.from_bytes(n_[:8], "big"), expected_body)
+        e, _ = seal_raw_body(key, from_node, TYPES[type_name], plaintext, n_)
+        case(name, e, type_name, int.from_bytes(n_[:8], "big"), expected_body, from_node)
 
     tb = {"sent_at_ms": TS, "text": "hi"}
     body_case("body_fields_reversed", "text", f_ld(2, b"hi") + f_varint(1, TS), tb, "b1")
@@ -743,7 +852,7 @@ def gen_open_ok():
               f_varint(1, TS) + f_ld(2, b""), {"sent_at_ms": TS, "receipts": [R(0, 0)]}, "b8")
     body_case("body_roster_fields_shuffled", "roster_announce",
               f_fixed32(4, 9) + f_ld(3, b"Zoe") + f_varint(1, TS) + f_ld(2, b"uid-zoe"),
-              {"sent_at_ms": TS, "uid": "uid-zoe", "display_name": "Zoe", "node_num": 9}, "b9")
+              {"sent_at_ms": TS, "uid": "uid-zoe", "display_name": "Zoe", "node_num": 9}, "b9", from_node=9)
     # "known" is per message (section 3.2 rule 5): roster's field number 4 is unknown in a TextBody
     # (3 was used until Draft 8, when TextBody gained reply_to = 3)
     body_case("body_text_roster_field_numbers_are_unknown", "text",
@@ -758,12 +867,12 @@ def gen_seal_errors():
     nonce = det("seal_errors/nonce", 12)
     out = []
 
-    def add(name, type_name, body, code, n=None):
+    def add(name, type_name, body, code, n=None, f=fn):
         out.append(
             {
                 "name": name,
                 "crew_key": hx(key),
-                "from_node": fn,
+                "from_node": f,
                 "nonce": hx(nonce if n is None else n),
                 "type": type_name,
                 "body": body_json(type_name, body),
@@ -781,11 +890,12 @@ def gen_seal_errors():
     add("text_timestamp_2pow42", "text", T("hi", 1 << 42), "invalidBody")
     add("receipts_empty_list", "receipts", {"sent_at_ms": TS, "receipts": []}, "invalidBody")
     add("receipts_11_entries", "receipts", {"sent_at_ms": TS, "receipts": [R(i + 1, i + 1) for i in range(11)]}, "invalidBody")
-    add("roster_uid_empty", "roster_announce", {"sent_at_ms": TS, "uid": "", "display_name": "n", "node_num": 1}, "invalidBody")
-    add("roster_uid_65_bytes", "roster_announce", {"sent_at_ms": TS, "uid": "u" * 65, "display_name": "n", "node_num": 1}, "invalidBody")
-    add("roster_name_empty", "roster_announce", {"sent_at_ms": TS, "uid": "u", "display_name": "", "node_num": 1}, "invalidBody")
-    add("roster_name_33_bytes", "roster_announce", {"sent_at_ms": TS, "uid": "u", "display_name": "n" * 33, "node_num": 1}, "invalidBody")
-    add("roster_node_num_zero", "roster_announce", {"sent_at_ms": TS, "uid": "u", "display_name": "n", "node_num": 0}, "invalidBody")
+    # roster cases seal with from_node == node_num (spec 10, Draft 9) so each isolates its own limit
+    add("roster_uid_empty", "roster_announce", {"sent_at_ms": TS, "uid": "", "display_name": "n", "node_num": 1}, "invalidBody", f=1)
+    add("roster_uid_65_bytes", "roster_announce", {"sent_at_ms": TS, "uid": "u" * 65, "display_name": "n", "node_num": 1}, "invalidBody", f=1)
+    add("roster_name_empty", "roster_announce", {"sent_at_ms": TS, "uid": "u", "display_name": "", "node_num": 1}, "invalidBody", f=1)
+    add("roster_name_33_bytes", "roster_announce", {"sent_at_ms": TS, "uid": "u", "display_name": "n" * 33, "node_num": 1}, "invalidBody", f=1)
+    add("roster_node_num_zero", "roster_announce", {"sent_at_ms": TS, "uid": "u", "display_name": "n", "node_num": 0}, "invalidBody", f=0)
     add("seal_nonce_11_bytes", "text", T("hello"), "badNonceLength", nonce[:11])
     add("seal_nonce_13_bytes", "text", T("hello"), "badNonceLength", nonce + b"\x00")
     add("seal_nonce_empty", "text", T("hello"), "badNonceLength", b"")
@@ -804,6 +914,7 @@ def gen_envelope():
     add_review_envelope(doc)
     add_draft2_envelope(doc)
     add_chat_ui_envelope(doc)
+    add_draft9_envelope(doc)
     assert_unique_names("envelope", [doc[k] for k in ("seal_open", "open_ok", "open_errors", "seal_errors")])
     verify_envelope(doc)
     return doc
@@ -1116,23 +1227,24 @@ class Collector:
                                     "type": type_name, "msg_id": f"{int.from_bytes(nonce[:8], 'big'):016x}",
                                     "body": body_json(type_name, body)})
 
-    def body_ok(self, name, type_name, pt, body, key=K1):
+    def body_ok(self, name, type_name, pt, body, key=K1, from_node=FN, env_suffix=b""):
         t = TYPES[type_name]
-        n, ct = sealed_ct(name, type_id=t, pt=pt, key=key)
+        n, ct = sealed_ct(name, type_id=t, pt=pt, key=key, from_node=from_node)
         kid = key_id(key)
-        env = fv(1) + ft(t) + (fk(struct.pack("<I", kid)) if kid else b"") + fnc(n) + fct(ct)
-        self.ok(name, env, type_name, body, n, key=key)
+        env = fv(1) + ft(t) + (fk(struct.pack("<I", kid)) if kid else b"") + fnc(n) + fct(ct) + env_suffix
+        self.ok(name, env, type_name, body, n, key=key, from_node=from_node)
 
     def err(self, name, env, code, key=K1, from_node=FN):
         self.doc["open_errors"].append(err_case(name, key, from_node, env, code))
 
-    def body_err(self, name, type_name, pt, code, from_node_seal=FN):
+    def body_err(self, name, type_name, pt, code, from_node_seal=None, from_node=FN, open_key=K1):
+        """Sealed under K1 and `from_node_seal` (default: `from_node`), opened with `open_key` and `from_node`."""
         t = TYPES[type_name]
-        n, ct = sealed_ct(name, type_id=t, pt=pt, from_node=from_node_seal)
-        self.err(name, fv(1) + ft(t) + fk(KID1_LE) + fnc(n) + fct(ct), code)
+        n, ct = sealed_ct(name, type_id=t, pt=pt, from_node=from_node if from_node_seal is None else from_node_seal)
+        self.err(name, fv(1) + ft(t) + fk(KID1_LE) + fnc(n) + fct(ct), code, key=open_key, from_node=from_node)
 
-    def seal_err(self, name, type_name, body, code, nonce=None, key=K1):
-        self.doc["seal_errors"].append({"name": name, "crew_key": hx(key), "from_node": FN,
+    def seal_err(self, name, type_name, body, code, nonce=None, key=K1, from_node=FN):
+        self.doc["seal_errors"].append({"name": name, "crew_key": hx(key), "from_node": from_node,
                                         "nonce": hx(rv_nonce(name) if nonce is None else nonce),
                                         "type": type_name, "body": body_json(type_name, body),
                                         "expect_error": code})
@@ -1148,7 +1260,8 @@ def add_review_envelope(doc):
     c.seal_open("text_nul_bom_noncharacter_kept", K1, FN, "text", T("a\u0000\ufeff\uffff\U0010ffff"))
     c.seal_open("text_nfd_not_normalised", K1, FN, "text", T("Cafe\u0301"))
     c.seal_open("text_c0_controls_allowed_in_text", K1, FN, "text", T("\u0001\u001b[0m\u007f"))
-    c.seal_open("roster_uid_64_and_name_32_bytes_multibyte", K1, FN, "roster_announce",
+    # Draft 9: sealed with from_node == node_num (spec 7 step 1); the plaintext is unchanged from Draft 8
+    c.seal_open("roster_uid_64_and_name_32_bytes_multibyte", K1, 0x80000000, "roster_announce",
                 {"sent_at_ms": TS, "uid": "\u00e9" * 32, "display_name": "\u65e5" * 10 + "xy", "node_num": 0x80000000})
     c.seal_open("receipts_ten_empty_entries", K1, FN, "receipts", {"sent_at_ms": TS, "receipts": [R(0, 0)] * 10})
     z4 = c.seal_open("key_id_with_two_leading_zero_bytes", KZ4, FN, "text", T("zero-padded key id"))
@@ -1164,16 +1277,17 @@ def add_review_envelope(doc):
     # seal_errors
     c.seal_err("text_161_bytes_two_byte_char_straddles_limit", "text", T("a" * 159 + "\u00e9"), "invalidBody")
     c.seal_err("text_161_bytes_four_byte_char_straddles_limit", "text", T("a" * 157 + "\U0001F600"), "invalidBody")
+    # roster seal errors use from_node == node_num (spec 10, Draft 9) so each isolates its own limit
     c.seal_err("roster_uid_65_bytes_multibyte", "roster_announce",
-               {"sent_at_ms": TS, "uid": "\u00e9" * 32 + "x", "display_name": "n", "node_num": 1}, "invalidBody")
+               {"sent_at_ms": TS, "uid": "\u00e9" * 32 + "x", "display_name": "n", "node_num": 1}, "invalidBody", from_node=1)
     c.seal_err("roster_name_33_bytes_multibyte", "roster_announce",
-               {"sent_at_ms": TS, "uid": "u", "display_name": "x" * 31 + "\u00e9", "node_num": 1}, "invalidBody")
+               {"sent_at_ms": TS, "uid": "u", "display_name": "x" * 31 + "\u00e9", "node_num": 1}, "invalidBody", from_node=1)
     c.seal_err("receipts_eleven_empty_entries", "receipts", {"sent_at_ms": TS, "receipts": [R(0, 0)] * 11}, "invalidBody")
     c.seal_err("roster_ts_negative", "roster_announce",
-               {"sent_at_ms": -1, "uid": "u", "display_name": "n", "node_num": 1}, "invalidBody")
+               {"sent_at_ms": -1, "uid": "u", "display_name": "n", "node_num": 1}, "invalidBody", from_node=1)
     c.seal_err("receipts_ts_2pow42", "receipts", {"sent_at_ms": 1 << 42, "receipts": [R(1, 1)]}, "invalidBody")
     c.seal_err("invalid_roster_wins_over_empty_nonce", "roster_announce",
-               {"sent_at_ms": TS, "uid": "u", "display_name": "n", "node_num": 0}, "invalidBody", nonce=b"")
+               {"sent_at_ms": TS, "uid": "u", "display_name": "n", "node_num": 0}, "invalidBody", nonce=b"", from_node=0)
     c.seal_err("seal_nonce_16_bytes", "text", TEXT_BODY, "badNonceLength", nonce=bytes(range(16)))
 
     # open_ok, envelope level
@@ -1234,13 +1348,14 @@ def add_review_envelope(doc):
               f_ld(2, tag(1, 5) + struct.pack("<I", 5)) + fv(TS) + f_ld(2, tag(2, 1) + struct.pack("<Q", 9)),
               {"sent_at_ms": TS, "receipts": [R(5, 0), R(0, 9)]})
     c.body_ok("body_duplicate_ts_last_wins_first_out_of_range", "text", fv(1 << 42) + f_ld(2, b"hi") + fv(TS), hi)
+    # roster bodies are opened with from_node == the node_num they carry (spec 10, Draft 9)
     c.body_ok("body_duplicate_node_num_last_wins_first_zero", "roster_announce",
               fv(TS) + f_ld(2, b"u") + f_ld(3, b"n") + tag(4, 5) + bytes(4) + tag(4, 5) + struct.pack("<I", 5),
-              {"sent_at_ms": TS, "uid": "u", "display_name": "n", "node_num": 5})
+              {"sent_at_ms": TS, "uid": "u", "display_name": "n", "node_num": 5}, from_node=5)
     c.body_ok("body_ts_ten_byte_non_minimal", "text", tag(1, 0) + vpad(TS, 10) + f_ld(2, b"hi"), hi)
     c.body_ok("body_explicit_zero_defaults", "roster_announce",
               fv(0) + f_ld(2, b"u") + f_ld(3, b"n") + tag(4, 5) + struct.pack("<I", 1),
-              {"sent_at_ms": 0, "uid": "u", "display_name": "n", "node_num": 1})
+              {"sent_at_ms": 0, "uid": "u", "display_name": "n", "node_num": 1}, from_node=1)
     c.body_ok("body_receipt_explicit_zero_fields", "receipts",
               fv(TS) + f_ld(2, tag(1, 5) + bytes(4) + tag(2, 1) + bytes(8)), {"sent_at_ms": TS, "receipts": [R(0, 0)]})
     c.body_ok("body_text_160_bytes_plus_unknown_padding", "text",
@@ -1278,7 +1393,9 @@ def add_review_envelope(doc):
     c.err("version_duplicate_last_invalid", CANON + fv(2), "unsupportedVersion")
     c.err("type_explicit_zero", fv(1) + ft(0) + REST, "unknownType")
     c.err("type_minus_one_as_ten_byte_varint", fv(1) + tag(2, 0) + varint((1 << 64) - 1) + REST, "unknownType")
-    c.err("type_duplicate_last_invalid", CANON + ft(4), "unknownType")
+    # Draft 9: a trailing type 4 is known (last wins) and reaches GCM under an AAD of type 4; type 5 keeps the intent
+    c.err("type_duplicate_last_invalid", CANON + ft(4), "authFailed")
+    c.err("type_duplicate_last_5", CANON + ft(5), "unknownType")
     c.err("nonce_present_empty", fv(1) + ft(1) + fk(KID1_LE) + fnc(b"") + fct(CB), "badNonceLength")
     c.err("nonce_duplicate_last_short", CANON + fnc(bytes(11)), "badNonceLength")
     c.err("key_id_explicit_zero", fv(1) + ft(1) + fk(bytes(4)) + fnc(NB) + fct(CB), "keyIdMismatch")
@@ -1296,7 +1413,9 @@ def add_review_envelope(doc):
     # open_errors, check order
     c.err("order_version_beats_type", fv(2) + ft(4) + REST, "unsupportedVersion")
     c.err("order_version_beats_all_later_checks", fv(2) + ft(0) + fk(b"\0\0\0\1") + fnc(b"\0") + fct(b"\0"), "unsupportedVersion")
-    c.err("order_type_beats_nonce", fv(1) + ft(4) + fk(KID1_LE) + fnc(bytes(11)) + fct(CB), "unknownType")
+    # Draft 9: type 4 is known, so the 11-byte nonce is what fails; type 5 keeps the check-order intent
+    c.err("order_type_beats_nonce", fv(1) + ft(4) + fk(KID1_LE) + fnc(bytes(11)) + fct(CB), "badNonceLength")
+    c.err("order_type_5_beats_nonce", fv(1) + ft(5) + fk(KID1_LE) + fnc(bytes(11)) + fct(CB), "unknownType")
     c.err("order_type_beats_key_id_and_ciphertext", fv(1) + ft(9) + fnc(rv_nonce("x")) + fct(b"\0"), "unknownType")
     c.err("order_nonce_beats_key_id", fv(1) + ft(1) + fk(b"\0\0\0\1") + fnc(bytes(13)) + fct(CB), "badNonceLength")
     c.err("order_nonce_beats_ciphertext", fv(1) + ft(1) + fk(KID1_LE), "badNonceLength")
@@ -1317,9 +1436,10 @@ def add_review_envelope(doc):
     c.body_err("body_five_byte_sequence", "text", fv(TS) + f_ld(2, b"\xf8\x88\x80\x80\x80"), "malformedBody")
     c.body_err("body_truncated_utf8_at_end_of_text", "text", fv(TS) + f_ld(2, b"ok\xe4\xbd"), "malformedBody")
     c.body_err("body_lone_continuation_byte", "text", fv(TS) + f_ld(2, b"\x80"), "malformedBody")
+    # roster open errors use from_node == the fixed32 node_num the body carries, 0 when it carries none (spec 10, Draft 9)
     c.body_err("body_invalid_utf8_display_name", "roster_announce",
-               fv(TS) + f_ld(2, b"u") + f_ld(3, b"n\xff") + tag(4, 5) + struct.pack("<I", 1), "malformedBody")
-    c.body_err("body_node_num_as_varint", "roster_announce", fv(TS) + f_ld(2, b"u") + f_ld(3, b"n") + tag(4, 0) + varint(1), "malformedBody")
+               fv(TS) + f_ld(2, b"u") + f_ld(3, b"n\xff") + tag(4, 5) + struct.pack("<I", 1), "malformedBody", from_node=1)
+    c.body_err("body_node_num_as_varint", "roster_announce", fv(TS) + f_ld(2, b"u") + f_ld(3, b"n") + tag(4, 0) + varint(1), "malformedBody", from_node=0)
     c.body_err("body_receipt_msg_id_as_varint", "receipts", fv(TS) + f_ld(2, tag(2, 0) + varint(1)), "malformedBody")
     c.body_err("body_receipt_from_node_as_fixed64", "receipts", fv(TS) + f_ld(2, tag(1, 1) + bytes(8)), "malformedBody")
     c.body_err("body_receipts_field_as_varint", "receipts", fv(TS) + tag(2, 0) + varint(1), "malformedBody")
@@ -1329,17 +1449,17 @@ def add_review_envelope(doc):
     c.body_err("body_end_group_wire_type", "text", fv(TS) + f_ld(2, b"hi") + bytes([0x7C]), "malformedBody")
     c.body_err("body_varint_11_bytes", "text", tag(1, 0) + b"\x81" + b"\x80" * 9 + b"\x00" + f_ld(2, b"hi"), "malformedBody")
     c.body_err("body_text_bytes_under_receipts_type", "receipts", fv(TS) + f_ld(2, b"hello"), "malformedBody")
-    c.body_err("body_text_bytes_under_roster_type", "roster_announce", fv(TS) + f_ld(2, b"hello"), "invalidBody")
+    c.body_err("body_text_bytes_under_roster_type", "roster_announce", fv(TS) + f_ld(2, b"hello"), "invalidBody", from_node=0)
     c.body_err("body_text_161_bytes_multibyte_tail", "text", fv(TS) + f_ld(2, b"a" * 159 + "\u00e9".encode()), "invalidBody")
     c.body_err("body_text_180_bytes_draft3_cap", "text", fv(TS) + f_ld(2, b"a" * 180), "invalidBody")
     c.body_err("body_uid_65_bytes_multibyte", "roster_announce",
-               fv(TS) + f_ld(2, "\u00e9".encode() * 32 + b"x") + f_ld(3, b"n") + tag(4, 5) + struct.pack("<I", 1), "invalidBody")
+               fv(TS) + f_ld(2, "\u00e9".encode() * 32 + b"x") + f_ld(3, b"n") + tag(4, 5) + struct.pack("<I", 1), "invalidBody", from_node=1)
     c.body_err("body_name_33_bytes_multibyte", "roster_announce",
-               fv(TS) + f_ld(2, b"u") + f_ld(3, b"x" * 31 + "\u00e9".encode()) + tag(4, 5) + struct.pack("<I", 1), "invalidBody")
+               fv(TS) + f_ld(2, b"u") + f_ld(3, b"x" * 31 + "\u00e9".encode()) + tag(4, 5) + struct.pack("<I", 1), "invalidBody", from_node=1)
     c.body_err("body_duplicate_ts_last_out_of_range", "text", fv(TS) + f_ld(2, b"hi") + fv(1 << 42), "invalidBody")
     c.body_err("body_ts_int64_min", "text", tag(1, 0) + varint(1 << 63) + f_ld(2, b"hi"), "invalidBody")
     c.body_err("body_receipts_eleven_empty_entries", "receipts", fv(TS) + f_ld(2, b"") * 11, "invalidBody")
-    c.body_err("body_roster_all_fields_absent", "roster_announce", b"\x48\x01", "invalidBody")
+    c.body_err("body_roster_all_fields_absent", "roster_announce", b"\x48\x01", "invalidBody", from_node=0)
 
 
 def add_draft2_envelope(doc):
@@ -1387,7 +1507,7 @@ def add_draft2_envelope(doc):
     # every occurrence of a known string field is UTF-8 checked, even one a later occurrence replaces
     c.body_err("body_duplicate_text_first_invalid_utf8", "text", fv(TS) + f_ld(2, b"\xff") + f_ld(2, b"hi"), "malformedBody")
     c.body_err("body_duplicate_uid_first_invalid_utf8", "roster_announce",
-               fv(TS) + f_ld(2, b"\xc3") + f_ld(2, b"u") + f_ld(3, b"n") + f_fixed32(4, 1), "malformedBody")
+               fv(TS) + f_ld(2, b"\xc3") + f_ld(2, b"u") + f_ld(3, b"n") + f_fixed32(4, 1), "malformedBody", from_node=1)
 
     # receipts: a list on the wire, duplicates valid and kept in order (spec 5)
     c.seal_open("receipts_duplicate_entries", K1, FN, "receipts",
@@ -1512,6 +1632,195 @@ def add_chat_ui_envelope(doc):
     c.body_err("body_receipts_reads_11_same_pair_across_lists", "receipts",
                fv(TS) + f_ld(2, enc_receipt(A)) * 6 + ref(A) * 5, "invalidBody")
     c.body_err("body_reply_to_wire_type_1", "text", fv(TS) + f_ld(2, b"hi") + f_fixed64(3, 5), "malformedBody")
+
+
+def add_draft9_envelope(doc):
+    """Draft 9: EventBody (type 4, spec 5, 6.2, 10) and the roster `node_num == fromNode` check (spec 7, 11).
+
+    Case names and bodies largely follow the spec adversary's proposals (scratch folder spec-adversary-draft9);
+    every expectation here is written by hand from the spec and then checked against the oracle above.
+    """
+    c = Collector(doc)
+    E = lambda kind, ref="", code=0, eta_min=0, ts=TS: {"sent_at_ms": ts, "kind": kind, "ref": ref, "code": code, "eta_min": eta_min}
+    PIN, POI = "pin:7f3a9c2e", "poi:stage-main"
+    ref = lambda s: f_ld(3, s if isinstance(s, bytes) else s.encode())
+    kind = lambda k: f_varint(2, k)
+    code = lambda v: f_varint(4, v)
+    eta = lambda v: f_varint(5, v)
+    going = fv(TS) + kind(GOING) + ref("pin:abc")  # the canonical minimal GOING body used by the open cases
+
+    # seal_open: one valid case per kind and field, the two worst cases of section 6.2, boundaries of `ref`
+    c.seal_open("event_going_poi_eta", K1, FN, "event", E(GOING, POI, eta_min=30))
+    c.seal_open("event_maybe_pin", K2, 0x0A0B0C0D, "event", E(MAYBE, PIN))
+    c.seal_open("event_here", K3, 42, "event", E(HERE, PIN))
+    c.seal_open("event_checked_in", K1, FN, "event", E(CHECKED_IN, "poi:gate-b"))
+    c.seal_open("event_cleared", K2, 1, "event", E(CLEARED, PIN))
+    c.seal_open("event_message_code_only", K1, FN, "event", E(MESSAGE, code=7))
+    c.seal_open("event_message_with_ref", K3, FN, "event", E(MESSAGE, POI, code=12))
+    c.seal_open("event_sharing_paused", K1, FN, "event", E(SHARING_PAUSED))
+    c.seal_open("event_sharing_resumed", K4, 0xDEADBEEF, "event", E(SHARING_RESUMED))
+    w151 = c.seal_open("event_going_ref96_eta1440", K1, FN, "event", E(GOING, "a" * MAX_REF_BYTES, eta_min=MAX_EVENT_ETA_MIN))
+    w152 = c.seal_open("event_message_code65535_ref96", K1, FN, "event", E(MESSAGE, "r" * MAX_REF_BYTES, code=MAX_PREMADE_CODE))
+    m96 = c.seal_open("event_ref_multibyte_96", K2, FN, "event", E(HERE, "é" * 48))
+    # section 6.2: plaintext 110 / 111, ciphertext 126 / 127 (one-byte length), envelope 151 / 152
+    assert (w151["envelope_length"], len(w151["body_plaintext"]) // 2, len(w151["ciphertext"]) // 2) == (151, 110, 126)
+    assert (w152["envelope_length"], len(w152["body_plaintext"]) // 2, len(w152["ciphertext"]) // 2) == (152, 111, 127)
+    assert w151["envelope"][46:50] == "2a7e" and w152["envelope"][46:50] == "2a7f"  # one-byte length at offset 23
+    assert len(m96["body"]["ref"].encode()) == MAX_REF_BYTES and m96["envelope_length"] == 148
+    # from the adversary: minimal bodies, eta_min and ref boundaries, key_id 0, maxima of from_node and sent_at_ms
+    sizes = {}
+    sizes[59] = c.seal_open("event_going_min", K1, FN, "event", E(GOING, "pin:abc"))
+    sizes[61] = c.seal_open("event_going_with_eta", K1, FN, "event", E(GOING, "pin:abc", eta_min=30))
+    c.seal_open("event_going_eta_1", K1, FN, "event", E(GOING, "pin:abc", eta_min=1))
+    sizes[62] = c.seal_open("event_going_eta_1440", K1, FN, "event", E(GOING, "pin:abc", eta_min=MAX_EVENT_ETA_MIN))
+    c.seal_open("event_message_ref_and_code_1", K1, FN, "event", E(MESSAGE, "pin:abc", code=1))
+    sizes[43] = c.seal_open("event_sharing_paused_ts_zero_min", K1, FN, "event", E(SHARING_PAUSED, ts=0))
+    assert sizes[43]["body_plaintext"] == "1007" and len(sizes[43]["ciphertext"]) // 2 == 18
+    c.seal_open("event_maybe_ref_c1_control_allowed", K1, FN, "event", E(MAYBE, "a\u0085b"))
+    c.seal_open("event_going_ref_space_and_tilde_boundary", K1, FN, "event", E(GOING, " ~"))
+    sizes[148] = c.seal_open("event_here_ref_96_bytes_three_byte_chars", K1, FN, "event", E(HERE, "日" * 32))
+    c.seal_open("event_checked_in_ref_bom_and_noncharacter_kept", K1, FN, "event", E(CHECKED_IN, "﻿x￿"))
+    c.seal_open("event_cleared_ref_96_bytes_24_emoji", K1, FN, "event", E(CLEARED, "\U0001F600" * 24))
+    c.seal_open("event_ts_max", K1, FN, "event", E(GOING, "pin:abc", ts=TS_MAX))
+    sizes[54] = c.seal_open("event_going_key_id_zero", K0, FN, "event", E(GOING, "pin:abc"))
+    sizes[50] = c.seal_open("event_sharing_paused_from_node_max_ts_max", K2, 0xFFFFFFFF, "event", E(SHARING_PAUSED, ts=TS_MAX))
+    for n, case in sizes.items():
+        assert case["envelope_length"] == n, (case["name"], case["envelope_length"], n)
+    assert sizes[54]["envelope"].startswith("0801100422") and sizes[50]["aad"] == "0104010bbc67ffffffff"
+
+    # seal_errors: section 5 limits and presence rules, kind 0 and 9, check order against the nonce, roster mismatch
+    c.seal_err("event_kind_zero", "event", E(0, "pin:abc"), "invalidBody")
+    c.seal_err("event_kind_9", "event", E(9, "pin:abc"), "invalidBody")
+    c.seal_err("event_going_no_ref", "event", E(GOING), "invalidBody")
+    c.seal_err("event_going_with_code", "event", E(GOING, "pin:abc", code=7), "invalidBody")
+    c.seal_err("event_going_eta_1441", "event", E(GOING, "pin:abc", eta_min=MAX_EVENT_ETA_MIN + 1), "invalidBody")
+    c.seal_err("event_ref_97_bytes", "event", E(GOING, "a" * 97), "invalidBody")
+    c.seal_err("event_ref_97_bytes_multibyte_tail", "event", E(GOING, "a" * 95 + "é"), "invalidBody")
+    c.seal_err("event_ref_33_three_byte_chars_99_bytes", "event", E(HERE, "日" * 33), "invalidBody")
+    c.seal_err("event_ref_control_nul", "event", E(GOING, "pin:\u0000"), "invalidBody")
+    c.seal_err("event_ref_control_tab", "event", E(GOING, "pin:\tabc"), "invalidBody")
+    c.seal_err("event_ref_control_newline", "event", E(GOING, "pin:\nabc"), "invalidBody")
+    c.seal_err("event_ref_control_unit_separator_u001f", "event", E(GOING, "pin:\u001fabc"), "invalidBody")
+    c.seal_err("event_ref_control_del", "event", E(GOING, "pin:\u007f"), "invalidBody")
+    c.seal_err("event_here_with_eta", "event", E(HERE, "pin:abc", eta_min=30), "invalidBody")
+    c.seal_err("event_maybe_with_eta", "event", E(MAYBE, "pin:abc", eta_min=1), "invalidBody")
+    c.seal_err("event_checked_in_with_code", "event", E(CHECKED_IN, "pin:abc", code=1), "invalidBody")
+    c.seal_err("event_cleared_no_ref", "event", E(CLEARED), "invalidBody")
+    c.seal_err("event_message_code_zero", "event", E(MESSAGE, "pin:abc"), "invalidBody")
+    c.seal_err("event_message_no_code_no_ref", "event", E(MESSAGE), "invalidBody")
+    c.seal_err("event_message_code_65536", "event", E(MESSAGE, code=MAX_PREMADE_CODE + 1), "invalidBody")
+    c.seal_err("event_message_with_eta", "event", E(MESSAGE, code=7, eta_min=30), "invalidBody")
+    c.seal_err("event_sharing_paused_with_ref", "event", E(SHARING_PAUSED, "a"), "invalidBody")
+    c.seal_err("event_sharing_resumed_with_code", "event", E(SHARING_RESUMED, code=1), "invalidBody")
+    c.seal_err("event_sharing_resumed_with_eta", "event", E(SHARING_RESUMED, eta_min=1), "invalidBody")
+    c.seal_err("event_ts_2pow42", "event", E(SHARING_PAUSED, ts=1 << 42), "invalidBody")
+    c.seal_err("event_ts_negative", "event", E(SHARING_PAUSED, ts=-1), "invalidBody")
+    c.seal_err("event_invalid_body_wins_over_empty_nonce", "event", E(0, "pin:abc"), "invalidBody", nonce=b"")
+    c.seal_err("event_eta_1441_wins_over_11_byte_nonce", "event", E(GOING, "pin:abc", eta_min=1441), "invalidBody",
+               nonce=rv_nonce("event_eta_1441_wins_over_11_byte_nonce")[:11])
+    c.seal_err("event_valid_body_11_byte_nonce", "event", E(GOING, "pin:abc"), "badNonceLength",
+               nonce=rv_nonce("event_valid_body_11_byte_nonce")[:11])
+    roster = lambda node_num, uid="u": {"sent_at_ms": TS, "uid": uid, "display_name": "n", "node_num": node_num}
+    c.seal_err("roster_node_num_not_from_node", "roster_announce", roster(FN + 1), "invalidBody")
+    c.seal_err("roster_node_num_differs_and_uid_65_bytes", "roster_announce", roster(1, "u" * 65), "invalidBody")
+    c.seal_err("roster_node_num_differs_wins_over_empty_nonce", "roster_announce", roster(1), "invalidBody", nonce=b"")
+
+    # open_ok (named body_* like every authenticated body-level case of this file): non-canonical event encodings (spec 3.2 rules 1, 6, 7; presence by value, spec 5)
+    going_body = E(GOING, "pin:abc")
+    c.body_ok("body_event_kind_non_minimal_varint", "event", fv(TS) + tag(2, 0) + vpad(GOING, 2) + ref("pin:abc"), going_body)
+    c.body_ok("body_event_kind_ten_byte_varint", "event", fv(TS) + tag(2, 0) + vpad(HERE, 10) + ref("pin:abc"), E(HERE, "pin:abc"))
+    c.body_ok("body_event_kind_first_zero_last_valid", "event", fv(TS) + kind(0) + kind(GOING) + ref("pin:abc"), going_body)
+    c.body_ok("body_event_kind_repeated_last_wins_going", "event", fv(TS) + kind(SHARING_PAUSED) + kind(GOING) + ref("pin:abc"), going_body)
+    c.body_ok("body_event_fields_reversed", "event", eta(30) + ref("pin:abc") + kind(GOING) + fv(TS), E(GOING, "pin:abc", eta_min=30))
+    c.body_ok("body_event_fields_shuffled", "event", code(9) + fv(TS) + ref("pin:abc") + kind(MESSAGE), E(MESSAGE, "pin:abc", code=9))
+    c.body_ok("body_event_ts_omitted_means_zero", "event", kind(GOING) + ref("pin:abc"), E(GOING, "pin:abc", ts=0))
+    c.body_ok("body_event_ts_ten_byte_non_minimal", "event", tag(1, 0) + vpad(TS, 10) + kind(GOING) + ref("pin:abc"), going_body)
+    c.body_ok("body_event_unknown_field_6_varint_skipped", "event", going + f_varint(6, 1), going_body)
+    c.body_ok("body_event_unknown_ld_field_7_invalid_utf8_skipped", "event", going + f_ld(7, b"\xff"), going_body)
+    c.body_ok("body_event_unknown_fixed_fields_skipped", "event", f_fixed64(9, 0x0102030405060708) + going + f_fixed32(10, 0xCAFEBABE), going_body)
+    c.body_ok("body_event_going_explicit_zero_code_is_absent", "event", going + code(0), going_body)
+    c.body_ok("body_event_here_explicit_zero_eta_min_is_absent", "event", fv(TS) + kind(HERE) + ref("pin:abc") + eta(0), E(HERE, "pin:abc"))
+    c.body_ok("body_event_message_explicit_empty_ref_is_absent", "event", fv(TS) + kind(MESSAGE) + ref("") + code(7), E(MESSAGE, code=7))
+    c.body_ok("body_event_sharing_paused_explicit_zero_fields", "event", fv(TS) + kind(SHARING_PAUSED) + ref("") + code(0) + eta(0),
+              E(SHARING_PAUSED))
+    # limits apply to the last occurrence (rule 7); UTF-8 is checked on every occurrence (rule 10, open_errors below)
+    c.body_ok("body_event_ref_repeated_first_control_char_last_valid", "event", fv(TS) + kind(GOING) + ref("\x00") + ref("pin:abc"), going_body)
+    c.body_ok("body_event_ref_repeated_first_97_bytes_last_96", "event", fv(TS) + kind(GOING) + ref("a" * 97) + ref("a" * 96),
+              E(GOING, "a" * 96))
+    c.body_ok("body_event_eta_min_repeated_first_1441_last_30", "event", going + eta(1441) + eta(30), E(GOING, "pin:abc", eta_min=30))
+    c.body_ok("body_event_code_repeated_first_65536_last_7", "event", fv(TS) + kind(MESSAGE) + code(65536) + code(7), E(MESSAGE, code=7))
+    c.body_ok("body_event_code_non_minimal_ten_byte_varint", "event", fv(TS) + kind(MESSAGE) + tag(4, 0) + vpad(7, 10), E(MESSAGE, code=7))
+    # Open enforces no size limit (rule 12): a 59-byte event envelope padded to 262 with an unknown field 6
+    c.body_ok("body_event_envelope_padded_over_212_bytes_opens", "event", going, going_body, env_suffix=f_ld(6, bytes(200)))
+    assert len(doc["open_ok"][-1]["envelope"]) // 2 == 262
+    c.body_ok("body_roster_node_num_last_occurrence_matches_from_node", "roster_announce",
+              fv(TS) + f_ld(2, b"u") + f_ld(3, b"n") + f_fixed32(4, 10) + f_fixed32(4, FN), roster(FN))
+
+    # open_errors: type 4 at the envelope checks, then every section 5 fault from the wire, malformed before invalid
+    c.body_err("body_event_empty_body_ciphertext_16_bytes", "event", b"", "ciphertextTooShort")
+    c.body_err("body_event_wrong_from_node", "event", going, "authFailed", from_node_seal=FN, from_node=FN + 1)
+    c.body_err("body_event_key_id_mismatch", "event", going, "keyIdMismatch", open_key=K2)
+    c.body_err("body_event_kind_absent", "event", fv(TS) + ref("pin:abc"), "invalidBody")
+    c.body_err("body_event_kind_explicit_zero", "event", fv(TS) + kind(0) + ref("pin:abc"), "invalidBody")
+    c.body_err("body_event_kind_9", "event", fv(TS) + kind(9) + ref("pin:abc"), "invalidBody")
+    c.body_err("body_event_kind_2pow32_plus_1_not_truncated_to_going", "event", fv(TS) + kind((1 << 32) + 1) + ref("pin:abc"), "invalidBody")
+    c.body_err("body_event_kind_minus_one_as_ten_byte_varint", "event", fv(TS) + kind((1 << 64) - 1) + ref("pin:abc"), "invalidBody")
+    c.body_err("body_event_kind_repeated_last_zero", "event", fv(TS) + kind(GOING) + kind(0) + ref("pin:abc"), "invalidBody")
+    c.body_err("body_event_kind_repeated_last_wins_paused_with_ref", "event", going + kind(SHARING_PAUSED), "invalidBody")
+    c.body_err("body_event_kind_as_fixed32", "event", fv(TS) + f_fixed32(2, 1) + ref("pin:abc"), "malformedBody")
+    c.body_err("body_event_kind_as_length_delimited", "event", fv(TS) + f_ld(2, b"\x01") + ref("pin:abc"), "malformedBody")
+    c.body_err("body_event_going_no_ref", "event", fv(TS) + kind(GOING), "invalidBody")
+    c.body_err("body_event_going_empty_ref_present", "event", fv(TS) + kind(GOING) + ref(""), "invalidBody")
+    c.body_err("body_event_going_ref_repeated_last_empty", "event", going + ref(""), "invalidBody")
+    c.body_err("body_event_going_with_code", "event", going + code(7), "invalidBody")
+    c.body_err("body_event_going_code_2pow32_not_truncated_to_zero", "event", going + code(1 << 32), "invalidBody")
+    c.body_err("body_event_going_eta_1441", "event", going + eta(1441), "invalidBody")
+    c.body_err("body_event_eta_min_2pow32_plus_100_not_truncated", "event", going + eta((1 << 32) + 100), "invalidBody")
+    c.body_err("body_event_eta_min_ten_byte_max", "event", going + eta((1 << 64) - 1), "invalidBody")
+    c.body_err("body_event_here_with_eta", "event", fv(TS) + kind(HERE) + ref("pin:abc") + eta(30), "invalidBody")
+    c.body_err("body_event_message_no_code", "event", fv(TS) + kind(MESSAGE) + ref("pin:abc"), "invalidBody")
+    c.body_err("body_event_message_code_explicit_zero", "event", fv(TS) + kind(MESSAGE) + ref("pin:abc") + code(0), "invalidBody")
+    c.body_err("body_event_message_code_65536", "event", fv(TS) + kind(MESSAGE) + code(65536), "invalidBody")
+    c.body_err("body_event_message_code_2pow32_plus_1_not_truncated", "event", fv(TS) + kind(MESSAGE) + code((1 << 32) + 1), "invalidBody")
+    c.body_err("body_event_message_with_eta", "event", fv(TS) + kind(MESSAGE) + code(7) + eta(30), "invalidBody")
+    c.body_err("body_event_sharing_paused_with_ref", "event", fv(TS) + kind(SHARING_PAUSED) + ref("a"), "invalidBody")
+    c.body_err("body_event_sharing_resumed_with_code", "event", fv(TS) + kind(SHARING_RESUMED) + code(1), "invalidBody")
+    c.body_err("body_event_sharing_resumed_with_eta", "event", fv(TS) + kind(SHARING_RESUMED) + eta(1), "invalidBody")
+    c.body_err("body_event_ts_2pow42", "event", fv(1 << 42) + kind(SHARING_PAUSED), "invalidBody")
+    c.body_err("body_event_ts_negative_ten_byte_varint", "event", fv((1 << 64) - 1) + kind(SHARING_PAUSED), "invalidBody")
+    c.body_err("body_event_ref_97_bytes", "event", fv(TS) + kind(GOING) + ref("a" * 97), "invalidBody")
+    c.body_err("body_event_ref_control_nul", "event", fv(TS) + kind(GOING) + ref("\x00"), "invalidBody")
+    c.body_err("body_event_ref_control_tab", "event", fv(TS) + kind(GOING) + ref("a\tb"), "invalidBody")
+    c.body_err("body_event_ref_control_newline", "event", fv(TS) + kind(GOING) + ref("a\nb"), "invalidBody")
+    c.body_err("body_event_ref_control_unit_separator_u001f", "event", fv(TS) + kind(GOING) + ref("\x1f"), "invalidBody")
+    c.body_err("body_event_ref_control_del", "event", fv(TS) + kind(GOING) + ref("\x7f"), "invalidBody")
+    c.body_err("body_event_ref_invalid_utf8", "event", fv(TS) + kind(GOING) + ref(b"\xff"), "malformedBody")
+    c.body_err("body_event_ref_overlong_utf8", "event", fv(TS) + kind(GOING) + ref(b"\xc0\xaf"), "malformedBody")
+    c.body_err("body_event_ref_surrogate_utf8", "event", fv(TS) + kind(GOING) + ref(b"\xed\xa0\x80"), "malformedBody")
+    c.body_err("body_event_ref_97_bytes_and_invalid_utf8_is_malformed", "event", fv(TS) + kind(GOING) + ref(b"a" * 96 + b"\xff"), "malformedBody")
+    c.body_err("body_event_ref_control_char_and_invalid_utf8_is_malformed", "event", fv(TS) + kind(GOING) + ref(b"\x00\xff"), "malformedBody")
+    c.body_err("body_event_kind_zero_and_invalid_utf8_ref_is_malformed", "event", fv(TS) + kind(0) + ref(b"\xff"), "malformedBody")
+    c.body_err("body_event_sharing_paused_invalid_utf8_ref_is_malformed", "event", fv(TS) + kind(SHARING_PAUSED) + ref(b"\xff"), "malformedBody")
+    c.body_err("body_event_ref_repeated_first_invalid_utf8_last_valid", "event", fv(TS) + kind(GOING) + ref(b"\xff") + ref("pin:abc"), "malformedBody")
+    c.body_err("body_event_ref_as_varint", "event", fv(TS) + kind(GOING) + f_varint(3, 1), "malformedBody")
+    c.body_err("body_event_code_as_length_delimited", "event", fv(TS) + kind(MESSAGE) + f_ld(4, b"\x07"), "malformedBody")
+    c.body_err("body_event_eta_min_as_fixed64", "event", going + f_fixed64(5, 30), "malformedBody")
+    c.body_err("body_event_truncated_inside_ref", "event", fv(TS) + kind(GOING) + tag(3, 2) + varint(7) + b"pin", "malformedBody")
+    c.body_err("body_event_group_wire_type_unknown_field", "event", going + bytes([(6 << 3) | 3, (6 << 3) | 4]), "malformedBody")
+    # "known" is per message (rule 5): the other bodies' field 2 is length-delimited, an event's is a varint
+    c.body_err("body_text_bytes_under_event_type", "event", enc_text({"sent_at_ms": TS, "text": "Hello, crew!"}), "malformedBody")
+    c.body_err("body_roster_bytes_under_event_type", "event", enc_roster(roster(FN)), "malformedBody")
+    c.body_err("body_receipts_bytes_under_event_type", "event", fv(TS) + f_ld(2, b""), "malformedBody")
+    c.body_err("body_event_bytes_under_text_type", "text", going, "malformedBody")
+    c.body_err("body_event_bytes_under_receipts_type", "receipts", going, "malformedBody")
+    c.body_err("body_event_bytes_under_roster_type", "roster_announce", going, "malformedBody", from_node=0)
+    # roster check 9: node_num must equal the fromNode Open is given; encoding (check 7) is checked first
+    c.body_err("body_roster_node_num_not_from_node", "roster_announce", enc_roster(roster(10)), "invalidBody")
+    c.body_err("body_roster_node_num_differs_and_uid_65_bytes_open", "roster_announce", enc_roster(roster(10, "a" * 65)), "invalidBody")
+    c.body_err("body_roster_node_num_differs_and_invalid_utf8_uid_is_malformed", "roster_announce",
+               fv(TS) + f_ld(2, b"\xff") + f_ld(3, b"n") + f_fixed32(4, 10), "malformedBody")
+    c.body_err("body_roster_node_num_repeated_last_differs_from_from_node", "roster_announce",
+               fv(TS) + f_ld(2, b"u") + f_ld(3, b"n") + f_fixed32(4, FN) + f_fixed32(4, 10), "invalidBody")
 
 
 def add_review_qr(doc):

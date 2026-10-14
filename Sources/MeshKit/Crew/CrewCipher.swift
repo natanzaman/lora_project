@@ -26,6 +26,12 @@ public struct CrewCipher: Sendable {
     public static let maxReceipts = 10
     public static let maxUidBytes = 64
     public static let maxDisplayNameBytes = 32
+    /// `MAX_REF_BYTES` (spec 5): the largest event `ref`.
+    public static let maxRefBytes = 96
+    /// `MAX_PREMADE_CODE` (spec 5): the largest premade message id.
+    public static let maxPremadeCode: UInt32 = 65535
+    /// `MAX_EVENT_ETA_MIN` (spec 5): 24 h, the largest `eta_min`.
+    public static let maxEventEtaMin: UInt32 = 1440
 
     static let version: UInt8 = 1
     static let nonceLength = 12
@@ -49,7 +55,8 @@ public struct CrewCipher: Sendable {
     /// production use. An explicit 12-byte `nonce` exists for test vectors
     /// only: reusing a nonce under one key breaks AES-GCM.
     public func seal(_ body: EnvelopeBody, fromNode: UInt32, nonce: Data? = nil) throws -> Data {
-        try body.validate()
+        // Step 1: every body limit, including the roster `node_num == fromNode` rule.
+        try body.validate(fromNode: fromNode)
 
         let nonceBytes: Data
         if let nonce {
@@ -99,7 +106,7 @@ public struct CrewCipher: Sendable {
         // 1. Version and parse (spec 3.3): `unsupportedVersion` or `malformed`.
         let parsed = try ParsedEnvelope.parse(Array(envelope))
         // 2. Type, compared as the full 64-bit value.
-        guard parsed.type >= 1, parsed.type <= 3 else { throw EnvelopeError.unknownType }
+        guard parsed.type >= 1, parsed.type <= 4 else { throw EnvelopeError.unknownType }
         // 3. Nonce length.
         guard parsed.nonce.count == Self.nonceLength else { throw EnvelopeError.badNonceLength }
         // 4. Key id (absent decodes as 0).
@@ -122,15 +129,19 @@ public struct CrewCipher: Sendable {
             throw EnvelopeError.authFailed
         }
 
-        // 7. Body parse.
+        // 7. Body parse. Only a wire violation is malformedBody; an event whose
+        // `kind`, `code` or `eta_min` the model cannot hold is already invalidBody
+        // (check 8), which the parser reports only after the whole body parsed.
         let body: EnvelopeBody
         do {
             body = try Self.parseBody(type: type, Array(plaintext))
+        } catch let e as EnvelopeError {
+            throw e
         } catch {
             throw EnvelopeError.malformedBody
         }
-        // 8. Limits.
-        try body.validate()
+        // 8 and 9. Limits, including the roster `node_num == fromNode` rule.
+        try body.validate(fromNode: fromNode)
 
         var msgId: UInt64 = 0
         for b in parsed.nonce[0..<8] { msgId = (msgId << 8) | UInt64(b) }
@@ -144,6 +155,7 @@ public struct CrewCipher: Sendable {
         case .text: return .text
         case .receipts: return .receipts
         case .rosterAnnounce: return .rosterAnnounce
+        case .event: return .event
         }
     }
 
@@ -183,6 +195,15 @@ public struct CrewCipher: Sendable {
                 m.uid = b.uid
                 m.displayName = b.displayName
                 m.nodeNum = b.nodeNum
+                return try m.serializedData()
+            case .event(let b):
+                var m = FestyMesh_EventBody()
+                m.sentAtMs = b.sentAtMs
+                m.kind = FestyMesh_EventKind(rawValue: Int(b.kind.rawValue)) ?? .unspecified
+                // Presence is by value (spec 5): nil and "" / 0 both leave the field out.
+                m.ref = b.ref ?? ""
+                m.code = b.code ?? 0
+                m.etaMin = b.etaMin ?? 0
                 return try m.serializedData()
             }
         } catch {
@@ -243,6 +264,32 @@ public struct CrewCipher: Sendable {
                 }
             }
             return .rosterAnnounce(b)
+        case .event:
+            var b = EventMessage()
+            // Raw 64-bit values until the end (rule 9): a value above 32 bits is out of
+            // range, never truncated, and it is reported only after every wire rule held.
+            var kind: UInt64 = 0, code: UInt64 = 0, eta: UInt64 = 0
+            while let f = try r.nextField() {
+                switch (f.number, f.value) {
+                case (1, .varint(let v)): b.sentAtMs = Int64(bitPattern: v)
+                case (2, .varint(let v)): kind = v
+                case (3, .bytes(let s)): b.ref = try WireReader.utf8String(s)
+                case (4, .varint(let v)): code = v
+                case (5, .varint(let v)): eta = v
+                case (1, _), (2, _), (3, _), (4, _), (5, _): throw WireViolation(.wireTypeMismatch)
+                default: break
+                }
+            }
+            // 0 (absent) and anything above 8 have no case: invalidBody, not unknownType (spec 5).
+            guard kind <= UInt64(UInt32.max), let k = EventKind(rawValue: UInt32(kind)) else {
+                throw EnvelopeError.invalidBody
+            }
+            guard code <= UInt64(UInt32.max), eta <= UInt64(UInt32.max) else { throw EnvelopeError.invalidBody }
+            b.kind = k
+            if b.ref == "" { b.ref = nil }
+            b.code = code == 0 ? nil : UInt32(code)
+            b.etaMin = eta == 0 ? nil : UInt32(eta)
+            return .event(b)
         default:
             // Unreachable: open checks the type first.
             throw WireViolation(.wireTypeMismatch)

@@ -294,6 +294,8 @@ enum CLIFormat {
             return "crew receipts from \(nodeId(from)) " + entries.joined(separator: ", ")
         case .rosterAnnounce:
             return "crew roster announce from \(nodeId(from))"
+        case .event(let e):
+            return "crew event from \(nodeId(from)) msg \(msgId(opened.msgId)) kind \(e.kind.rawValue)"
         }
     }
 
