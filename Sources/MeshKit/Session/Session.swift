@@ -105,6 +105,10 @@ public actor Session: PacketSender {
         var wantAck: Bool
         var sentAtMs: Int64
         var handedToNode = false
+        /// A `Routing` failure came before the node took it: its result was `.failed`, and it waits
+        /// only for its QueueStatus, whose outcome still reaches the sender (spec 11; N69): a refusal as
+        /// `.rejectedByNode`, res 7 as `.tooLarge` (permanent, spec 6.3); res 0 adds nothing.
+        var routingFailed = false
     }
 
     /// Oldest first, so the cap can drop from the front.
@@ -147,8 +151,17 @@ public actor Session: PacketSender {
     private var probeTimer: Task<Void, Never>?
     /// Bumped whenever the probe timer is armed or cancelled, so a timer that already fired is ignored.
     private var probeTimerToken = 0
-    /// Probes written in the current stuck spell; picks the next wait (`queueProbeDelayMs`).
+    /// Probes written in the current stall; picks the next wait (`queueProbeDelayMs`). A stall ends
+    /// only when a waiter is written or a QueueStatus leaves room above every waiter's reserve
+    /// (`restartProbeBackoff`), not when the line empties: with the 30 s wait for a slot every waiter
+    /// of a long stall times out and its sender queues again, and the backoff must still reach 60 s.
     private var probeStep = 0
+    /// When the next probe of the current stall is due, kept while the line is empty between two
+    /// waiters; nil: computed from `probeStep` when the queue next looks stuck.
+    private var probeDueAtMs: Int64?
+    /// The highest reserve of the waiters seen stuck in the current stall (what "room" means for a
+    /// QueueStatus that arrives while nobody waits).
+    private var probeStallReserve = 0
     /// The probe written and not answered yet by a QueueStatus of any id, nor expired. At most one.
     private var probeAwaitingAnswer: Int?
     private var probeAnswerTimer: Task<Void, Never>?
@@ -829,25 +842,33 @@ public actor Session: PacketSender {
     }
 
     /// Re-checks the probe after anything that changes the waiters, `freeSlots`, the unanswered
-    /// writes or the link. Stuck and nothing awaits a QueueStatus: the probe timer runs, from now, so
-    /// the condition has held for the whole wait. Stuck while an answer is due (a write's or the
-    /// probe's): paused, the answer or its expiry re-checks. Not stuck (a waiter got room, none is
-    /// left, the link is not ready): the backoff starts over. Never writes; only the timer does.
+    /// writes or the link. Stuck and nothing awaits a QueueStatus: the probe timer runs, from now
+    /// (the condition has held for the whole wait), or for the time kept from earlier in this stall.
+    /// Stuck while an answer is due (a write's or the probe's): paused, and the answer or its expiry
+    /// re-checks with a fresh wait. Not stuck (a waiter got room, none is left, a wake is in flight):
+    /// the timer stops but the stall's backoff stays; a new link or handshake starts it over
+    /// (`stopQueueProbe`), and so does the end of the stall (`restartProbeBackoff`). Never writes;
+    /// only the timer does.
     private func updateQueueProbe() {
         guard queueLooksStuck else {
-            probeStep = 0
             cancelProbeTimer()
             return
         }
+        probeStallReserve = max(probeStallReserve, slotWaiters.map(\.reserve).max() ?? 0)
         guard unanswered.isEmpty, probeAwaitingAnswer == nil else {
             cancelProbeTimer()
+            probeDueAtMs = nil
             armUnansweredExpiry()  // the writes we wait on must expire even if no waiter armed it
             return
         }
-        guard probeTimer == nil, let delay = config.queueProbeDelayMs(step: probeStep) else { return }
+        guard probeTimer == nil else { return }
+        if probeDueAtMs == nil {
+            guard let delay = config.queueProbeDelayMs(step: probeStep) else { return }
+            probeDueAtMs = clock.nowMs() + delay
+        }
+        guard let due = probeDueAtMs else { return }  // fixed now, not when the task first runs
         probeTimerToken += 1
         let token = probeTimerToken
-        let due = clock.nowMs() + delay  // fixed now, not when the task first runs
         probeTimer = Task { [weak self, clock] in
             do { try await clock.sleep(forMs: due - clock.nowMs()) } catch { return }
             await self?.queueProbeDue(token: token)
@@ -880,21 +901,24 @@ public actor Session: PacketSender {
         probeSerial += 1
         let serial = probeSerial
         probeStep += 1
+        probeDueAtMs = nil
+        // Before the write: its answer can be handled while `transport.send` is still returning.
         probeAwaitingAnswer = serial
         let due = clock.nowMs() + config.unansweredWriteExpiryMs
         probeAnswerTimer = Task { [weak self, clock] in
             do { try await clock.sleep(forMs: due - clock.nowMs()) } catch { return }
             await self?.queueProbeUnanswered(serial: serial)
         }
-        // Before the write: its answer can be handled while `transport.send` is still returning.
-        log("queue probe at free \(freeSlots ?? 0) with \(slotWaiters.count) sender(s) waiting")
-        note(.queueProbe)
+        let line = "queue probe at free \(freeSlots ?? 0) with \(slotWaiters.count) sender(s) waiting"
         var toRadio = ToRadio()
         var heartbeat = Heartbeat()
         heartbeat.nonce = nextHeartbeatNonce()
         toRadio.heartbeat = heartbeat
         do {
             try await writeControl(toRadio)
+            // Only a probe that was written is one: a failed write logs `heartbeat_failed` alone.
+            log(line)
+            note(.queueProbe)
         } catch {
             log("queue probe failed: \(Self.describe(error))")
             note(.heartbeatFailed, error: error)
@@ -920,9 +944,17 @@ public actor Session: PacketSender {
 
     /// Link down, `stop()` or a new handshake: the probe starts over from scratch.
     private func stopQueueProbe() {
-        probeStep = 0
-        cancelProbeTimer()
+        restartProbeBackoff()
         clearProbeAnswer()
+    }
+
+    /// The stall is over (or the link is new): the next stall probes after `queueProbeAfterMs` again.
+    /// A probe still awaiting its answer is left alone. The caller re-checks (`updateQueueProbe`).
+    private func restartProbeBackoff() {
+        probeStep = 0
+        probeDueAtMs = nil
+        probeStallReserve = 0
+        cancelProbeTimer()
     }
 
     // MARK: Inbound
@@ -1145,6 +1177,11 @@ public actor Session: PacketSender {
         }
         let id = data.requestID
         prunePending()
+        // Known and already failed, waiting only for its QueueStatus (N69): not "unknown" in diagnostics.
+        if id != 0, pending.contains(where: { $0.id == id && $0.routingFailed }) {
+            log("routing result for packet \(id) from \(SessionProtoNames.hex(p.from)) ignored: already failed")
+            return
+        }
         guard id != 0, let index = pending.firstIndex(where: { $0.id == id }) else {
             log("routing result for unknown packet \(id) from \(SessionProtoNames.hex(p.from))")
             note(.unknownRoutingResult, node: p.from)
@@ -1161,7 +1198,13 @@ public actor Session: PacketSender {
             pending.remove(at: index)
             emitResult(id, .tooLarge)
         } else {
-            pending.remove(at: index)
+            // Not taken by the node yet: its QueueStatus may still refuse it, which restores a receipts
+            // envelope and refunds a text's attempt (spec 11), so it is kept until then (N69).
+            if pending[index].handedToNode {
+                pending.remove(at: index)
+            } else {
+                pending[index].routingFailed = true
+            }
             emitResult(id, .failed(code: reason.rawValue, name: SessionProtoNames.routingError(reason)))
         }
     }
@@ -1188,6 +1231,8 @@ public actor Session: PacketSender {
             unansweredExpiryTask?.cancel()
             unansweredExpiryTask = nil
         }
+        // Room above every reserve of the stall, waiting now or earlier in it: the stall ended.
+        if isEligible(max(probeStallReserve, slotWaiters.map(\.reserve).max() ?? 0)) { restartProbeBackoff() }
         emit(.queueStatus(free: Int(q.free), maxlen: Int(q.maxlen)))
         if q.meshPacketID != 0, let channel = channelWrites.removeValue(forKey: q.meshPacketID), q.res == 0 {
             applyChannelWrite(channel)
@@ -1196,7 +1241,9 @@ public actor Session: PacketSender {
         if q.meshPacketID != 0, let index = pending.firstIndex(where: { $0.id == q.meshPacketID }) {
             let id = q.meshPacketID
             if q.res == 0 {
-                if !pending[index].handedToNode {
+                if pending[index].routingFailed {
+                    pending.remove(at: index)  // taken after all: its result was the routing failure
+                } else if !pending[index].handedToNode {
                     pending[index].handedToNode = true
                     if !pending[index].wantAck { pending.remove(at: index) }
                     emitResult(id, .handedToNode)
@@ -1314,7 +1361,8 @@ public actor Session: PacketSender {
     }
 
     private func failPending(_ outcome: PacketOutcome) {
-        let entries = pending
+        // A packet that already failed on routing keeps that result (it only waited for a refusal).
+        let entries = pending.filter { !$0.routingFailed }
         pending.removeAll()
         for entry in entries { emitResult(entry.id, outcome) }
     }
@@ -1561,6 +1609,11 @@ public actor Session: PacketSender {
         }
         // Before the write lock is released: the next packet in line sees the hold.
         if holdsNodeOnWrite { sendHold = SendHold(node: myNum, untilMs: nil) }
+        // A waiter that got room and was written ends the stall: the next one probes from scratch.
+        if afterSlotWake {
+            restartProbeBackoff()
+            updateQueueProbe()
+        }
         return id
     }
 

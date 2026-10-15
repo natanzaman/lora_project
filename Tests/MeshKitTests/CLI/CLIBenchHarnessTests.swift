@@ -7,6 +7,13 @@ import XCTest
 
 /// Phase 4c bench harness (H2, H3, H4, H5): `meshctl` as a subprocess against a scripted node on a
 /// pseudo-terminal. Only ptys are opened: never a real `/dev/cu.*` device, never Bluetooth.
+private final class WarningBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func append(_ s: String) { lock.withLock { stored.append(s) } }
+    var items: [String] { lock.withLock { stored } }
+}
+
 final class CLIBenchHarnessTests: XCTestCase {
     private var drivers: [CLINodeDriver] = []
     private var processes: [CLIProcess] = []
@@ -188,6 +195,58 @@ final class CLIBenchHarnessTests: XCTestCase {
         XCTAssertEqual(counted["receipts"] as? Int, 2)
         XCTAssertEqual(counted["reads"] as? Int, 1)
         XCTAssertTrue(all.contains { $0["event"] as? String == "receiptsSent" })
+    }
+
+    // MARK: F2 applied receipts
+
+    /// `send-text --json` writes a `receiptsReceived` line (with the packetId) for a receipts envelope the
+    /// engine applied, and none for a replayed copy of it (the bench report counts these as "applied").
+    func testSendTextJSONWritesReceiptsReceivedWithPacketIdOnceNotForAReplay() async throws {
+        let key = crewKey
+        let cipher = CrewCipher(crewKey: key)
+        let d = try makeDriver { $0.useCrew(key); $0.ackPolicy = .ackAll }
+        let p = try start([
+            "send-text", "hello", "--crew-file", try crewFile(), "--port", d.slavePath,
+            "--state-dir", try tempDirectory("state").path, "--wait", "8", "--json",
+        ])
+        let queued = await p.waitForOutput("\"state\":\"queued\"")
+        XCTAssertTrue(queued, p.stdout + p.stderr)
+        let friend = Fixtures.friendNodeNum
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let batch = ReceiptBatch(
+            sentAtMs: now,
+            receipts: [Receipt(fromNode: Fixtures.ownNodeNum, msgId: 0x0123_4567_89ab_cdef)], reads: [])
+        let payload = try cipher.seal(.receipts(batch), fromNode: friend)
+        await d.push([Fixtures.privateAppPacket(from: friend, id: 0x0900_0031, payload: payload)])
+        let first = await p.waitForOutput("\"event\":\"receiptsReceived\"")
+        XCTAssertTrue(first, p.stdout + p.stderr)
+        // The same envelope again under another packet id: the engine drops it as a replay.
+        await d.push([Fixtures.privateAppPacket(from: friend, id: 0x0900_0032, payload: payload)])
+        let status = await p.waitForExit(timeout: 20)
+        XCTAssertNotNil(status)
+        let lines = try p.stdoutLines.map(jsonObject).filter { $0["event"] as? String == "receiptsReceived" }
+        XCTAssertEqual(lines.count, 1, p.stdout)
+        XCTAssertEqual(lines.first?["packetId"] as? Int, 0x0900_0031)
+    }
+
+    func testReceiptsRequeuedJSONHasOnlyPacketId() {
+        let d = CLIFormat.deliveryJSON(.receiptsRequeued(packetId: 7, receipts: 1, reads: 2), nowMs: 0)
+        XCTAssertEqual(d["packetId"] as? Int, 7)
+        XCTAssertNil(d["packet"])
+    }
+
+    func testPacketLogWarnsOnceOnTheFirstFailedWrite() throws {
+        // A read-only handle: every write fails.
+        let url = try tempDirectory("readonly").appendingPathComponent("p.jsonl")
+        try Data().write(to: url)
+        let warnings = WarningBox()
+        let log = CLIPacketLog(
+            handle: try FileHandle(forReadingFrom: url), warn: { message in warnings.append(message) })
+        log.append("{}")
+        log.append("{}")
+        let got = warnings.items
+        XCTAssertEqual(got.count, 1, "\(got)")
+        XCTAssertTrue(got.first?.contains("--log-packets") == true, "\(got)")
     }
 
     // MARK: H5 --log-packets

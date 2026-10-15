@@ -15,7 +15,8 @@ enum CLISendTextCommand {
         }
         var packetLog: CLIPacketLog?
         if let path = options.logPackets {
-            switch CLIPacketLog.open(path: path) {
+            let out = env.out
+            switch CLIPacketLog.open(path: path, warn: { out.err($0) }) {
             case .failure(let failure):
                 env.out.err("error: \(failure.message)")
                 return 1
@@ -304,7 +305,8 @@ enum CLISendTextCommand {
     }
 
     /// `--no-resume`: how many earlier texts in the state dir are still unfinished (would have been
-    /// resumed). Read without the store, which would move an unreadable file aside; nil when unreadable.
+    /// resumed). Read without the store, which would move an unreadable file aside; 0 when there is no
+    /// readable file (nothing known to skip).
     private static func unfinishedEarlierTexts(in storeURL: URL) -> Int {
         guard let data = try? Data(contentsOf: storeURL),
             let snapshot = try? JSONDecoder().decode(DeliverySnapshot.self, from: data)
@@ -373,9 +375,15 @@ enum CLISendTextCommand {
         let forwarder = Task {
             for await packet in packets { await engine.handleInbound(packet) }
         }
+        let json = o.json
         let collector = Task {
             for await update in updates {
-                if case .outbound(let r) = update { tracker.handle(r) }
+                if case .outbound(let r) = update {
+                    tracker.handle(r)
+                } else if json, case .receiptsReceived = update {
+                    // The bench report counts these (applied: after Open and the replay window).
+                    out.out(CLIFormat.jsonLine(CLIFormat.deliveryJSON(update, nowMs: clock.nowMs())))
+                }
             }
         }
         func shutDown() async {

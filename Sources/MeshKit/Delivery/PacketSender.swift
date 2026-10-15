@@ -24,7 +24,7 @@ public struct OutgoingPacket: Sendable, Equatable {
     /// `.reliable` with `wantAck`, `.default` without (a receipt experiment knob sets it, P4-9).
     public var priority: OutgoingPriority?
 
-    /// The reserve for tracked packets (texts, events, roster announces); receipts use 0.
+    /// The reserve for tracked packets (texts, events, roster announces, position requests); receipts use 0.
     public static let defaultTrackedSlotReserve = 4
 
     public init(
@@ -50,13 +50,14 @@ public struct OutgoingPacket: Sendable, Equatable {
     }
 
     /// The node's own "where are you" request: an empty POSITION_APP packet with
-    /// `want_response`, which the target answers itself (docs/hardware.md step 5).
+    /// `want_response`, which the target answers itself (docs/hardware.md step 5). It carries the
+    /// tracked reserve, so pings leave the node's last free slots to receipts (P4-11).
     public static func positionRequest(
         to node: UInt32, channel: UInt32 = 0, hopLimit: UInt32 = MeshKit.defaultHopLimit
     ) -> OutgoingPacket {
         OutgoingPacket(
             portNum: Int(PortNum.positionApp.rawValue), payload: Data(), to: node, channel: channel, wantAck: false,
-            hopLimit: hopLimit, wantResponse: true)
+            hopLimit: hopLimit, wantResponse: true, slotReserve: defaultTrackedSlotReserve)
     }
 }
 

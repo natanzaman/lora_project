@@ -190,8 +190,8 @@ public protocol BLEPeripheral: AnyObject, Sendable {
 
 extension BLECentral {
     /// Waits for `.poweredOn`. Fails at once when Bluetooth is unsupported or not
-    /// allowed for this app, and with the last state seen after `timeoutMs`
-    /// (so a radio that is switched off is reported as `.poweredOff`).
+    /// allowed for this app, and with the last state seen after `timeoutMs` (so, unless
+    /// `waitsWhilePoweredOff` is set, a radio that is switched off is reported as `.poweredOff`).
     ///
     /// `waitsWhilePoweredOff`: a radio that reports `.poweredOff` has no deadline, since the user
     /// can switch it on any time and failing only makes the caller's reconnect loop spin. Only an

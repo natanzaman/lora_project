@@ -129,7 +129,7 @@ enum CLIWatchCommand {
         session: Session, invite: CrewInvite, stateDir: String?, setup: AsyncStream<SessionEvent>,
         handshakes: AsyncStream<SessionEvent>, packets: AsyncStream<ReceivedPacket>, printer: CLIEventPrinter,
         engineBox: CLIBox<DeliveryEngine?>, lockBox: CLIBox<CLIStateLock?>, readAfterSeconds: Double?,
-        receiptKnobs: ReceiptKnobs, env: CLIEnvironment
+        receiptKnobs: CLIReceiptKnobs, env: CLIEnvironment
     ) async {
         // The state directory is per node, so the node number is only known after the handshake.
         for await event in setup {

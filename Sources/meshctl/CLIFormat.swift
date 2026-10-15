@@ -582,14 +582,15 @@ enum CLIFormat {
             d["from"] = nodeId(node)
             d["receipts"] = receipts.count
             d["reads"] = reads.count
-        case .receiptsReceived(let node, _, let receipts, let reads):
+        case .receiptsReceived(let node, let packetId, let receipts, let reads):
             d["event"] = "receiptsReceived"
             d["from"] = nodeId(node)
+            // Emitted after Open and the replay window: the envelope was applied.
+            d["packetId"] = Int(packetId)
             d["receipts"] = receipts.count
             d["reads"] = reads.count
         case .receiptsRequeued(let packetId, let receipts, let reads):
             d["event"] = "receiptsRequeued"
-            d["packet"] = packetId
             d["packetId"] = Int(packetId)
             d["receipts"] = receipts
             d["reads"] = reads

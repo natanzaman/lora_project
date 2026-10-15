@@ -410,7 +410,9 @@ def load_packet_ids(path):
 
 
 def load_applied_ids(paths):
-    """packetIds of receiptEnvelope `received` lines in meshctl watch output."""
+    """packetIds of meshctl `receiptsReceived` lines (written after Open and the replay window, so
+    each is an applied envelope; raw `receiptEnvelope` lines also hold replays). None when no file
+    holds such a line with a packetId."""
     ids = set()
     for path in paths:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -419,19 +421,19 @@ def load_applied_ids(paths):
                     obj = json.loads(line)
                 except ValueError:
                     continue
-                if (isinstance(obj, dict) and obj.get("event") == "receiptEnvelope"
-                        and obj.get("direction") == "received" and isinstance(obj.get("packetId"), int)):
+                if (isinstance(obj, dict) and obj.get("event") == "receiptsReceived"
+                        and isinstance(obj.get("packetId"), int) and not isinstance(obj["packetId"], bool)):
                     ids.add(obj["packetId"])
-    return ids
+    return ids or None
 
 
 def analyse_receipt_join(events, packets_path, meshctl_paths):
     """Phone-sent receipt envelopes against the other node's packet log. None without the option.
-    Applied = a meshctl `receiptEnvelope` `received` line with that packetId."""
+    Applied = a meshctl `receiptsReceived` line with that packetId; None (n/a) when none were given."""
     if packets_path is None:
         return None
     heard_ids = load_packet_ids(packets_path)
-    applied_ids = load_applied_ids(meshctl_paths)
+    applied_ids = load_applied_ids(list(meshctl_paths) + [packets_path])
     sent = []
     for e in events:
         f = e["_f"]
@@ -445,7 +447,7 @@ def analyse_receipt_join(events, packets_path, meshctl_paths):
         if i not in heard_ids and i not in never:
             never.append(i)
     return {"file": packets_path, "sent": len(sent), "heard": len(heard),
-            "applied": sum(1 for i in sent if i in applied_ids),
+            "applied": None if applied_ids is None else sum(1 for i in sent if i in applied_ids),
             "neverHeard": len([i for i in sent if i not in heard_ids]),
             "neverHeardIds": never[:20], "idsConsidered": len(ids)}
 
@@ -628,8 +630,10 @@ def render_text(r):
     if j is not None:
         L.append("")
         L.append("10. Receipt join (%s)" % j["file"])
-        L.append("  sent %d, heard by other node %d, applied %d, never heard %d" % (
-            j["sent"], j["heard"], j["applied"], j["neverHeard"]))
+        applied = ("n/a (no meshctl receiptsReceived lines given)" if j["applied"] is None
+                   else str(j["applied"]))
+        L.append("  sent %d, heard by other node %d, applied %s, never heard %d" % (
+            j["sent"], j["heard"], applied, j["neverHeard"]))
         if j["neverHeardIds"]:
             L.append("  never heard packet ids (up to 20): " + ", ".join(str(i) for i in j["neverHeardIds"]))
     return "\n".join(L) + "\n"

@@ -317,9 +317,10 @@ public struct DeliveryConfig: Sendable, Equatable {
     public var receiptJitterMs: Int64 = 0
     /// `want_ack` on receipts envelopes (spec 11 reference: false).
     public var receiptWantAck = false
-    /// When set, each receipts envelope's entries go out once more this long after it was handed to
-    /// the node, freshly sealed and never tracked or repeated again; dropped if the link is down or
-    /// was replaced by then, or if later envelopes already carried all of them.
+    /// When set, each receipts envelope's receipt entries go out once more this long after it was
+    /// handed to the node, freshly sealed and never tracked or repeated again; dropped if the link is
+    /// down or was replaced by then, or if later envelopes already carried all of them. Read entries
+    /// are never repeated (spec 11: at most one per pair; N70), so a reads-only envelope has no repeat.
     public var receiptRepeatAfterMs: Int64?
     /// The transmit priority of receipts envelopes; nil keeps the session's rule (from `want_ack`).
     public var receiptPriority: OutgoingPriority?

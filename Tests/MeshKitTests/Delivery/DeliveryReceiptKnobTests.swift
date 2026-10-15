@@ -219,6 +219,58 @@ final class DeliveryReceiptKnobTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// N70: spec 11 allows at most one read entry per pair, so a repeat carries the original's
+    /// receipt entries only.
+    func testARepeatCarriesTheReceiptsOfItsOriginalButNotItsReads() async throws {
+        let h = await readyHarness(config: repeatConfig())
+        let collector = await h.collect()
+        try await receive(h, 1)
+        try await receive(h, 2)
+        let now = h.clock.nowMs()
+        _ = await h.engine.markRead(fromNode: peerB, msgId: textId(1), receivedAtMs: now, now: now)
+        let first = await flush(h, expecting: 1)
+        XCTAssertTrue(first)
+        let original = try unwrapped(await envelopes(h).first?.batch)
+        XCTAssertEqual(original.receipts, [pair(1), pair(2)])
+        XCTAssertEqual(original.reads, [pair(1)])
+        await h.parked()
+        await h.advance(5_000)
+        let repeated = await eventually { await self.envelopes(h).count == 2 }
+        XCTAssertTrue(repeated)
+        let copy = try unwrapped(await envelopes(h).last)
+        XCTAssertEqual(copy.batch.receipts, [pair(1), pair(2)])
+        XCTAssertEqual(copy.batch.reads, [], "no second read entry for the pair")
+        let updates = await sentUpdates(collector)
+        XCTAssertEqual(updates.last, .receiptsSent(
+            fromNode: h.me, packetId: copy.id, receipts: [pair(1), pair(2)], reads: [], isRepeat: true))
+        await collector.stop()
+        await h.engine.stop()
+    }
+
+    func testAReadsOnlyEnvelopeIsNotRepeated() async throws {
+        let h = await readyHarness(config: repeatConfig())
+        try await receive(h, 1)
+        let first = await flush(h, expecting: 1)
+        XCTAssertTrue(first)
+        await h.parked()
+        await h.advance(5_000)
+        let repeated = await eventually { await self.envelopes(h).count == 2 }
+        XCTAssertTrue(repeated)
+        // The receipt went out: the read is queued on its own (spec 11, Otherwise).
+        let now = h.clock.nowMs()
+        _ = await h.engine.markRead(fromNode: peerB, msgId: textId(1), receivedAtMs: now, now: now)
+        let readOnly = await flush(h, expecting: 3)
+        XCTAssertTrue(readOnly)
+        let batch = try unwrapped(await envelopes(h).last?.batch)
+        XCTAssertEqual(batch.receipts, [])
+        XCTAssertEqual(batch.reads, [pair(1)])
+        await h.advance(120_000)
+        await h.settle()
+        let total = await envelopes(h).count
+        XCTAssertEqual(total, 3, "a reads-only envelope gets no repeat")
+        await h.engine.stop()
+    }
+
     func testARepeatIsDroppedWhenTheLinkIsDownOrChangedWhenItIsDue() async throws {
         for comesBack in [false, true] {
             let h = await readyHarness(config: repeatConfig())

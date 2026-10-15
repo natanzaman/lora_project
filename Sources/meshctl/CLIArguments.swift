@@ -29,7 +29,7 @@ struct NodesOptions: Equatable {
 
 /// Development-only receipt knobs (P4-9) for the engine a crew-mode command runs. nil/false: the
 /// `DeliveryConfig` defaults.
-struct ReceiptKnobs: Equatable {
+struct CLIReceiptKnobs: Equatable {
     var jitterMs: Int64?
     var wantAck = false
     var repeatAfterMs: Int64?
@@ -74,7 +74,7 @@ struct SendTextOptions: Equatable {
     /// Append every packet the node hands over to this file, one JSON line each (no payloads).
     var logPackets: String?
     /// Crew mode, development only: the receipts the engine sends while this runs.
-    var receiptKnobs = ReceiptKnobs()
+    var receiptKnobs = CLIReceiptKnobs()
 }
 
 struct WatchOptions: Equatable {
@@ -87,7 +87,7 @@ struct WatchOptions: Equatable {
     /// Crew mode: mark each accepted text read this long after it arrived (0: at once). Off by default.
     var readAfterSeconds: Double?
     /// Crew mode, development only.
-    var receiptKnobs = ReceiptKnobs()
+    var receiptKnobs = CLIReceiptKnobs()
 }
 
 struct RecordOptions: Equatable {
@@ -494,8 +494,8 @@ enum CLIArguments {
         "warning: --receipt-* flags are development/bench knobs: they change how receipts go on the air and are not the shipped behaviour."
 
     /// The `--receipt-*` development knobs; each needs a crew (only a crew peer sends receipts).
-    private static func receiptKnobs(_ parsed: Scanned, crew: CrewInvite?, warnings: inout [String]) throws -> ReceiptKnobs {
-        var knobs = ReceiptKnobs()
+    private static func receiptKnobs(_ parsed: Scanned, crew: CrewInvite?, warnings: inout [String]) throws -> CLIReceiptKnobs {
+        var knobs = CLIReceiptKnobs()
         var used = false
         func milliseconds(_ flag: String) throws -> Int64? {
             guard let text = parsed.values[flag] else { return nil }
@@ -506,7 +506,8 @@ enum CLIArguments {
             return v
         }
         knobs.jitterMs = try milliseconds("--receipt-jitter-ms")
-        knobs.repeatAfterMs = try milliseconds("--receipt-repeat-after-ms")
+        // 0 means off, as in the app (-ReceiptRepeatAfterMs 0): no repeat, not "repeat now".
+        if let ms = try milliseconds("--receipt-repeat-after-ms"), ms > 0 { knobs.repeatAfterMs = ms }
         if parsed.bools.contains("--receipt-want-ack") {
             knobs.wantAck = true
             used = true
@@ -677,14 +678,19 @@ enum CLIUsage {
             --every SECONDS            Crew mode: seconds between the texts of a burst (0...600, default 2;
                                        needs --count above 1).
             --json                     Crew mode: JSON lines on stdout, flushed as they happen: one "event":"state"
-                                       line per state change of a text, then one line per text and a summary line.
+                                       line per state change of a text, one "receiptsReceived" line (with the
+                                       envelope's packetId) per receipts envelope applied, then one line per
+                                       text and a summary line.
             --no-resume                Crew mode: leave the texts already in the state dir alone (not sent,
-                                       not changed) and send only this run's; reports how many were skipped.
+                                       not changed) and send only this run's; reports how many were skipped. Starts from an
+                                       empty state and discards the previous --no-resume run's state
+                                       (delivery-noresume.json), which is not counted.
             --log-packets FILE         Append every packet the node hands over to FILE, one JSON line each
                                        (watch --json format; no payload bytes or text), flushed per line.
           watch                      Print every event, one line each, until Ctrl-C.
             --json                     One JSON object per line, flushed per line. In crew mode receipt
-                                       envelopes also get a "receiptEnvelope" line (packetId, msg ids).
+                                       envelopes also get a "receiptEnvelope" line (packetId, msg ids), and an
+                                       applied one a "receiptsReceived" line (packetId).
             --debug                    Also print the node's debug log text.
             --crew-file PATH|-         Act as a crew peer: decrypt texts, send receipts.
             --state-dir DIR            Crew mode: delivery state directory.
@@ -729,6 +735,7 @@ enum CLIUsage {
                                      Development only (warn; send-text and watch, need --crew-file): the
                                      receipt knobs of DeliveryConfig (jitter before a receipt goes out,
                                      want_ack on it, one repeat N ms after, the node's transmit priority).
+                                     --receipt-repeat-after-ms 0 means no repeat, as in the app.
                                      Unset: the shipped defaults.
           --crew "<festymesh://...>" Development only: the key ends up in ps and shell history (warns).
 

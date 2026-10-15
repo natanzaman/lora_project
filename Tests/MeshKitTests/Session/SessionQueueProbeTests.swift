@@ -75,7 +75,8 @@ private func assertNotReady(_ task: Task<UInt32, Error>, file: StaticString = #f
 final class SessionSlotReserveTests: XCTestCase {
     func testDefaultsKeepTodaysRule() {
         XCTAssertEqual(OutgoingPacket(payload: Data()).slotReserve, 0)
-        XCTAssertEqual(OutgoingPacket.positionRequest(to: 1).slotReserve, 0)
+        // Review 1 (R1-5): a ping is tracked traffic too, so it leaves the last slots to receipts.
+        XCTAssertEqual(OutgoingPacket.positionRequest(to: 1).slotReserve, OutgoingPacket.defaultTrackedSlotReserve)
         XCTAssertEqual(OutgoingPacket.defaultTrackedSlotReserve, 4)
         let config = SessionConfig()
         XCTAssertEqual(config.queueProbeAfterMs, 15_000)
@@ -230,9 +231,23 @@ final class SessionSlotReserveTests: XCTestCase {
         case .failure(let error): XCTAssertEqual(error as? PacketSendError, .transportFailed("node queue full"))
         }
         XCTAssertEqual(written(rig), [0x52])
-        await rig.advance(120_000)
+        await rig.advance(5_000)  // 35 s
         await rig.settle()
         XCTAssertEqual(probes(rig), 1, "no waiter left: no probe")
+
+        // Review 1 (P4-12): the sender queues it again and the stall goes on, so its backoff does
+        // too: the next probe is 30 s after the first one's answer (45 s), where until review 1 the
+        // emptied line restarted it at 15 s (50 s).
+        mark = rig.clock.registrations
+        let again = Task { try await rig.session.send(OutgoingPacket(payload: Data([0x71]), slotReserve: 4)) }
+        await waitClock(rig, after: mark, new: 2, parked: 2)  // its timeout and the probe timer
+        await rig.advance(9_999)
+        await rig.settle()
+        XCTAssertEqual(probes(rig), 1)
+        await rig.advance(1)
+        await waitProbes(rig, 2)
+        again.cancel()
+        _ = try? await again.value
         await rig.stop()
     }
 
@@ -552,6 +567,130 @@ final class SessionQueueProbeTests: XCTestCase {
         await rig.stop()
     }
 
+    /// Review 1 (P4-12): with the default 30 s wait for a slot, a long stall empties the line about
+    /// every 35 s (each waiter times out and its sender queues again 5 s later). That must not
+    /// restart the backoff: the probes still come 15 s, +30 s, +60 s, +60 s into the stall.
+    func testALongStallWithWaitersTimingOutStillBacksOffToSixtySeconds() async throws {
+        let rig = await queueRig(config: SessionConfig(heartbeatIntervalMs: 0, queueProbeAfterMs: 15_000))
+        let start = rig.clock.nowMs()
+        func at(_ seconds: Int64) -> Int64 { start + seconds * 1_000 - rig.clock.nowMs() }
+        func timesOut(_ task: Task<UInt32, Error>, file: StaticString = #filePath, line: UInt = #line) async {
+            switch await task.result {
+            case .success: XCTFail("expected a timeout", file: file, line: line)
+            case .failure(let error):
+                XCTAssertEqual(error as? PacketSendError, .transportFailed("node queue full"), file: file, line: line)
+            }
+        }
+        try await makeStuck(rig)
+        var waiter = await park(rig, 1, new: 2, parked: 2)  // its 30 s and the 15 s probe timer
+        var mark = rig.clock.registrations
+        await rig.advance(at(15))
+        await waitProbes(rig, 1)
+        await waitClock(rig, after: mark, new: 1, parked: 2)
+        mark = rig.clock.registrations
+        await status(rig, free: 0)  // still full: the next probe is due at 45 s
+        await waitClock(rig, after: mark, new: 1, parked: 2)
+
+        await rig.advance(at(30))
+        await timesOut(waiter)
+        await rig.advance(at(35))
+        waiter = await park(rig, 2, new: 2, parked: 2)  // re-queued: the probe timer resumes for 45 s
+        await rig.advance(at(45) - 1)
+        await rig.settle()
+        XCTAssertEqual(probes(rig), 1)
+        mark = rig.clock.registrations
+        await rig.advance(1)
+        await waitProbes(rig, 2)
+        await waitClock(rig, after: mark, new: 1, parked: 2)
+        mark = rig.clock.registrations
+        await status(rig, free: 0)  // next at 105 s
+        await waitClock(rig, after: mark, new: 1, parked: 2)
+
+        await rig.advance(at(65))
+        await timesOut(waiter)
+        await rig.advance(at(70))
+        waiter = await park(rig, 3, new: 2, parked: 2)
+        await rig.advance(at(100))
+        await timesOut(waiter)
+        await rig.settle()
+        XCTAssertEqual(probes(rig), 2, "nobody waits: no probe")
+        await rig.advance(at(105))
+        waiter = await park(rig, 4, new: 2, parked: 2)  // the probe is due: written at once, then its answer timer
+        await waitProbes(rig, 3)
+        mark = rig.clock.registrations
+        await status(rig, free: 0)  // next at 165 s
+        await waitClock(rig, after: mark, new: 1, parked: 2)
+
+        await rig.advance(at(135))
+        await timesOut(waiter)
+        await rig.advance(at(140))
+        waiter = await park(rig, 5, new: 2, parked: 2)
+        await rig.advance(at(165) - 1)
+        await rig.settle()
+        XCTAssertEqual(probes(rig), 3)
+        await rig.advance(1)
+        await waitProbes(rig, 4)
+        XCTAssertEqual(written(rig), [0], "only the write that filled the queue")
+        waiter.cancel()
+        _ = try? await waiter.value
+        await rig.stop()
+    }
+
+    /// The backoff starts over once the stall ends: a waiter got room and was written.
+    func testTheBackoffStartsOverOnceAWaiterIsWritten() async throws {
+        let rig = await queueRig(config: probeConfig())
+        try await makeStuck(rig)
+        let w1 = await park(rig, 1, new: 2, parked: 2)
+        let mark = rig.clock.registrations
+        await rig.advance(15_000)
+        await waitProbes(rig, 1)
+        await waitClock(rig, after: mark, new: 1, parked: 2)
+        await status(rig, free: 1)  // the probe's answer: room for the waiter
+        let first = try await w1.value
+        await status(rig, free: 0, id: first)  // full again
+        let w2 = await park(rig, 2, new: 2, parked: 2)
+        await rig.advance(14_999)
+        await rig.settle()
+        XCTAssertEqual(probes(rig), 1)
+        await rig.advance(1)  // 15 s again, not the 30 s step
+        await waitProbes(rig, 2)
+        w2.cancel()
+        _ = try? await w2.value
+        await rig.stop()
+    }
+
+    /// The backoff also starts over when a QueueStatus shows room above every waiter's reserve
+    /// while nobody waits (the stall ended between two waiters).
+    func testTheBackoffStartsOverWhenAStatusShowsTheStallEndedWhileNobodyWaits() async throws {
+        let rig = await queueRig(config: SessionConfig(heartbeatIntervalMs: 0, queueProbeAfterMs: 15_000))
+        await status(rig, free: 2)
+        let text = await park(rig, 0x71, reserve: 4, new: 2, parked: 2)
+        var mark = rig.clock.registrations
+        await rig.advance(15_000)
+        await waitProbes(rig, 1)
+        await waitClock(rig, after: mark, new: 1, parked: 2)
+        mark = rig.clock.registrations
+        await status(rig, free: 2)  // still at the reserve: the next probe is due 30 s later
+        await waitClock(rig, after: mark, new: 1, parked: 2)
+        await rig.advance(15_000)
+        switch await text.result {
+        case .success: XCTFail("expected a timeout")
+        case .failure(let error): XCTAssertEqual(error as? PacketSendError, .transportFailed("node queue full"))
+        }
+        await status(rig, free: 6)  // above the text's reserve of 4: the stall is over
+        await status(rig, free: 2)  // and back
+        await rig.advance(5_000)  // 35 s: the old spell's next probe would be due at 45 s
+        let again = await park(rig, 0x72, reserve: 4, new: 2, parked: 2)
+        await rig.advance(14_999)
+        await rig.settle()
+        XCTAssertEqual(probes(rig), 1)
+        await rig.advance(1)  // 15 s after the new waiter: a new spell
+        await waitProbes(rig, 2)
+        again.cancel()
+        _ = try? await again.value
+        await rig.stop()
+    }
+
     /// A periodic heartbeat due while the queue looks stuck is written as the probe: it takes the
     /// next backoff step, and the probe timer restarts from it.
     func testPeriodicHeartbeatStandsInForAProbe() async throws {
@@ -644,6 +783,32 @@ final class SessionPriorityAndWakeTests: XCTestCase {
         let noted = await eventually { probeNotes() == 1 }
         XCTAssertTrue(noted)
         XCTAssertEqual(DiagnosticKind.sessionNote(code: .queueProbe, node: nil, error: nil).level, .info)
+        waiter.cancel()
+        _ = try? await waiter.value
+        await rig.stop()
+    }
+
+    /// Review 1 (R1-7): a probe that could not be written logs `heartbeat_failed` only, never
+    /// `queue_probe` as well.
+    func testAFailedProbeWriteEmitsNoQueueProbeNote() async throws {
+        let config = SessionConfig(heartbeatIntervalMs: 0, queueWaitTimeoutMs: 3_600_000, queueProbeAfterMs: 15_000)
+        let rig = await queueRig(config: config)
+        let id = try await rig.session.send(OutgoingPacket(payload: Data([0])))
+        await status(rig, free: 0, id: id)
+        let waiter = send(rig, 1)
+        await sessionAssertTrue(await rig.clock.waitForSleepers(2))  // the waiter's timer and the probe's
+        @Sendable func notes(_ code: SessionNote.Code) -> Int {
+            rig.events.items.filter { if case .note(let note) = $0 { return note.code == code } else { return false } }.count
+        }
+        rig.transport.writeError = "radio gone"
+        await rig.advance(15_000)
+        let failed = await eventually { notes(.heartbeatFailed) == 1 }
+        XCTAssertTrue(failed)
+        await rig.settle()
+        XCTAssertEqual(notes(.queueProbe), 0)
+        XCTAssertFalse(rig.events.hasLog(containing: "queue probe at free"))
+        XCTAssertTrue(rig.events.hasLog(containing: "queue probe failed"))
+        rig.transport.writeError = nil
         waiter.cancel()
         _ = try? await waiter.value
         await rig.stop()

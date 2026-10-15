@@ -363,7 +363,8 @@ final class CLISendBurstTests: XCTestCase {
         }
         XCTAssertEqual(r.status, 0, r.out.stderr)
         XCTAssertFalse(seenEarly.isEmpty, "no line was written before the run ended")
-        XCTAssertTrue(seenEarly.allSatisfy { $0["event"] as? String == "state" && $0["summary"] == nil }, "\(seenEarly)")
+        XCTAssertTrue(
+            seenEarly.allSatisfy { ["state", "receiptsReceived"].contains($0["event"] as? String) && $0["summary"] == nil }, "\(seenEarly)")
         let all = try objects(r.out.stdoutLines)
         XCTAssertNotNil(all.last?["summary"], "the summary is the last line")
         let states = all.filter { $0["event"] as? String == "state" }
@@ -466,6 +467,15 @@ final class CLISendBurstTests: XCTestCase {
         guard case .watch(let w2) = watched else { return XCTFail("\(watched)") }
         XCTAssertEqual(w2.receiptKnobs.priority, .reliable)
         XCTAssertEqual(warnings.count, 1)
+    }
+
+    func testReceiptRepeatAfterZeroMeansOffLikeTheApp() throws {
+        var warnings: [String] = []
+        let parsed = try CLIArguments.parse(
+            ["send-text", "hi", "--crew-file", try crewFile(), "--receipt-repeat-after-ms", "0"], warnings: &warnings).get()
+        guard case .sendText(let o) = parsed else { return XCTFail("\(parsed)") }
+        XCTAssertNil(o.receiptKnobs.repeatAfterMs)
+        XCTAssertEqual(o.receiptKnobs.config.receiptRepeatAfterMs, DeliveryConfig().receiptRepeatAfterMs)
     }
 
     func testReceiptKnobFlagsRejectBadValuesAndAMissingCrew() throws {

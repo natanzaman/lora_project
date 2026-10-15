@@ -78,7 +78,9 @@ public actor DeliveryEngine {
     private var connection = 0
     /// No receipts envelope is written before this: the hold-off after a refusal (`10 s x J`).
     private var receiptHoldOffUntilMs: Int64 = 0
-    /// Set by a refusal: when the hold-off ends, every pending entry is flushed at once.
+    /// Set by a refusal: when the hold-off ends, every pending entry is flushed at once. Cleared only
+    /// once the hold-off is over and nothing that was pending at its end is left (`flushAllIsDue`), so
+    /// a refusal that restored nothing still ends its hold-off with a flush of what queued meanwhile.
     private var flushAllAfterHoldOff = false
     /// `receiptJitterMs` drawn for the current batch, until the queue empties.
     private var batchJitterMs: Int64?
@@ -1151,13 +1153,12 @@ public actor DeliveryEngine {
             }
             if changed { await persist() }
             pruneWrittenReceipts(now: clock.nowMs())
-            if pending.isEmpty {
-                batchJitterMs = nil
-                flushAllAfterHoldOff = false
-            }
+            if pending.isEmpty { batchJitterMs = nil }
 
             // Spec 11 hold-off: no receipts envelope at all until it ends (repeats wait too).
             guard clock.nowMs() >= receiptHoldOffUntilMs else { break }
+            // Over: what was pending at its end has gone (or never was); later arrivals use their timers.
+            if !flushAllIsDue { flushAllAfterHoldOff = false }
             if flushIsDue(now: clock.nowMs()) {
                 guard let me = sealingNodeNum, clock.nowMs() >= receiptBlockedUntilMs else { break }
                 if await flushChunk(myNode: me) { continue }
@@ -1179,9 +1180,16 @@ public actor DeliveryEngine {
 
     /// Everything pending at the end of a hold-off, or the batch's (jittered) debounce.
     private func flushIsDue(now: Int64) -> Bool {
-        if flushAllAfterHoldOff, !pending.isEmpty { return true }
+        if flushAllIsDue { return true }
         guard let due = flushDueAt() else { return false }
         return now >= due
+    }
+
+    /// A refusal's hold-off flushes everything at its end (spec 11): something pending now was
+    /// already pending then (restored, or queued during it). An entry that arrived after the end
+    /// follows its own timers. Only meaningful once the hold-off is over.
+    private var flushAllIsDue: Bool {
+        flushAllAfterHoldOff && pending.contains { $0.lastArrivedAtMs <= receiptHoldOffUntilMs }
     }
 
     /// Debounce after the last arrival, capped by the max delay after the first, plus the batch's
@@ -1268,9 +1276,11 @@ public actor DeliveryEngine {
             // restored, but only on the connection that wrote it.
             if connection == writtenOn {
                 writtenReceipts.append(WrittenReceipts(packetId: packetId, seq: seq, writtenAtMs: now, entries: chunk))
-                if let delay = config.receiptRepeatAfterMs {
+                // The repeat carries the receipts only: at most one read entry per pair (spec 11, N70).
+                let receipts = Self.receiptsOnly(chunk)
+                if let delay = config.receiptRepeatAfterMs, !receipts.isEmpty {
                     repeats.append(ScheduledRepeat(
-                        dueAtMs: now + max(0, delay), seq: seq, entries: chunk, connection: writtenOn))
+                        dueAtMs: now + max(0, delay), seq: seq, entries: receipts, connection: writtenOn))
                 }
             }
             // Results that beat the write's return are its first ones: applied before anything else.
@@ -1321,6 +1331,7 @@ public actor DeliveryEngine {
     private struct ScheduledRepeat {
         var dueAtMs: Int64
         var seq: Int
+        /// Plain receipts (`receiptsOnly`): a repeat never carries a read entry.
         var entries: [PendingReceipt]
         var connection: Int
     }
@@ -1420,32 +1431,26 @@ public actor DeliveryEngine {
         pending.insert(entry, at: index)
     }
 
-    /// The extra copy of a written envelope (`receiptRepeatAfterMs`, P4-9): sealed afresh, never
-    /// tracked or repeated, dropped (not queued) when the link is down or was replaced, when later
-    /// writes carried every entry, or when anything stops the write. Reads are left out while off.
+    /// The receipt entries of `entries`, as plain receipts: a pair's read is dropped, and so is an
+    /// entry that was a read only.
+    private static func receiptsOnly(_ entries: [PendingReceipt]) -> [PendingReceipt] {
+        entries.filter(\.carriesReceipt).map {
+            PendingReceipt(
+                fromNode: $0.fromNode, msgId: $0.msgId, firstArrivedAtMs: $0.firstArrivedAtMs,
+                lastArrivedAtMs: $0.lastArrivedAtMs)
+        }
+    }
+
+    /// The extra copy of a written envelope (`receiptRepeatAfterMs`, P4-9): its receipt entries only
+    /// (`receiptsOnly`), sealed afresh, never tracked or repeated, dropped (not queued) when the link
+    /// is down or was replaced, when later writes carried every entry, or when anything stops the write.
     private func sendRepeat(_ due: ScheduledRepeat) async {
         guard due.connection == connection, let me = sealingNodeNum else { return }
-        let fresh = due.entries.contains { entry in
-            (entry.carriesReceipt && !carriedAfter(due.seq, entry, read: false))
-                || (entry.read && !carriedAfter(due.seq, entry, read: true))
-        }
-        guard fresh else { return }
+        guard due.entries.contains(where: { !carriedAfter(due.seq, $0, read: false) }) else { return }
         if await sendIsGated() { return }
         guard due.connection == connection, sealingNodeNum == me else { return }
-        var entries: [PendingReceipt] = []
-        for var entry in due.entries {
-            if entry.read, !sendsReads {
-                guard entry.withReceipt else { continue }
-                entry.read = false
-                entry.withReceipt = false
-            }
-            entries.append(entry)
-        }
-        guard !entries.isEmpty else { return }
-        let batch = ReceiptBatch(
-            sentAtMs: clock.nowMs(),
-            receipts: entries.filter(\.carriesReceipt).map(\.pair),
-            reads: entries.filter(\.read).map(\.pair))
+        let entries = due.entries
+        let batch = ReceiptBatch(sentAtMs: clock.nowMs(), receipts: entries.map(\.pair), reads: [])
         do {
             let payload = try cipher.seal(.receipts(batch), fromNode: me)
             let packetId = try await sender.send(receiptsPacket(payload))
@@ -1466,7 +1471,7 @@ public actor DeliveryEngine {
         var best: Int64?
         func consider(_ t: Int64) { best = min(best ?? t, t) }
         let ready = sealingNodeNum != nil
-        if let due = flushAllAfterHoldOff && !pending.isEmpty ? receiptHoldOffUntilMs : flushDueAt() {
+        if let due = flushAllIsDue ? receiptHoldOffUntilMs : flushDueAt() {
             if ready { consider(max(due, receiptBlockedUntilMs, receiptHoldOffUntilMs)) }
         }
         if let first = pending.map(\.firstArrivedAtMs).min() { consider(first + config.receiptMaxAgeMs) }

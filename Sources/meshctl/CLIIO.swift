@@ -203,22 +203,37 @@ final class CLIPacketLog: @unchecked Sendable {
 
     /// Creates or opens `path` for appending. Fails before anything else happens, with a message
     /// that says which path.
-    static func open(path: String) -> Result<CLIPacketLog, CLIFailure> {
+    /// `warn` gets one message, on the first write that fails (a full disk, a removed file).
+    static func open(
+        path: String, warn: @escaping @Sendable (String) -> Void = { _ in }
+    ) -> Result<CLIPacketLog, CLIFailure> {
         let expanded = (path as NSString).expandingTildeInPath
         let fd = Darwin.open(expanded, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
         guard fd >= 0 else {
             return .failure(CLIFailure(
                 "cannot write --log-packets file \(path): \(String(cString: strerror(errno))); nothing was sent"))
         }
-        return .success(CLIPacketLog(handle: FileHandle(fileDescriptor: fd, closeOnDealloc: true)))
+        return .success(CLIPacketLog(handle: FileHandle(fileDescriptor: fd, closeOnDealloc: true), warn: warn))
     }
 
-    private init(handle: FileHandle) { self.handle = handle }
+    private let warn: @Sendable (String) -> Void
+    private var warned = false
+
+    init(handle: FileHandle, warn: @escaping @Sendable (String) -> Void) {
+        self.handle = handle
+        self.warn = warn
+    }
 
     func append(_ line: String) {
         lock.withLock {
             guard let handle else { return }
-            try? handle.write(contentsOf: Data((line + "\n").utf8))
+            do {
+                try handle.write(contentsOf: Data((line + "\n").utf8))
+            } catch {
+                guard !warned else { return }
+                warned = true
+                warn("warning: --log-packets: a write failed (\(error.localizedDescription)); later lines may be missing")
+            }
         }
     }
 

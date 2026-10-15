@@ -429,7 +429,7 @@ final class DeliveryEventTests: XCTestCase {
         await h.engine.stop()
     }
 
-    func testADuplicateEventIsReReceiptedAtMostOncePerMinute() async throws {
+    func testADuplicateEventIsReReceiptedAtMostOncePerTwentySeconds() async throws {
         let h = await readyHarness()
         let collector = await h.collect()
         let packet = try eventPacket(
@@ -451,7 +451,7 @@ final class DeliveryEventTests: XCTestCase {
         let rebooked = await eventually { await h.store.snapshot()?.pendingReceipts.isEmpty == true }
         XCTAssertTrue(rebooked)
 
-        // Another copy within 60 s of the re-receipt is absorbed.
+        // Another copy within 20 s of the re-receipt is absorbed.
         await h.engine.handleInbound(packet)
         await h.settle()
         await h.advance(10_000)

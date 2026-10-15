@@ -299,7 +299,7 @@ final class DeliveryReadReceiptTests: XCTestCase {
         await h.engine.stop()
     }
 
-    func testAReReceiptOfAReadTextGoesOutInBothListsAndTheSixtySecondLimitStillApplies() async throws {
+    func testAReReceiptOfAReadTextGoesOutInBothListsAndTheTwentySecondLimitStillApplies() async throws {
         let h = await readyHarness()
         try await receive(h, 1)
         await markRead(h, 1)
@@ -325,7 +325,7 @@ final class DeliveryReadReceiptTests: XCTestCase {
         let drained2 = await waitPendingEmpty(h)
         XCTAssertTrue(drained2)
 
-        // Inside the 60 s window another copy is absorbed, whatever the kind.
+        // Inside the 20 s window another copy is absorbed, whatever the kind.
         try await receive(h, 1)
         await h.settle()
         let none = await h.store.snapshot()?.pendingReceipts

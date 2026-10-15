@@ -351,12 +351,46 @@ class TestReceipts(Base):
             '{"t":2,"event":"packet","port":"crew","id":102,"from":"!bb","payloadBytes":40}',
             "not json",
         ])
-        m = self.write(['{"t":3,"event":"receiptEnvelope","direction":"received","packetId":101,"receipts":["a"],"reads":[]}',
+        m = self.write(['{"t":3,"event":"receiptsReceived","from":"!bb","packetId":101,"receipts":1,"reads":0}',
                         '{"t":4,"event":"receiptEnvelope","direction":"sent","packetId":103,"receipts":[],"reads":[]}'])
         j = self.run_report([p], "--meshctl", m, "--meshctl-packets", pk)["receiptJoin"]
         self.assertEqual((j["sent"], j["heard"], j["applied"]), (3, 2, 1))
         self.assertEqual(j["neverHeard"], 1)
         self.assertEqual(j["neverHeardIds"], [103])
+
+    def test_join_applied_ignores_raw_envelopes_so_a_replay_is_not_counted(self):
+        # meshctl saw envelope 101 twice (the second a replay its engine dropped): one receiptsReceived
+        # line, two raw receiptEnvelope lines. Only the applied line counts.
+        p = self.write([rc(i, i, "sent", 1, 0, pid, ["00000000000000%02d" % i])
+                        for i, pid in enumerate([101, 102], start=1)])
+        pk = self.write(['{"event":"packet","id":101}', '{"event":"packet","id":102}'])
+        m = self.write([
+            '{"t":1,"event":"receiptEnvelope","direction":"received","packetId":101,"receipts":["a"],"reads":[]}',
+            '{"t":1,"event":"receiptsReceived","from":"!bb","packetId":101,"receipts":1,"reads":0}',
+            '{"t":2,"event":"receiptEnvelope","direction":"received","packetId":102,"receipts":["a"],"reads":[]}',
+        ])
+        j = self.run_report([p], "--meshctl", m, "--meshctl-packets", pk)["receiptJoin"]
+        self.assertEqual(j["applied"], 1)
+
+    def test_join_applied_also_read_from_the_packets_file(self):
+        p = self.write([rc(1, 1, "sent", 1, 0, 101, ["0000000000000001"])])
+        pk = self.write(['{"event":"packet","id":101}',
+                         '{"t":3,"event":"receiptsReceived","from":"!bb","packetId":101,"receipts":1,"reads":0}'])
+        j = self.run_report([p], "--meshctl-packets", pk)["receiptJoin"]
+        self.assertEqual(j["applied"], 1)
+
+    def test_join_applied_na_without_receiptsreceived_lines(self):
+        p = self.write([rc(1, 1, "sent", 1, 0, 101, ["0000000000000001"])])
+        pk = self.write(['{"event":"packet","id":101}'])
+        raw = self.write(['{"t":1,"event":"receiptEnvelope","direction":"received","packetId":101,"receipts":[],"reads":[]}',
+                          '{"t":2,"event":"receiptsReceived","from":"!bb","receipts":1,"reads":0}'])
+        for extra in ([], ["--meshctl", raw]):
+            j = self.run_report([p], *extra, "--meshctl-packets", pk)["receiptJoin"]
+            self.assertIsNone(j["applied"])
+        out = io.StringIO()
+        self.assertEqual(fr.main([p, "--meshctl-packets", pk], out), 0)
+        self.assertIn("applied n/a (no meshctl receiptsReceived lines given)", out.getvalue())
+        self.assertNotIn("applied 0", out.getvalue())
 
     def test_join_lists_at_most_20_and_text(self):
         p = self.write([rc(i, i, "sent", 1, 0, 1000 + i) for i in range(1, 31)])

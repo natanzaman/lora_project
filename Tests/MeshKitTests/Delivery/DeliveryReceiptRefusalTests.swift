@@ -372,6 +372,74 @@ final class DeliveryReceiptRefusalTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// Review 1 (R1-1): a refusal that restores nothing still ends its hold-off with "flush everything
+    /// at once"; an entry queued during the hold-off goes at its end, not on its own 3 s.
+    func testARefusalThatRestoresNothingStillFlushesAtTheEndOfItsHoldOff() async throws {
+        let h = await readyHarness()
+        let collector = await h.collect()
+        try await receive(h, 1)
+        let first = await flush(h, expecting: 1)
+        XCTAssertTrue(first)
+        let refused = try unwrapped(await envelopes(h).first)
+        await h.advance(1_000)
+        try await receive(h, 1)  // a re-receipt, written in a second envelope
+        let second = await flush(h, expecting: 2)
+        XCTAssertTrue(second)
+        let refusedAt = h.clock.nowMs()
+        await refuse(h, refused.id)
+        let answered = await eventually { await self.requeued(collector).count == 1 }
+        XCTAssertTrue(answered)
+        let events = await requeued(collector)
+        XCTAssertEqual(events, [.receiptsRequeued(packetId: refused.id, receipts: 0, reads: 0)])
+        await h.settle()  // the flush pass runs with nothing pending
+
+        await h.advance(9_000)
+        try await receive(h, 2)  // its 3 s would end at refusal + 12 s
+        await h.parked()
+        await h.advance(999)  // refusal + 9 999 ms
+        await h.settle()
+        let held = await envelopes(h).count
+        XCTAssertEqual(held, 2)
+        await h.advance(1)  // refusal + 10 000 ms: the hold-off ends (J = 1)
+        let sent = await eventually { await self.envelopes(h).count == 3 }
+        XCTAssertTrue(sent, "flushed at the end of the hold-off, not at its own debounce")
+        XCTAssertEqual(h.clock.nowMs(), refusedAt + 10_000)
+        let batch = try unwrapped(await envelopes(h).last?.batch)
+        XCTAssertEqual(batch.receipts, [pair(2)])
+        await collector.stop()
+        await h.engine.stop()
+    }
+
+    /// The flush-all of a hold-off covers what was pending at its end, not an arrival after it.
+    func testAnArrivalAfterTheHoldOffEndedWaitsForItsOwnDebounce() async throws {
+        let h = await readyHarness()
+        let collector = await h.collect()
+        try await receive(h, 1)
+        let first = await flush(h, expecting: 1)
+        XCTAssertTrue(first)
+        let refused = try unwrapped(await envelopes(h).first)
+        await h.advance(1_000)
+        try await receive(h, 1)
+        let second = await flush(h, expecting: 2)
+        XCTAssertTrue(second)
+        await refuse(h, refused.id)
+        let answered = await eventually { await self.requeued(collector).count == 1 }
+        XCTAssertTrue(answered)
+        await h.settle()
+        await h.advance(10_000 + 5_000)  // 5 s past the end of the hold-off, nothing pending
+        try await receive(h, 2)
+        await h.parked()
+        await h.advance(h.config.receiptDebounceMs - 1)
+        await h.settle()
+        let held = await envelopes(h).count
+        XCTAssertEqual(held, 2, "not flushed at once")
+        await h.advance(1)
+        let sent = await eventually { await self.envelopes(h).count == 3 }
+        XCTAssertTrue(sent)
+        await collector.stop()
+        await h.engine.stop()
+    }
+
     func testTwelveEntriesAtTheEndOfTheHoldOffGoOutAsTenAndTwoAtOnce() async throws {
         let h = await readyHarness()
         for n in 1...10 { try await receive(h, n) }
