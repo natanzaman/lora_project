@@ -205,6 +205,9 @@ final class DeliveryReceiptChecklistTests: XCTestCase {
                 await h.advance(5_000)
                 await h.settle()
             }
+            // The last attempt must be over (the loop sleeping again) before the refusal is lifted,
+            // or a slow flush loop meets the lifted gate, sends, and leaves nothing to wait on.
+            await h.parked()
             let written = await h.sender.sent.count
             XCTAssertEqual(written, 0, refusal.name)
             let kept = await pending(h)

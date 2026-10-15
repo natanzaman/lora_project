@@ -99,6 +99,7 @@ final class DeliveryAirtimeLimitTests: XCTestCase {
         // Three attempts made, the third's 80 s wait runs. A cap of 2 is below that.
         await h.engine.setRetryLimits(DeliveryRetryLimits(maxAttempts: 2))
         await h.settle()
+        await h.parked()  // the loop re-parks on the verdict's deadline after the new limit woke it
         await h.advance(79_999)
         await h.settle()
         var rec = await h.record(DeliveryNonces.msgId(1))

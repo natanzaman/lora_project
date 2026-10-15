@@ -46,9 +46,7 @@ final class DeliveryExpiryTests: XCTestCase {
         // One sleeper at a time, with time to re-park in between: `advance` over a polling loop can
         // leave a sleeper registered against a clock that moved while its task was starting.
         let target = start + age - 1
-        while clock.wakeNext(upTo: target) {
-            for _ in 0..<100 { await Task.yield() }
-        }
+        while await h.wakeNextAndWait(upTo: target) {}
         clock.jump(toMs: target)
         let parked = await eventually {
             if let d = clock.nextDeadline, d <= clock.nowMs() { await clock.advance(byMs: 0) }

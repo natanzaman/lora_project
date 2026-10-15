@@ -357,6 +357,7 @@ final class DeliveryReceiptRefusalTests: XCTestCase {
         await refuse(h, try unwrapped(await envelopes(h).first?.id))
         let restored = await eventually { await self.pending(h).count == 1 }
         XCTAssertTrue(restored)
+        await h.parked()  // the hold-off end is the flush loop's deadline now
         await h.advance(1_000)
         try await receive(h, 2)  // its 3 s would end inside the hold-off
         await h.parked()
@@ -448,6 +449,7 @@ final class DeliveryReceiptRefusalTests: XCTestCase {
         await refuse(h, try unwrapped(await envelopes(h).first?.id))
         let restored = await eventually { await self.pending(h).count == 10 }
         XCTAssertTrue(restored)
+        await h.parked()  // the hold-off end is the flush loop's deadline now
         await h.advance(1_000)
         for n in 11...12 { try await receive(h, n) }
         await h.parked()
@@ -501,6 +503,7 @@ final class DeliveryReceiptRefusalTests: XCTestCase {
         await refuse(h, try unwrapped(await envelopes(h).first?.id))
         let restored = await eventually { await self.pending(h).count == 1 }
         XCTAssertTrue(restored)
+        await h.parked()  // the hold-off end is the flush loop's deadline now
         await h.advance(2_000)
         await h.engine.handleInbound(packet)  // meets the restored entry
         await h.settle()

@@ -75,6 +75,7 @@ final class DeliveryReceiptEventsTests: XCTestCase {
         let tried = await eventually { await h.sender.failedSends >= 1 }
         XCTAssertTrue(tried)
         await h.sender.setFailure(.payloadTooLarge)
+        await h.parked()  // the retry must be sleeping again, or the advance below is lost
         await h.advance(h.config.sendErrorRetryDelayMs)
         let large = await eventually { await h.sender.failedSends >= 2 }
         XCTAssertTrue(large)

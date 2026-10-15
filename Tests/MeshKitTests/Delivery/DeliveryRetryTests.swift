@@ -615,6 +615,7 @@ final class DeliveryRetryTests: XCTestCase {
         let t0 = h.clock.nowMs()
         await h.sender.setState(.unavailable)
         await h.settle()
+        await h.parked()  // the record's expiry keeps a sleeper even with the link down
         // The 20 s timer passes while the link is down: no attempt, no count.
         await h.advance(60_000)
         await h.settle()
@@ -695,6 +696,7 @@ final class DeliveryRetryTests: XCTestCase {
         XCTAssertTrue(handed)
         await h.sender.setState(.unavailable)
         await h.settle()
+        await h.parked()  // the record's expiry deadline is what the advance must fire
         await h.advance(13 * 3_600_000)
         let expired = await h.waitRecord(m.msgId) { $0.state == .failed && $0.failure == .expired }
         XCTAssertTrue(expired)

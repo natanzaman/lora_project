@@ -245,15 +245,50 @@ final class DeliveryHarness: @unchecked Sendable {
         await eventually { await self.sender.sent.count >= n }
     }
 
-    /// Waits until a loop is sleeping on the clock, then lets the dust settle.
-    func parked(_ sleepers: Int = 1) async {
-        let ok = await clock.waitForSleepers(sleepers)
-        XCTAssertTrue(ok, "no task parked on the clock")
+    /// Waits until a loop is sleeping on the clock, then lets the dust settle. The sleeper must also
+    /// have outlived a few real milliseconds without a new registration: a wake-up signal stored
+    /// while the loop was busy ends its next park at once, so the first sleeper seen can be one
+    /// that is about to be cancelled and replaced, against a clock an `advance` has moved by then.
+    func parked(_ sleepers: Int = 1, file: StaticString = #filePath, line: UInt = #line) async {
+        var ok = await clock.waitForSleepers(sleepers)
+        var quiet = 0
+        var seen = clock.registrations
+        var tries = 0
+        while ok && quiet < 3 && tries < 500 {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+            tries += 1
+            let now = clock.registrations
+            quiet = now == seen && clock.sleeperCount >= sleepers ? quiet + 1 : 0
+            seen = now
+            if clock.sleeperCount < sleepers { ok = await clock.waitForSleepers(sleepers) }
+        }
+        XCTAssertTrue(ok, "no task parked on the clock", file: file, line: line)
         await settle()
     }
 
+    /// Moves the clock like `ManualClock.advance`, but wakes one sleeper at a time and waits for the
+    /// woken loop to park again before the next wake. `ManualClock.advance` sets the final time
+    /// after only a few yields, so a loop that re-parks late (a loaded host) registers its sleeper
+    /// against a clock that already moved, and the timer ends up late by the overshoot.
     func advance(_ ms: Int64) async {
-        await clock.advance(byMs: ms)
+        let target = clock.nowMs() + ms
+        while await wakeNextAndWait(upTo: target) {}
+        clock.jump(toMs: target)
+        await settle()
+    }
+
+    /// Wakes the earliest sleeper due by `limit`, if any, and waits for its task to park again (a new
+    /// registration) or to find nothing to wait for (up to 10 ms).
+    func wakeNextAndWait(upTo limit: Int64) async -> Bool {
+        let before = clock.registrations
+        guard clock.wakeNext(upTo: limit) else { return false }
+        var waited = 0
+        while clock.registrations == before && waited < 10 {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+            waited += 1
+        }
+        await settle()
+        return true
     }
 
     func waitRecord(_ msgId: UInt64, _ predicate: @escaping @Sendable (OutboundMessage) -> Bool) async -> Bool {
