@@ -1,6 +1,6 @@
 # Handoff: Phase 4c chat 1 (receipt path, burst limits, meshctl harness)
 
-- **Tree:** worktree `.claude/worktrees/relaxed-swirles-d871e4`, branch `claude/relaxed-swirles-d871e4`, HEAD `77f10f0` (main is at `53c7d2c`: the 4b bench docs; merge or rebase before committing). Nothing committed. 68 paths staged by explicit `git add`. Unstaged: only `tools/ref_python/.venv`, a symlink to the main checkout's venv so the gate runs in the worktree. **Never commit it.**
+- **Tree:** worktree `.claude/worktrees/relaxed-swirles-d871e4`, branch `claude/relaxed-swirles-d871e4`, cut from `77f10f0`. Committed as `2201a8b` (68 paths, explicit `git add`), merged into chat 2's branch as `525d402`, and on `main` since `efedf11` (fast-forward, 2026-10-15). At the time of writing nothing was committed yet; corrected by the lora hub on 2026-10-15. Unstaged: only `tools/ref_python/.venv`, a symlink to the main checkout's venv so the gate runs in the worktree. **Never commit it.**
 - **Gate** (`tools/check.sh` on the staged tree, 2026-10-15 01:10, after D's last change):
   ```
   PASS  swift build, 0 warnings
