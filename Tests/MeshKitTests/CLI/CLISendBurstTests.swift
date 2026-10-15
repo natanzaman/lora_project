@@ -168,6 +168,11 @@ final class CLISendBurstTests: XCTestCase {
         try lines.map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any], $0) }
     }
 
+    /// The per-text lines and the summary: `--json` also streams `"event":"state"` lines before them.
+    private func finals(_ lines: [String]) throws -> [[String: Any]] {
+        try objects(lines).filter { $0["event"] == nil }
+    }
+
     // MARK: The length check
 
     /// Fits alone, not with " 50/50": refused with exit 2 before anything is connected or written.
@@ -256,8 +261,8 @@ final class CLISendBurstTests: XCTestCase {
         let r = try await run(["--count", "3", "--every", "1", "--wait", "30", "--json"], driver: driver, clock: clock)
         XCTAssertEqual(r.status, 0, r.out.stderr)
         let lines = r.out.stdoutLines
-        XCTAssertEqual(lines.count, 4, lines.joined(separator: "\n"))
-        let objs = try objects(lines)
+        let objs = try finals(lines)
+        XCTAssertEqual(objs.count, 4, lines.joined(separator: "\n"))
         for (index, o) in objs.prefix(3).enumerated() {
             XCTAssertEqual(
                 Set(o.keys),
@@ -309,7 +314,7 @@ final class CLISendBurstTests: XCTestCase {
         XCTAssertTrue(r.out.stderr.contains("could not queue the text (text 2 of 2)"), r.out.stderr)
         XCTAssertTrue(r.out.stderr.contains("text 1 of 2"), r.out.stderr)
         XCTAssertTrue(r.out.stderr.contains("stays queued in \(state.path)"), r.out.stderr)
-        let objs = try objects(r.out.stdoutLines)
+        let objs = try finals(r.out.stdoutLines)
         XCTAssertEqual(objs.first?["state"] as? String, "heardOnMesh", "text 1 is reported with its state")
     }
 
@@ -317,25 +322,20 @@ final class CLISendBurstTests: XCTestCase {
         let clock = ManualClock()
         let driver = try makeDriver(clock: clock)
         var limited = false
-        let r = try await run(["--count", "3", "--every", "1", "--wait", "30", "--json"], driver: driver, clock: clock) { elapsed, _ in
+        let r = try await run(["--count", "3", "--every", "1", "--wait", "30", "--json"], driver: driver, clock: clock) { elapsed, out in
             // Text 2 is queued and the clock waits for text 3: the node now refuses what text 3 needs.
             guard !limited, elapsed >= 1000 else { return }
+            // Text 2 is fully done (its state line says so), not just written: no sleep needed.
             let delivered = await waitUntil {
-                driver.toRadio.filter {
-                    if case .packet(let p)? = $0.payloadVariant, case .decoded(let d)? = p.payloadVariant {
-                        return d.portnum == .privateApp
-                    }
-                    return false
-                }.count >= 2
+                out.stdoutLines.contains { $0.contains("\"i\":2") && $0.contains("\"state\":\"delivered\"") && $0.contains("\"event\"") }
             }
-            XCTAssertTrue(delivered)
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertTrue(delivered, out.stdoutLines.joined(separator: "\n"))
             driver.node.broadcastPayloadLimit = 10
             limited = true
         }
         XCTAssertEqual(r.status, 1, r.out.stderr)
-        let objs = try objects(r.out.stdoutLines)
-        XCTAssertEqual(objs.count, 4)
+        let objs = try finals(r.out.stdoutLines)
+        guard objs.count == 4 else { return XCTFail("expected 3 text lines and a summary:\n\(r.out.stdoutLines.joined(separator: "\n"))") }
         XCTAssertEqual(objs.prefix(3).map { $0["state"] as? String }, ["delivered", "delivered", "failed"])
         XCTAssertEqual(objs[2]["failure"] as? String, "tooLarge")
         XCTAssertTrue(objs[2]["deliveredMs"] is NSNull)
@@ -344,5 +344,157 @@ final class CLISendBurstTests: XCTestCase {
         let errors = r.out.stderr.split(separator: "\n").filter { $0.hasPrefix("error:") }
         XCTAssertEqual(errors.count, 1, r.out.stderr)
         XCTAssertTrue(errors[0].contains("text 3 of 3") && errors[0].contains("delivery failed (tooLarge)"), r.out.stderr)
+    }
+
+    // MARK: Phase 4c harness (H1, H4)
+
+    /// H4: a state line is written when the state changes, long before the run ends, and the
+    /// summary comes last.
+    func testBurstJSONStreamsStateLinesAsTheyHappen() async throws {
+        let clock = ManualClock()
+        let driver = try makeDriver(clock: clock)
+        var seenEarly: [[String: Any]] = []
+        let r = try await run(["--count", "2", "--every", "1", "--wait", "30", "--json"], driver: driver, clock: clock) { elapsed, out in
+            // Text 1 is delivered and the CLI waits for the clock to reach text 2: its lines are out already.
+            guard seenEarly.isEmpty, elapsed < 1000 else { return }
+            let got = await waitUntil { out.stdoutLines.contains { $0.contains("\"state\":\"delivered\"") } }
+            XCTAssertTrue(got, out.stdoutLines.joined(separator: "\n"))
+            seenEarly = (try? self.objects(out.stdoutLines)) ?? []
+        }
+        XCTAssertEqual(r.status, 0, r.out.stderr)
+        XCTAssertFalse(seenEarly.isEmpty, "no line was written before the run ended")
+        XCTAssertTrue(seenEarly.allSatisfy { $0["event"] as? String == "state" && $0["summary"] == nil }, "\(seenEarly)")
+        let all = try objects(r.out.stdoutLines)
+        XCTAssertNotNil(all.last?["summary"], "the summary is the last line")
+        let states = all.filter { $0["event"] as? String == "state" }
+        for i in 1...2 {
+            let mine = states.filter { $0["i"] as? Int == i }
+            XCTAssertEqual(mine.first?["state"] as? String, "queued", "\(mine)")
+            XCTAssertEqual(mine.last?["state"] as? String, "delivered", "\(mine)")
+            XCTAssertEqual(Set(mine.compactMap { $0["msgId"] as? String }).count, 1)
+            XCTAssertEqual(mine.first?["n"] as? Int, 2)
+            XCTAssertTrue(mine.allSatisfy { $0["t"] is Int64 || $0["t"] is Int })
+        }
+        XCTAssertFalse(r.out.stdoutLines.joined().contains("hello"), "the text is never printed")
+    }
+
+    /// H1: earlier texts stay as they are, only this run's text goes out, the count is reported.
+    func testNoResumeLeavesEarlierTextsUntouchedAndReportsHowManyWereSkipped() async throws {
+        let clock = ManualClock()
+        let driver = try makeDriver(clock: clock)
+        let state = try tempDirectory("state")
+        let storeURL = state.appendingPathComponent("delivery.json")
+        // Two unfinished texts from an earlier run and one that was delivered.
+        let old = DeliverySnapshot(outbound: [
+            OutboundMessage(msgId: 0xa1, text: "old one", sentAtMs: 1_000, state: .queued, nonce: Data(repeating: 1, count: 12)),
+            OutboundMessage(msgId: 0xa2, text: "old two", sentAtMs: 2_000, state: .heardOnMesh, attempts: 1, nonce: Data(repeating: 2, count: 12)),
+            OutboundMessage(msgId: 0xa3, text: "old three", sentAtMs: 3_000, state: .delivered, attempts: 1, nonce: Data(repeating: 3, count: 12)),
+        ])
+        try await FileDeliveryStore(url: storeURL, clock: clock).save(old)
+        let before = try Data(contentsOf: storeURL)
+
+        let r = try await run(["--no-resume", "--wait", "30", "--json"], driver: driver, clock: clock, stateDirectory: state)
+        XCTAssertEqual(r.status, 0, r.out.stderr)
+        let sent = driver.node.packetsReceived.filter { $0.decoded.portnum == .privateApp }
+        XCTAssertEqual(sent.count, 1, "only this run's text goes out")
+        XCTAssertEqual(try Data(contentsOf: storeURL), before, "delivery.json is not touched")
+        let objs = try finals(r.out.stdoutLines)
+        XCTAssertEqual(objs.count, 2)
+        XCTAssertEqual(objs[1]["summary"] as? [String: Int], ["n": 1, "delivered": 1, "failed": 0, "pending": 0, "skippedEarlier": 2])
+    }
+
+    func testNoResumeSkipCountIsInTheTextSummaryToo() async throws {
+        let clock = ManualClock()
+        let driver = try makeDriver(clock: clock)
+        let state = try tempDirectory("state")
+        try await FileDeliveryStore(url: state.appendingPathComponent("delivery.json"), clock: clock).save(
+            DeliverySnapshot(outbound: [OutboundMessage(msgId: 0xa1, text: "old", sentAtMs: 1, nonce: Data(repeating: 1, count: 12))]))
+        let r = try await run(["--no-resume", "--wait", "30"], driver: driver, clock: clock, stateDirectory: state)
+        XCTAssertEqual(r.status, 0, r.out.stderr)
+        XCTAssertTrue(r.out.stdoutLines.contains { $0.contains("--no-resume: skipped 1 earlier unfinished text") }, r.out.stdoutLines.joined(separator: "\n"))
+    }
+
+    func testWithoutNoResumeSummaryHasNoSkipKey() async throws {
+        let clock = ManualClock()
+        let driver = try makeDriver(clock: clock)
+        let r = try await run(["--wait", "30", "--json"], driver: driver, clock: clock)
+        let summary = try XCTUnwrap(try finals(r.out.stdoutLines).last?["summary"] as? [String: Int])
+        XCTAssertNil(summary["skippedEarlier"])
+    }
+
+    func testNoResumeAndLogPacketsFlagsParse() throws {
+        var warnings: [String] = []
+        let ok = try CLIArguments.parse(
+            ["send-text", "hi", "--crew-file", try crewFile(), "--no-resume", "--log-packets", "p.jsonl"], warnings: &warnings
+        ).get()
+        guard case .sendText(let o) = ok else { return XCTFail("\(ok)") }
+        XCTAssertTrue(o.noResume)
+        XCTAssertEqual(o.logPackets, "p.jsonl")
+        // --no-resume only makes sense with a crew; --log-packets works for plain texts too.
+        XCTAssertThrowsError(try CLIArguments.parse(["send-text", "hi", "--no-resume"], warnings: &warnings).get())
+        let plain = try CLIArguments.parse(["send-text", "hi", "--log-packets", "p.jsonl"], warnings: &warnings).get()
+        guard case .sendText(let p) = plain else { return XCTFail("\(plain)") }
+        XCTAssertEqual(p.logPackets, "p.jsonl")
+        XCTAssertFalse(p.noResume)
+    }
+
+    // MARK: Phase 4c A2: receipt knobs
+
+    func testReceiptKnobFlagsParseWarnAndMapToTheConfig() throws {
+        var warnings: [String] = []
+        let file = try crewFile()
+        let parsed = try CLIArguments.parse([
+            "send-text", "hi", "--crew-file", file, "--receipt-jitter-ms", "700", "--receipt-want-ack",
+            "--receipt-repeat-after-ms", "4000", "--receipt-priority", "high",
+        ], warnings: &warnings).get()
+        guard case .sendText(let o) = parsed else { return XCTFail("\(parsed)") }
+        XCTAssertEqual(warnings.filter { $0.contains("--receipt-") }.count, 1, "\(warnings)")
+        let config = o.receiptKnobs.config
+        XCTAssertEqual(config.receiptJitterMs, 700)
+        XCTAssertTrue(config.receiptWantAck)
+        XCTAssertEqual(config.receiptRepeatAfterMs, 4000)
+        XCTAssertEqual(config.receiptPriority, .high)
+
+        // Absent: the defaults, and no warning.
+        warnings = []
+        let plain = try CLIArguments.parse(["watch", "--crew-file", file], warnings: &warnings).get()
+        guard case .watch(let w) = plain else { return XCTFail("\(plain)") }
+        XCTAssertTrue(warnings.isEmpty)
+        XCTAssertEqual(w.receiptKnobs.config, DeliveryConfig())
+        let watched = try CLIArguments.parse(
+            ["watch", "--crew-file", file, "--receipt-priority", "reliable"], warnings: &warnings).get()
+        guard case .watch(let w2) = watched else { return XCTFail("\(watched)") }
+        XCTAssertEqual(w2.receiptKnobs.priority, .reliable)
+        XCTAssertEqual(warnings.count, 1)
+    }
+
+    func testReceiptKnobFlagsRejectBadValuesAndAMissingCrew() throws {
+        var warnings: [String] = []
+        let file = try crewFile()
+        for bad in [
+            ["--receipt-jitter-ms", "-1"], ["--receipt-jitter-ms", "abc"], ["--receipt-repeat-after-ms", "99999999"],
+            ["--receipt-priority", "urgent"],
+        ] {
+            XCTAssertThrowsError(try CLIArguments.parse(["send-text", "hi", "--crew-file", file] + bad, warnings: &warnings).get(), "\(bad)")
+        }
+        XCTAssertThrowsError(try CLIArguments.parse(["watch", "--receipt-want-ack"], warnings: &warnings).get())
+    }
+
+    // MARK: Phase 4c A2: the packet log tail
+
+    func testPacketLogFinishWritesEveryPacketAlreadyHandedToTheStream() async throws {
+        let url = try tempDirectory("tail").appendingPathComponent("p.jsonl")
+        let log: CLIPacketLog
+        switch CLIPacketLog.open(path: url.path) {
+        case .success(let l): log = l
+        case .failure(let f): return XCTFail(f.message)
+        }
+        let (stream, continuation) = AsyncStream<ReceivedPacket>.makeStream()
+        log.attach(stream)
+        for i in 1...300 { continuation.yield(ReceivedPacket(from: 0x2222_0002, id: UInt32(i), receivedAtMs: Int64(i))) }
+        // The stream never ends (a stopped session leaves it open), so finish() must drain it itself.
+        await log.finish()
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 300)
     }
 }

@@ -36,7 +36,7 @@ Every stream is independent per call; `sessionEvents()` and `events()` start wit
 | `.roster(fromNode:, RosterAnnounce)` | new authentic announce; `node_num == fromNode` is enforced by Open |
 | `.memberHeard(node:, atMs:)` | an authentic, replay-`accept`ed envelope of any type from another node; emitted before that envelope's own update |
 | `.dropped(fromNode:, reason:)` | diagnostics only |
-| `.receiptsSent` / `.receiptsReceived` | counts only |
+| `.receiptsSent` / `.receiptsReceived` | counts only (0.2.0); ids and packet id from 0.3.0, below |
 
 `DeliveryState`: `queued → handedToNode → heardOnMesh → delivered`, or `failed(DeliveryFailure)`; a later receipt turns any `failed` into `delivered`. Failures: `noReceipt, expired, rejectedByNode, nodeChanged, storageFailed, tooLarge, notCrewChannel, superseded` (events only).
 
@@ -122,6 +122,15 @@ Node GPS while a node is ready, phone GPS only without one (15 s handover); neve
 ## BLE background
 
 `UIBackgroundModes: bluetooth-central` and `NSBluetoothAlwaysUsageDescription`; a `restoreIdentifier` on `CoreBluetoothCentral` for state restoration; the session keeps running in the background with no foreground timers. MeshKit never opens Bluetooth on its own.
+
+## Coming in 0.3.0 (Phase 4c, tagged after 4c-3; not in 0.2.0)
+
+- **`DeliveryUpdate` shape change** (decision P4-14): `.receiptsSent(fromNode:packetId:receipts:reads:isRepeat:)` and `.receiptsReceived(fromNode:packetId:receipts:reads:)` carry the pairs (`[Receipt]`) and the envelope's `MeshPacket.id` instead of counts; new `.receiptsRequeued(packetId:receipts:reads:)` when the node refused a receipt envelope and its entries were put back (spec 11, Receipts). Festy's `switch` over `DeliveryUpdate` needs the new case; count with `.count` where it showed counts. Phone-log `receipts_envelope` lines gain `packet=`, `ids=`, `read_ids=`, `repeat=`.
+- **Slot reserve** (P4-11): every packet MeshKit's engine builds except receipt envelopes carries `OutgoingPacket.slotReserve` = `DeliveryConfig.trackedSlotReserve` (4), so texts, events, announces and requests wait while the node reports 4 or fewer free TX slots (capped at a quarter of the node's queue length) and receipts can always use the last slots. Packets festy builds itself and sends through `Session` default to reserve 0; give festy's own automatic sends (position requests, anything periodic) `OutgoingPacket.defaultTrackedSlotReserve` so they never crowd out receipts. `Session` also sends a zero-airtime heartbeat probe when the node has reported 0 free for 15 s (P4-12, `SessionConfig.queueProbeAfterMs`).
+- **Receipt rules** (spec 11, S1/S2): re-receipt limit 20 s (was 60 s); a refused receipt envelope's entries are resealed after `10 s x J`. No API change.
+- **Airtime policy** (`AirtimePolicy`, P4-10): the raised level keeps 4 attempts and retry factor 2 (was 2 and 3). Festy picks this up if it uses `AirtimeGovernor`.
+- **Receipt bench knobs** (`DeliveryConfig.receiptJitterMs`, `receiptWantAck`, `receiptRepeatAfterMs`, `receiptPriority`): development only, defaults = spec behaviour; 4c-3 may change one default (S3). Festy should not set them.
+- **Hand-over items 2 and 4 (bench record, updated):** a "not delivered" or "Failed: no receipt" can still be a held or lost receipt, not a lost text; with 0.3.0 the sender gets more receipt chances (20 s re-receipt limit, refused receipts resent, raised level keeps 4 attempts) but late receipts still happen, so festy's delivery display must keep accepting a receipt minutes late (a `failed` record turns `delivered`), and show "Failed: no receipt" as "may not have arrived". Inbound bubbles show the sender's time plus "arrived HH:MM" when more than 60 s late (demo app, B11; hand-over item 6).
 
 ## UNVERIFIED (software only)
 

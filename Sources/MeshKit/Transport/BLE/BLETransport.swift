@@ -228,7 +228,8 @@ public final class BLETransport: MeshTransport, @unchecked Sendable {
         var peripheral: (any BLEPeripheral)?
         do {
             do {
-                try await central.waitUntilPoweredOn(timeoutMs: config.bluetoothReadyTimeoutMs, clock: clock)
+                try await central.waitUntilPoweredOn(
+                    timeoutMs: config.bluetoothReadyTimeoutMs, waitsWhilePoweredOff: true, clock: clock)
             } catch {
                 throw SetupFailure(Self.radioMessage(error))
             }

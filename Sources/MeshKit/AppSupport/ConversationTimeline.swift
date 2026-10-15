@@ -150,14 +150,22 @@ public struct ConversationItem: Sendable, Equatable, Identifiable {
     public var replyRef: Receipt?
     /// Inbound rows only: the user has seen it.
     public var isRead: Bool
-    /// The time shown in the bubble: when I queued my text, when this phone received theirs.
+    /// The time shown in the bubble: the sender's own time (when I queued mine, when they sent
+    /// theirs), the same one the rows are ordered by.
     public var bubbleTimeMs: Int64
+    /// Inbound rows only: when this phone got the text, set only when that was more than
+    /// `lateArrivalMs` after the sender sent it (the bubble then adds "arrived HH:MM"). Never set when
+    /// this phone's clock reads earlier than the sender's.
+    public var arrivedLabelMs: Int64?
+
+    /// A text counts as late to this phone when it arrived more than this after it was sent.
+    public static let lateArrivalMs: Int64 = 60_000
 
     public init(
         direction: ConversationDirection, node: UInt32?, senderName: String?, msgId: UInt64, text: String,
         sentAtMs: Int64, hopsAway: Int? = nil, delivery: DeliveryPresentation? = nil,
         receivedAtMs: Int64? = nil, replyTo: Receipt? = nil, quote: Quote? = nil, tick: Tick? = nil,
-        replyRef: Receipt? = nil, isRead: Bool = false, bubbleTimeMs: Int64? = nil
+        replyRef: Receipt? = nil, isRead: Bool = false
     ) {
         self.id = Self.makeId(direction: direction, node: node, msgId: msgId)
         self.direction = direction
@@ -174,7 +182,10 @@ public struct ConversationItem: Sendable, Equatable, Identifiable {
         self.tick = tick
         self.replyRef = replyRef ?? (direction == .inbound ? node.map { Receipt(fromNode: $0, msgId: msgId) } : nil)
         self.isRead = isRead
-        self.bubbleTimeMs = bubbleTimeMs ?? (direction == .inbound ? receivedAtMs ?? sentAtMs : sentAtMs)
+        self.bubbleTimeMs = sentAtMs
+        if direction == .inbound, let receivedAtMs, receivedAtMs - sentAtMs > Self.lateArrivalMs {
+            self.arrivedLabelMs = receivedAtMs
+        }
     }
 
     static func makeId(direction: ConversationDirection, node: UInt32?, msgId: UInt64) -> String {
@@ -293,7 +304,7 @@ public enum ConversationTimeline {
                 delivery: DeliveryPresentation(m, nowMs: nowMs, config: config, retryLimits: retryLimits),
                 replyTo: m.replyTo, quote: quote(for: m.replyTo),
                 tick: tick(for: m, nowMs: nowMs, config: config, crewNodes: crewNodes, myNodeNum: myNodeNum),
-                replyRef: ownNode.map { Receipt(fromNode: $0, msgId: m.msgId) }, bubbleTimeMs: m.sentAtMs)
+                replyRef: ownNode.map { Receipt(fromNode: $0, msgId: m.msgId) })
         }
         for t in incomingInOrder {
             rows.append(ConversationItem(
@@ -301,8 +312,7 @@ public enum ConversationTimeline {
                 senderName: nameFor(t.fromNode) ?? PresentationFormat.nodeId(t.fromNode),
                 msgId: t.msgId, text: t.text, sentAtMs: t.sentAtMs, hopsAway: t.hopsAway,
                 receivedAtMs: t.receivedAtMs, replyTo: t.replyTo, quote: quote(for: t.replyTo),
-                replyRef: Receipt(fromNode: t.fromNode, msgId: t.msgId), isRead: t.readAtMs != nil,
-                bubbleTimeMs: t.receivedAtMs))
+                replyRef: Receipt(fromNode: t.fromNode, msgId: t.msgId), isRead: t.readAtMs != nil))
         }
         return rows.sorted { a, b in
             if a.sentAtMs != b.sentAtMs { return a.sentAtMs < b.sentAtMs }

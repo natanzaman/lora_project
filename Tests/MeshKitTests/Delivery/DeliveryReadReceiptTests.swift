@@ -230,11 +230,11 @@ final class DeliveryReadReceiptTests: XCTestCase {
         let dropped = await eventually { await h.store.snapshot()?.pendingReceipts.map(\.msgId) == [self.textId(2)] }
         XCTAssertTrue(dropped, "the upgrade did not make the entry younger")
         await h.parked()
-        await h.advance(20 * 60_000 - 1)  // +50 min: exactly 30 min after text 2's read was queued
+        await h.advance(20 * 60_000 - 2)  // 1 ms before 30 min after text 2's read was queued
         await h.settle()
         let kept = await h.store.snapshot()?.pendingReceipts
-        XCTAssertEqual(kept?.count, 1, "30 min exactly is kept")
-        await h.advance(1)
+        XCTAssertEqual(kept?.count, 1, "29:59.999 is kept")
+        await h.advance(1)  // 30 min exactly: dropped, inclusive (spec 11, Receipts)
         let gone = await waitPendingEmpty(h)
         XCTAssertTrue(gone, "a read entry is dropped 30 min after it was queued, like a receipt")
         await h.engine.stop()

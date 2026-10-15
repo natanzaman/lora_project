@@ -28,6 +28,7 @@ extension DiagnosticKind {
         case .incomingText: return "incoming_text"
         case .txQueue: return "tx_queue"
         case .receiptsEnvelope: return "receipts_envelope"
+        case .receiptsRequeued: return "receipts_requeued"
         case .rosterAnnounce: return "roster_announce"
         case .droppedEnvelope: return "dropped_envelope"
         case .memberHeard: return "member_heard"
@@ -108,11 +109,19 @@ extension DiagnosticKind {
                 ("from", from.value), ("id", id.description), ("bytes", String(bytes)), ("reply", String(isReply)),
                 hops.map { ("hops", String($0)) },
             ]
-        case .receiptsEnvelope(let direction, let node, let receipts, let reads):
+        case .receiptsEnvelope(let direction, let node, let receipts, let reads, let packet, let ids, let readIds, let isRepeat):
+            // An empty or absent list is left out: the counts already say so.
+            func list(_ ids: [DiagnosticMsgId]?) -> String? {
+                guard let ids, !ids.isEmpty else { return nil }
+                return ids.map(\.description).joined(separator: ",")
+            }
             out = [
                 ("dir", direction.rawValue), ("node", node.value), ("receipts", String(receipts)),
-                ("reads", String(reads)),
+                ("reads", String(reads)), packet.map { ("packet", String($0)) }, list(ids).map { ("ids", $0) },
+                list(readIds).map { ("read_ids", $0) }, isRepeat.map { ("repeat", String($0)) },
             ]
+        case .receiptsRequeued(let packet, let receipts, let reads):
+            out = [("packet", String(packet)), ("receipts", String(receipts)), ("reads", String(reads))]
         case .rosterAnnounce(let from, let members):
             out = [("from", from.value), members.map { ("members", String($0)) }]
         case .droppedEnvelope(let from, let reason): out = [("from", from.value), ("reason", reason.rawValue)]

@@ -13,14 +13,15 @@ from datetime import datetime
 KNOWN_KINDS = {
     "outbound", "packetResult", "incomingText", "packetHeard", "nodeStats",
     "txQueue", "phoneBattery", "positionAccuracy", "sessionState",
+    "receiptsEnvelope", "receiptsRequeued", "sessionNote",
 }
 # Every kind name the app can write (DiagnosticEvent.swift). A well-formed line of a
 # kind the report does not use counts as "ignored", not "skipped".
 APP_KINDS = KNOWN_KINDS | {
     "appLaunch", "scenePhase", "bluetoothState", "locationPermission", "logsShared",
     "logsDeleted", "manualSnapshot", "rollingLogPaused", "leftCrew", "handshakeComplete",
-    "nodesReloaded", "sessionNote", "sessionNoteDuringRestart", "senderAvailability",
-    "pairingStarted", "pairingFailed", "receiptsEnvelope", "rosterAnnounce",
+    "nodesReloaded", "sessionNoteDuringRestart", "senderAvailability",
+    "pairingStarted", "pairingFailed", "rosterAnnounce",
     "droppedEnvelope", "memberHeard", "positionReceived", "setupStarted", "setupResult",
     "guardRemoved", "guardNotConfiguredForCrew", "guardFailed", "executorStatus",
     "setupSkipped", "expectedNodeRestart", "sosStarted", "sosSent", "sosCancelled",
@@ -343,6 +344,112 @@ def analyse_session(events):
             "everReady": seen_ready}
 
 
+def analyse_receipts(events):
+    """Receipt envelopes, refusals, queue probes and the text outcome (4c, P4-14)."""
+    side = lambda: {"envelopes": 0, "receipts": 0, "reads": 0, "repeats": 0}
+    out = {"sent": side(), "received": side()}
+    has_ids = False
+    req_n = req_entries = probes = 0
+    for e in events:
+        f, k = e["_f"], e["_kind"]
+        if k == "receiptsEnvelope" and f.get("direction") in out:
+            d = out[f["direction"]]
+            d["envelopes"] += 1
+            d["receipts"] += f["receipts"] if num(f.get("receipts")) else 0
+            d["reads"] += f["reads"] if num(f.get("reads")) else 0
+            if f.get("isRepeat") is True:
+                d["repeats"] += 1
+            if f.get("packetId") is not None or f.get("receiptIds") or f.get("readIds"):
+                has_ids = True
+        elif k == "receiptsRequeued":
+            req_n += 1
+            req_entries += sum(f[a] for a in ("receipts", "reads") if num(f.get(a)))
+        elif k == "sessionNote" and f.get("code") == "queue_probe":
+            probes += 1
+    by_id = {}
+    for e in events:
+        if e["_kind"] == "outbound" and isinstance(e["_f"].get("msgId"), str):
+            by_id.setdefault(e["_f"]["msgId"], []).append(e)
+    delivered = failed = 0
+    secs = []
+    for evs in by_id.values():
+        h = d = None
+        fail = False
+        for e in evs:
+            st = e["_f"].get("state")
+            if st == "handedToNode" and h is None:
+                h = e["wallMs"]
+            elif st == "delivered" and d is None:
+                d = e["wallMs"]
+            elif st == "failed":
+                fail = True
+        if d is not None:
+            delivered += 1
+            if h is not None:
+                secs.append((d - h) / 1000.0)
+        elif fail:
+            failed += 1
+    return {"sent": out["sent"], "received": out["received"],
+            "requeued": {"envelopes": req_n, "entries": req_entries},
+            "queueProbes": probes, "hasIds": has_ids,
+            "texts": {"delivered": delivered, "failed": failed,
+                      "handedToDeliveredSec": dist_stats(secs)}}
+
+
+def load_packet_ids(path):
+    ids = set()
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and isinstance(obj.get("id"), int) and not isinstance(obj["id"], bool):
+                ids.add(obj["id"])
+    return ids
+
+
+def load_applied_ids(paths):
+    """packetIds of receiptEnvelope `received` lines in meshctl watch output."""
+    ids = set()
+    for path in paths:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(obj, dict) and obj.get("event") == "receiptEnvelope"
+                        and obj.get("direction") == "received" and isinstance(obj.get("packetId"), int)):
+                    ids.add(obj["packetId"])
+    return ids
+
+
+def analyse_receipt_join(events, packets_path, meshctl_paths):
+    """Phone-sent receipt envelopes against the other node's packet log. None without the option.
+    Applied = a meshctl `receiptEnvelope` `received` line with that packetId."""
+    if packets_path is None:
+        return None
+    heard_ids = load_packet_ids(packets_path)
+    applied_ids = load_applied_ids(meshctl_paths)
+    sent = []
+    for e in events:
+        f = e["_f"]
+        if (e["_kind"] == "receiptsEnvelope" and f.get("direction") == "sent"
+                and isinstance(f.get("packetId"), int) and not isinstance(f["packetId"], bool)):
+            sent.append(f["packetId"])
+    ids = set(sent)
+    heard = [i for i in sent if i in heard_ids]
+    never = []
+    for i in sent:
+        if i not in heard_ids and i not in never:
+            never.append(i)
+    return {"file": packets_path, "sent": len(sent), "heard": len(heard),
+            "applied": sum(1 for i in sent if i in applied_ids),
+            "neverHeard": len([i for i in sent if i not in heard_ids]),
+            "neverHeardIds": never[:20], "idsConsidered": len(ids)}
+
+
 def analyse_meshctl(path):
     texts, summary = load_meshctl(path)
     heard_s, deliv_s, attempts = [], [], 0
@@ -388,6 +495,8 @@ def build_report(args, files):
         "positionAccuracy": analyse_position(events),
         "link": analyse_session(events),
         "meshctl": [analyse_meshctl(p) for p in args.meshctl],
+        "receipts": analyse_receipts(events),
+        "receiptJoin": analyse_receipt_join(events, args.meshctl_packets, args.meshctl),
     }
 
 
@@ -501,6 +610,28 @@ def render_text(r):
             L.append("    time to delivered: " + dist_line(m["toDeliveredSec"]))
             sm = m["summary"]
             L.append("    summary: " + (", ".join("%s=%s" % (a, sm[a]) for a in ("n", "delivered", "failed", "pending") if a in sm) if sm else "none"))
+    rc = r["receipts"]
+    L.append("")
+    L.append("9. Receipts")
+    if not rc["hasIds"]:
+        L.append("  no receipt ids in this log")
+    for name in ("sent", "received"):
+        d = rc[name]
+        L.append("  envelopes %s: %d (receipt entries %d, read entries %d, repeats %d)" % (
+            name, d["envelopes"], d["receipts"], d["reads"], d["repeats"]))
+    L.append("  refused envelopes (requeued): %d, entries put back: %d" % (
+        rc["requeued"]["envelopes"], rc["requeued"]["entries"]))
+    L.append("  queue probes: %d" % rc["queueProbes"])
+    L.append("  texts delivered: %d, failed: %d; handedToNode to delivered: %s" % (
+        rc["texts"]["delivered"], rc["texts"]["failed"], dist_line(rc["texts"]["handedToDeliveredSec"])))
+    j = r["receiptJoin"]
+    if j is not None:
+        L.append("")
+        L.append("10. Receipt join (%s)" % j["file"])
+        L.append("  sent %d, heard by other node %d, applied %d, never heard %d" % (
+            j["sent"], j["heard"], j["applied"], j["neverHeard"]))
+        if j["neverHeardIds"]:
+            L.append("  never heard packet ids (up to 20): " + ", ".join(str(i) for i in j["neverHeardIds"]))
     return "\n".join(L) + "\n"
 
 
@@ -514,6 +645,8 @@ def main(argv=None, out=None):
     ap.add_argument("logs", nargs="+", metavar="LOG", help="exported log, snapshot or rolling log (JSONL)")
     ap.add_argument("--meshctl", action="append", default=[], metavar="FILE",
                     help="meshctl send-text --json output (repeatable)")
+    ap.add_argument("--meshctl-packets", metavar="FILE", default=None,
+                    help="meshctl --log-packets file from the other node, to join with the phone's sent receipt envelopes")
     ap.add_argument("--since", metavar="T", help="ISO 8601 date-time (local if no offset) or ms since epoch")
     ap.add_argument("--until", metavar="T", help="exclusive end, same format")
     ap.add_argument("--json", action="store_true", help="print one JSON object")
@@ -525,7 +658,7 @@ def main(argv=None, out=None):
                 setattr(args, name, parse_time(v))
             except ValueError as ex:
                 ap.error("--%s: %s" % (name, ex))
-    for p in list(args.logs) + list(args.meshctl):
+    for p in list(args.logs) + list(args.meshctl) + ([args.meshctl_packets] if args.meshctl_packets else []):
         try:
             open(p, "rb").close()
         except OSError as ex:

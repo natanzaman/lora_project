@@ -16,6 +16,10 @@ public struct SessionConfig: Sendable, Equatable {
     public static let defaultPendingResultExpiryMs: Int64 = 600_000
     public static let defaultMaxPendingResults = 256
     public static let defaultUnansweredWriteExpiryMs: Int64 = 5_000
+    /// Firmware 2.7.26 may never push the QueueStatus that ends a full queue (it is lost while
+    /// no phone reads, or after a reconnect): after this long stuck, ask with a heartbeat.
+    public static let defaultQueueProbeAfterMs: Int64 = 15_000
+    public static let defaultQueueProbeBackoffMs: [Int64] = [30_000, 60_000]
 
     public var handshakeTimeoutMs: Int64
     public var reconnectBaseDelayMs: Int64
@@ -35,6 +39,14 @@ public struct SessionConfig: Sendable, Equatable {
     /// never to be answered: it stops counting against the node's free slots and its
     /// reserved slot is given back.
     public var unansweredWriteExpiryMs: Int64
+    /// The stale-zero probe: while senders wait for a slot, the node's last free count leaves none
+    /// of them room and no write (nor probe) awaits its QueueStatus, a heartbeat is written after
+    /// this long, which the firmware answers with a QueueStatus from its live queue (no airtime,
+    /// no TX slot). nil: never probe.
+    public var queueProbeAfterMs: Int64?
+    /// The waits before each later probe while the queue stays stuck; the last one repeats.
+    /// Empty: `queueProbeAfterMs` repeats.
+    public var queueProbeBackoffMs: [Int64]
 
     public init(
         handshakeTimeoutMs: Int64 = SessionConfig.defaultHandshakeTimeoutMs,
@@ -47,7 +59,9 @@ public struct SessionConfig: Sendable, Equatable {
         pendingResultExpiryMs: Int64 = SessionConfig.defaultPendingResultExpiryMs,
         maxPendingResults: Int = SessionConfig.defaultMaxPendingResults,
         autoReconnect: Bool = true,
-        unansweredWriteExpiryMs: Int64 = SessionConfig.defaultUnansweredWriteExpiryMs
+        unansweredWriteExpiryMs: Int64 = SessionConfig.defaultUnansweredWriteExpiryMs,
+        queueProbeAfterMs: Int64? = SessionConfig.defaultQueueProbeAfterMs,
+        queueProbeBackoffMs: [Int64] = SessionConfig.defaultQueueProbeBackoffMs
     ) {
         self.handshakeTimeoutMs = handshakeTimeoutMs
         self.reconnectBaseDelayMs = reconnectBaseDelayMs
@@ -60,6 +74,15 @@ public struct SessionConfig: Sendable, Equatable {
         self.maxPendingResults = maxPendingResults
         self.autoReconnect = autoReconnect
         self.unansweredWriteExpiryMs = unansweredWriteExpiryMs
+        self.queueProbeAfterMs = queueProbeAfterMs
+        self.queueProbeBackoffMs = queueProbeBackoffMs
+    }
+
+    /// The wait before probe number `step` (0 first) of one stuck spell.
+    func queueProbeDelayMs(step: Int) -> Int64? {
+        guard let first = queueProbeAfterMs else { return nil }
+        guard step > 0, !queueProbeBackoffMs.isEmpty else { return max(0, first) }
+        return max(0, queueProbeBackoffMs[min(step - 1, queueProbeBackoffMs.count - 1)])
     }
 
     /// `min(max, base * factor^(attempt-1)) * (1 + jitter * (2r - 1))` with `r` in [0, 1).
@@ -220,6 +243,8 @@ public struct SessionNote: Sendable, Equatable {
         case undecodableRouting = "undecodable_routing"
         case ignoredRouteDiscovery = "ignored_route_discovery"
         case unknownRoutingResult = "unknown_routing_result"
+        /// A heartbeat written to learn the node's free TX slots while senders wait on a stale zero.
+        case queueProbe = "queue_probe"
     }
 
     public var code: Code

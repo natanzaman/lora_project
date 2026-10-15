@@ -322,6 +322,7 @@ final class DeliveryReceiptBatchingTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// Spec 11: dropped once 30 min have passed since it was queued, inclusive.
     func testPendingReceiptsOlderThanMaxAgeAreDropped() async throws {
         let h = DeliveryHarness()
         await h.startEngine()
@@ -329,7 +330,7 @@ final class DeliveryReceiptBatchingTests: XCTestCase {
         let maxAge = h.config.receiptMaxAgeMs
         XCTAssertEqual(maxAge, 30 * 60_000)
         await h.parked()
-        await h.advance(maxAge)
+        await h.advance(maxAge - 1)
         await h.settle()
         let kept = await h.store.snapshot()
         XCTAssertEqual(kept?.pendingReceipts.count, 1)

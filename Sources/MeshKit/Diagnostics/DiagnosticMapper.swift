@@ -89,14 +89,25 @@ public enum DiagnosticMapper {
             return [.droppedEnvelope(from: NodeTag(fromNode), reason: dropCode(reason))]
         case .memberHeard(let node, _):
             return [.memberHeard(node: NodeTag(node))]
-        case .receiptsSent(let node, let receipts, let reads):
-            return [.receiptsEnvelope(direction: .sent, node: NodeTag(node), receipts: receipts, reads: reads)]
-        case .receiptsReceived(let node, let receipts, let reads):
-            return [.receiptsEnvelope(direction: .received, node: NodeTag(node), receipts: receipts, reads: reads)]
+        case .receiptsSent(let node, let packetId, let receipts, let reads, let isRepeat):
+            return [.receiptsEnvelope(
+                direction: .sent, node: NodeTag(node), receipts: receipts.count, reads: reads.count,
+                packetId: packetId, receiptIds: msgIds(receipts), readIds: msgIds(reads), isRepeat: isRepeat)]
+        case .receiptsReceived(let node, let packetId, let receipts, let reads):
+            return [.receiptsEnvelope(
+                direction: .received, node: NodeTag(node), receipts: receipts.count, reads: reads.count,
+                packetId: packetId, receiptIds: msgIds(receipts), readIds: msgIds(reads), isRepeat: nil)]
+        case .receiptsRequeued(let packetId, let receipts, let reads):
+            return [.receiptsRequeued(packetId: packetId, receipts: receipts, reads: reads)]
         case .outboundEvent, .incomingEvent:
             // No diagnostic kinds for events yet (Phase 6 compile fix only).
             return []
         }
+    }
+
+    /// The msg ids of receipt entries; their node numbers are dropped (P4-14).
+    private static func msgIds(_ entries: [Receipt]) -> [DiagnosticMsgId] {
+        entries.map { DiagnosticMsgId($0.msgId) }
     }
 
     /// The kind for an outbound record, or nil when state, attempt and failure are unchanged.

@@ -148,13 +148,47 @@ final class ConversationTimelineTests: XCTestCase {
         XCTAssertEqual(later.first?.id, "o-30")
     }
 
-    func testBubbleTimeIsQueuedForMineAndReceivedForTheirs() {
+    func testBubbleTimeIsTheSendersTimeForTheirsAndQueuedForMine() {
         let items = build(out: [message(1, at: 2_000)], inc: [incoming(0xA, 5, sent: 1_000, received: 9_000)])
         let mine = items.first { $0.direction == .outbound }
         let theirs = items.first { $0.direction == .inbound }
         XCTAssertEqual(mine?.bubbleTimeMs, 2_000)
-        XCTAssertEqual(theirs?.bubbleTimeMs, 9_000, "the phone's clock, not the sender's")
-        XCTAssertEqual(theirs?.sentAtMs, 1_000, "the row order still follows the sender's time")
+        XCTAssertNil(mine?.arrivedLabelMs, "outbound rows never show an arrived time")
+        XCTAssertEqual(theirs?.bubbleTimeMs, 1_000, "the sender's time, the same one the rows are ordered by")
+        XCTAssertEqual(theirs?.sentAtMs, 1_000)
+    }
+
+    func testArrivedLabelOnlyWhenTheTextReachedThePhoneMoreThanAMinuteLate() {
+        let cases: [(received: Int64, label: Int64?)] = [
+            (1_000_000 + 30_000, nil),  // 30 s late
+            (1_000_000 + 60_000, nil),  // exactly 60 s is not "more than"
+            (1_000_000 + 60_001, 1_060_001),
+            (1_000_000 + 11 * 60_000, 1_660_000),  // 11 min late
+            (1_000_000 - 5_000, nil),  // phone clock behind the sender's
+            (1_000_000, nil),
+        ]
+        for (received, label) in cases {
+            let items = build(inc: [incoming(0xA, 5, sent: 1_000_000, received: received)])
+            XCTAssertEqual(items.first?.arrivedLabelMs, label, "received \(received)")
+            XCTAssertEqual(items.first?.bubbleTimeMs, 1_000_000)
+        }
+    }
+
+    func testAFailedNoReceiptRowTurnsDeliveredWhenAReceiptComesLater() {
+        let failed = message(1, state: .failed, attempts: 4, failure: .noReceipt)
+        let before = build(out: [failed]).first
+        XCTAssertEqual(before?.tick, .failed)
+        XCTAssertEqual(before?.delivery?.label, "Failed: no receipt")
+        XCTAssertTrue(before?.delivery?.detail?.contains("may still have arrived") == true)
+        XCTAssertFalse(before?.delivery?.label.localizedCaseInsensitiveContains("not delivered") ?? true)
+        // The engine's late-receipt path (B6) sets delivered, clears the failure and adds the member.
+        var late = failed
+        late.state = .delivered
+        late.failure = nil
+        late.deliveredTo = [0xA]
+        let after = build(out: [late]).first
+        XCTAssertEqual(after?.delivery?.label, "Delivered to 1")
+        XCTAssertEqual(after?.tick, .delivered)
     }
 
     func testReplyRefNamesTheSenderOfTheRowAndIsNilWhenNoNodeIsKnown() {

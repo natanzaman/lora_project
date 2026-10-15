@@ -635,7 +635,7 @@ final class DeliveryEventTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 1_000_000)
         }
         let reads = await collector.items.compactMap { update -> Int? in
-            if case .receiptsReceived(_, _, let reads) = update { return reads }
+            if case .receiptsReceived(_, _, _, let reads) = update { return reads.count }
             return nil
         }
         XCTAssertFalse(reads.isEmpty)

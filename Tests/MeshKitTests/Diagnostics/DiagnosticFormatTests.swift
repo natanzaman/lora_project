@@ -140,6 +140,45 @@ final class DiagnosticFormatTests: XCTestCase {
         XCTAssertEqual(back, kind)
     }
 
+    // MARK: Receipt envelopes (P4-14)
+
+    func testTheReceiptsEnvelopeLineCarriesThePacketAndTheMsgIds() throws {
+        let rows: [(DiagnosticKind, String)] = [
+            (.receiptsEnvelope(
+                direction: .sent, node: NodeTag(0xCEFE), receipts: 2, reads: 1, packetId: 4_660,
+                receiptIds: [DiagnosticMsgId(0xAB), DiagnosticMsgId(0xCD)], readIds: [DiagnosticMsgId(0xAB)], isRepeat: true),
+             "I delivery receipts_envelope dir=sent node=cefe receipts=2 reads=1 packet=4660 "
+                + "ids=00000000000000ab,00000000000000cd read_ids=00000000000000ab repeat=true"),
+            (.receiptsEnvelope(
+                direction: .received, node: NodeTag(0x1001), receipts: 0, reads: 1, packetId: 7,
+                receiptIds: [], readIds: [DiagnosticMsgId(0xAB)], isRepeat: nil),
+             "I delivery receipts_envelope dir=received node=1001 receipts=0 reads=1 packet=7 read_ids=00000000000000ab"),
+            (.receiptsEnvelope(
+                direction: .sent, node: NodeTag(0x1001), receipts: 1, reads: 0, packetId: nil, receiptIds: nil,
+                readIds: nil, isRepeat: nil),
+             "I delivery receipts_envelope dir=sent node=1001 receipts=1 reads=0"),
+            (.receiptsRequeued(packetId: 4_660, receipts: 3, reads: 1),
+             "I delivery receipts_requeued packet=4660 receipts=3 reads=1"),
+        ]
+        for (kind, text) in rows {
+            XCTAssertEqual(kind.level, .info, text)
+            XCTAssertEqual(kind.area, .delivery, text)
+            let line = DiagnosticFormat.line(event(wallMs: wall, monoMs: 0, level: kind.level, kind: kind), timeZone: utc)
+            XCTAssertTrue(line.hasSuffix(text), line)
+            XCTAssertEqual(try JSONDecoder().decode(DiagnosticKind.self, from: JSONEncoder().encode(kind)), kind, text)
+        }
+    }
+
+    func testAnOldReceiptsEnvelopeLineWithoutTheNewKeysStillDecodes() throws {
+        let old = #"{"receiptsEnvelope":{"direction":"sent","node":"cefe","receipts":2,"reads":1}}"#
+        let kind = try JSONDecoder().decode(DiagnosticKind.self, from: Data(old.utf8))
+        XCTAssertEqual(kind, .receiptsEnvelope(
+            direction: .sent, node: NodeTag(0xCEFE), receipts: 2, reads: 1, packetId: nil, receiptIds: nil,
+            readIds: nil, isRepeat: nil))
+        let line = #"{"seq":3,"wallMs":5,"monoMs":4,"launch":"0badf00d","level":"info","area":"delivery","kind":{"receiptsEnvelope":{"direction":"received","node":"1001","receipts":0,"reads":3}}}"#
+        XCTAssertNoThrow(try JSONDecoder().decode(DiagnosticEvent.self, from: Data(line.utf8)))
+    }
+
     func testAnOldIncomingTextLineWithoutHopsStillDecodes() throws {
         let old = #"{"incomingText":{"from":"1001","msgId":"00000000000000ab","bytes":12,"isReply":true}}"#
         let kind = try JSONDecoder().decode(DiagnosticKind.self, from: Data(old.utf8))

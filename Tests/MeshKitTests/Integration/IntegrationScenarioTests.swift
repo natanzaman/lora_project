@@ -482,7 +482,8 @@ final class IntegrationScenarioTests: IntegrationTestCase {
         XCTAssertTrue(ok, "not all 30 texts were delivered")
 
         XCTAssertEqual(model.overflows, 0, "the session pushed packets into a full node queue")
-        XCTAssertEqual(model.peak, 4, "the queue should have been filled completely (else pacing was not exercised)")
+        // Texts keep the capped slot reserve free (4 / 4 = 1 slot for receipts), so 3 are in flight at most.
+        XCTAssertEqual(model.peak, 3, "the queue should have been filled up to the reserve (else pacing was not exercised)")
         let airOrder = mesh.source(from: 0, kind: .text).compactMap(\.msgId)
         XCTAssertEqual(airOrder, sent.map(\.msgId), "texts must reach the node in send order, none lost")
         XCTAssertEqual(b.log.incomingTexts.map(\.msgId), sent.map(\.msgId))

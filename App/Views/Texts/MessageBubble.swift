@@ -96,6 +96,13 @@ struct MessageBubble: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+            // The sender's time is shown; a text that reached this phone late says when it did.
+            if let arrived = item.arrivedLabelMs {
+                Text("· arrived \(PresentationFormat.bubbleTime(ms: arrived))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
             if outbound, let tick = item.tick { TickView(tick: tick) }
         }
     }
@@ -307,6 +314,7 @@ struct BubbleRow: View {
 
     private var spokenValue: String {
         var parts = [PresentationFormat.bubbleTime(ms: item.bubbleTimeMs)]
+        if let arrived = item.arrivedLabelMs { parts.append("arrived \(PresentationFormat.bubbleTime(ms: arrived))") }
         if outbound, let tick = item.tick { parts.append(TickView.spoken(tick)) }
         return parts.joined(separator: ", ")
     }

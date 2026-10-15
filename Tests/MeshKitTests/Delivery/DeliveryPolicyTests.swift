@@ -27,8 +27,8 @@ final class DeliveryReReceiptTests: XCTestCase {
         await h.store.snapshot()?.pendingReceipts.count ?? 0
     }
 
-    func testDefaultReReceiptIntervalIsSixtySeconds() {
-        XCTAssertEqual(DeliveryConfig().reReceiptIntervalMs, 60_000)
+    func testDefaultReReceiptIntervalIsTwentySeconds() {
+        XCTAssertEqual(DeliveryConfig().reReceiptIntervalMs, 20_000)
     }
 
     func testBurstOfDuplicatesEarnsOneReReceiptThenAnotherAfterTheInterval() async throws {
@@ -48,9 +48,9 @@ final class DeliveryReReceiptTests: XCTestCase {
         let second = await flush(h, expecting: 2)
         XCTAssertTrue(second)
 
-        // Inside 60 s of the re-receipt being queued: absorbed, nothing owed.
+        // Inside 20 s of the re-receipt being queued: absorbed, nothing owed.
         await h.engine.handleInbound(packet)
-        await h.advance(reReceiptQueuedAt + 59_999 - h.clock.nowMs())
+        await h.advance(reReceiptQueuedAt + 19_999 - h.clock.nowMs())
         await h.engine.handleInbound(packet)
         await h.settle()
         let absorbed = await pendingCount(h)
@@ -58,7 +58,7 @@ final class DeliveryReReceiptTests: XCTestCase {
         let stillTwo = await h.sentReceipts().count
         XCTAssertEqual(stillTwo, 2)
 
-        // 60 s after the previous re-receipt was queued: another one.
+        // 20 s after the previous re-receipt was queued: another one.
         await h.advance(1)
         await h.engine.handleInbound(packet)
         await h.settle()
@@ -74,7 +74,7 @@ final class DeliveryReReceiptTests: XCTestCase {
         await h.engine.stop()
     }
 
-    /// The receipt for the first accepted copy does not start the 60 s window.
+    /// The receipt for the first accepted copy does not start the 20 s window.
     func testFirstReceiptDoesNotCountAgainstTheLimit() async throws {
         let h = await readyHarness()
         let packet = try h.textPacket(from: peerB, text: "first", id: textId(1))

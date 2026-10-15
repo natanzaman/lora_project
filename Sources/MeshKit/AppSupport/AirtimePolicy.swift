@@ -14,8 +14,10 @@ public struct AirtimePolicy: Sendable, Equatable {
     public var normalPingMinIntervalMs: Int64 = 30_000
     /// The node answers a position request at most every 3 min (docs/hardware.md step 5).
     public var raisedPingMinIntervalMs: Int64 = 180_000
-    public var raisedRetryDelayFactor: Double = 3
-    public var raisedMaxAttempts: Int = 2
+    /// A text that arrived must not be failed while its receipt can still be repaired, so the raised
+    /// level keeps 4 attempts and only stretches the delays by 2 (hardware bench 2026-10-14).
+    public var raisedRetryDelayFactor: Double = 2
+    public var raisedMaxAttempts: Int = 4
 
     public init() {}
 }

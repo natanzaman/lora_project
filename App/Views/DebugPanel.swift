@@ -9,6 +9,7 @@ struct DebugPanel: View {
     var body: some View {
         Section {
             Button("Friend sends a text") { model.simFriendText() }
+            Button("Friend sends a held text (6 min old)") { model.simHeldFriendText() }
             Toggle("Busy mesh", isOn: Binding(get: { busy }, set: { on in busy = on; model.simBusyMesh(on: on) }))
             Toggle("Auto receipts", isOn: Binding(get: { receipts }, set: { on in receipts = on; model.simAutoReceipts(on: on) }))
             Button("Drop the link") { model.simDropLink() }
