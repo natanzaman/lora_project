@@ -129,13 +129,23 @@ Same setup, started from a script in the Terminal tab (`~/lora_hw_private/phase4
 - **B: 9 of 12 delivered, 3 failed (no receipt after 10 min, 5 attempts); only 3 of 12 delivered within 30 s on the first try (texts 3, 8, 12), 3 more under a minute.** Every failure and every slow delivery had the phone's first receipt sent 3 s after the text; the first receipt reached B in at most 4 of 12 cases, and at best 9 of 29 envelopes demonstrably reached B. The receipt leg (phone, A, air, B) loses about two thirds of its packets here, although B to A (the texts) worked on the first transmission 12 of 12 times.
 - **F2 verdict:** phone side **PASS (12 of 12, receipts sent while locked)**; "12 of 12 reach delivered on the Mac" **FAIL (9 of 12)**. B's position freshness is a PASS from the first run.
 
-## F4: node battery, full day (running; started 2026-10-14 16:05)
+## F4: node battery, full day (2026-10-14 16:05 to 2026-10-15 16:14)
 
 Both nodes on battery, no USB, configured intervals (A: smart position and 600 s timer; B: 120 s position; telemetry 1800 s). B in the room with A, no phone attached to B; Jewsy paired to A, app in the background, never force-quit.
 
 - **Start readings:** B 101 % (4.20 V) at 15:22 (last `meshctl nodes` before it was unplugged); A 91 % (4.063 V) at 16:04:26 from the phone log (A: 92 % at 15:22, not charged). Phone log copy at the start: `~/lora_hw_private/phase4b/jewsy-f4start/`.
 - **End of run (tomorrow):** plug B into the Mac (ask first), read `meshctl nodes` for B's battery and voltage, pull Jewsy's log (A's `nodeStats` about once a minute) and run `tools/field_report.py` on it. Report %/h per node; the 24 h target is at least 24 h projected from 100 %.
 - **Caveat:** the app may rotate or prune old log files; the start copy above is the safeguard. B's battery has only the two readings, so its %/h is an average over the whole run.
+- **End readings (2026-10-15):** B 56 % (3.80 V) at 16:14:26 from `meshctl nodes` over USB (`~/lora_hw_private/phase4b/f4end/`). A 49 % at 16:13:30 from the phone log (`field_report.py`, report in the same folder; phone log copy `~/lora_hw_private/phase4b/jewsy-f4end/`); B's node list agrees (A 49 %, 3.77 V).
+
+| Node | Start | End | Hours | Drain | Projected from 100 % |
+| --- | --- | --- | --- | --- | --- |
+| A (T1000-E, phone attached over Bluetooth, smart position + 600 s) | 91 % 16:01:26 | 49 % 16:13:30 | 24.2 | 1.7 %/h | about 57 h |
+| B (T1000-E, no phone, 120 s position) | 101 % 15:22 | 56 % 16:14:26 | 24.9 | 1.8 %/h | about 55 h |
+
+- **F4 verdict: PASS.** Both nodes project more than twice the 24 h target. B's start reading of 101 % was taken on USB power, so its true drain may be slightly lower. A's drain was 2.3 %/h while the phone was connected (91 % to 74 % by 23:26) and 1.7 %/h overnight with no phone (74 % to 51 % by 12:38), so the Bluetooth link costs about 0.6 %/h (one run, two points per segment).
+- **Phone:** Jewsy drained 8.7 %/h over the 8.7 h the app logged, not charging (45 % at 23:27). Other phone use is not separated out.
+- **B14 (app, open question, moved out of Phase 4): the app did not reconnect after a background link drop, and the phone then died.** At 23:27:43 the link to A dropped. The app made 4 reconnect attempts in 36 s (two `connect_failed`, one `want_config_write_failed`), logged `waitingToReconnect` attempt 5 at 23:28:19, and then logged nothing until a new launch at 12:38:31 the next day, when the phone was at 5 % and charging. The phone was at 45 % at 23:27 and draining about 8.7 %/h, so it most likely ran flat around 04:30. That explains most of the 13 h gap, as the user suspected. It does not explain the roughly 5 h between the last attempt and the likely shutdown, when the phone was on and the app made no attempt. Likely cause, unverified: the backoff waits on a timer, and iOS suspends a background app that has no pending Bluetooth request, so the timer never fires. The usual fix is a pending `CBCentralManager.connect`, which does not time out and wakes the app when the node is back. **User decision (2026-10-15): not part of Phase 4.** It becomes its own initiative, a long-run test that a locked phone left alone stays connected to its node or reconnects by itself.
 
 ## Findings
 
