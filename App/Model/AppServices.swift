@@ -18,13 +18,13 @@ enum AppServices {
         #if DEBUG
         return MeshRuntime.Services(
             mode: .real, storage: storage,
-            secrets: AppSecrets(store: KeychainSecretStore(service: realKeychainService)),
+            secrets: AppSecrets(store: SystemKeychainSecretStore(service: realKeychainService)),
             discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(),
             fieldTestPhone: CoreLocationProvider(distanceFilter: kCLDistanceFilterNone), clock: clock, log: log, world: nil, driver: nil)
         #else
         return MeshRuntime.Services(
             mode: .real, storage: storage,
-            secrets: AppSecrets(store: KeychainSecretStore(service: realKeychainService)),
+            secrets: AppSecrets(store: SystemKeychainSecretStore(service: realKeychainService)),
             discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(),
             fieldTestPhone: CoreLocationProvider(distanceFilter: kCLDistanceFilterNone), clock: clock, log: log)
         #endif
@@ -56,7 +56,7 @@ enum AppServices {
     #if DEBUG
     private static func makeSimulated(_ launch: LaunchOptions) async -> MeshRuntime.Services {
         let storage = AppStorage.standard(simulated: true)
-        let keychain = KeychainSecretStore(service: simulatedKeychainService)
+        let keychain = SystemKeychainSecretStore(service: simulatedKeychainService)
         if launch.reset {
             storage.wipe()
             storage.wipeLogs()

@@ -116,6 +116,14 @@ final class DiagnosticLeakTests: XCTestCase {
             .packetHeard(from: NodeTag(alexNum), port: .crew, hops: 1, snr: 6.5, rssi: -75),
             .txQueue(free: 9, maxLen: 16, lowest: 3),
         ])
+        // Events: the mapper keeps the id, the kind number and the state, never the `ref`.
+        let eventRef = "\(marker):secret-place"
+        log.record(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(OutboundMessage(
+            msgId: 0xE1, text: "", sentAtMs: 1, state: .heardOnMesh, attempts: 1,
+            event: EventMessage(sentAtMs: 1, kind: .going, ref: eventRef)))))
+        log.record(DiagnosticMapper.kinds(for: DeliveryUpdate.incomingEvent(IncomingEvent(
+            fromNode: alexNum, msgId: 0xE2, event: EventMessage(sentAtMs: 1, kind: .here, ref: eventRef),
+            sentAtMs: 1, receivedAtMs: 2, hopsAway: 1))))
         log.record(.appLaunch(appVersion: DiagnosticVersion("1.0"), build: DiagnosticVersion("1"), os: DiagnosticVersion("17.5")))
         await rig.stop()
 
@@ -150,6 +158,8 @@ final class DiagnosticLeakTests: XCTestCase {
         XCTAssertTrue(kinds.contains { if case .nodeStats = $0 { return true } else { return false } })
         XCTAssertTrue(kinds.contains(.phoneBattery(level: 71, charging: true)))
         XCTAssertTrue(kinds.contains(accuracy))
+        XCTAssertTrue(kinds.contains { if case .outboundEvent(let id, 1, .heardOnMesh, _, _) = $0 { return id == DiagnosticMsgId(0xE1) } else { return false } })
+        XCTAssertTrue(kinds.contains { if case .incomingEvent(let from, _, 3, _) = $0 { return from == NodeTag(alexNum) } else { return false } })
 
         // ... and none of what must stay out is in any stored or exported byte.
         var blobs: [(String, Data)] = []
@@ -161,7 +171,7 @@ final class DiagnosticLeakTests: XCTestCase {
         let keyBytes = crewKey.rawBytes
         let invite = try CrewInvite(crewKey: crewKey, crewName: crewName).encoded()
         let forbidden: [String] = [
-            marker, "outgoing one", "reply from a friend", "plain hello",
+            marker, "secret-place", "secret_place", "outgoing one", "reply from a friend", "plain hello",
             keyBytes.map { String(format: "%02x", $0) }.joined(), keyBytes.base64EncodedString(),
             keyBytes.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
                 .replacingOccurrences(of: "=", with: ""),

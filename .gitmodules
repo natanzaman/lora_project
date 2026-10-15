@@ -1,3 +1,0 @@
-[submodule "proto/meshtastic"]
-	path = proto/meshtastic
-	url = https://github.com/meshtastic/protobufs

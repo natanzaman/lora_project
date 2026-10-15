@@ -58,6 +58,37 @@ final class RosterAnnouncePolicyTests: XCTestCase {
         XCTAssertEqual(p.nextPeriodicAtMs, t0 + minute + 24 * minute)
     }
 
+    func testOnReadyIfNeededAnnouncesOncePerConnectionAndLeavesTheTimerAlone() {
+        let random = ScriptedRandom([30 * minute, 24 * minute])
+        var p = policy(random)
+        XCTAssertTrue(p.onReadyIfNeeded(nowMs: t0))
+        XCTAssertTrue(p.connected)
+        XCTAssertEqual(p.nextPeriodicAtMs, t0 + 30 * minute)
+        // A repeat while connected: no announce, the timer is not re-armed, no draw is made.
+        XCTAssertFalse(p.onReadyIfNeeded(nowMs: t0 + 5 * minute))
+        XCTAssertFalse(p.onReadyIfNeeded(nowMs: t0 + 6 * minute))
+        XCTAssertEqual(p.nextPeriodicAtMs, t0 + 30 * minute)
+        XCTAssertEqual(random.ranges.count, 1)
+    }
+
+    func testOnReadyIfNeededAnnouncesAgainAfterADisconnect() {
+        var p = policy(ScriptedRandom([30 * minute, 24 * minute]))
+        XCTAssertTrue(p.onReadyIfNeeded(nowMs: t0))
+        p.onDisconnect()
+        XCTAssertNil(p.nextPeriodicAtMs)
+        XCTAssertTrue(p.onReadyIfNeeded(nowMs: t0 + minute))
+        XCTAssertEqual(p.nextPeriodicAtMs, t0 + minute + 24 * minute)
+        XCTAssertFalse(p.onReadyIfNeeded(nowMs: t0 + 2 * minute))
+    }
+
+    func testOnReadyStillReArmsAfterOnReadyIfNeeded() {
+        var p = policy(ScriptedRandom([30 * minute, 24 * minute]))
+        XCTAssertTrue(p.onReadyIfNeeded(nowMs: t0))
+        XCTAssertTrue(p.onReady(nowMs: t0 + minute))
+        XCTAssertEqual(p.nextPeriodicAtMs, t0 + minute + 24 * minute)
+        XCTAssertFalse(p.onReadyIfNeeded(nowMs: t0 + 2 * minute))
+    }
+
     func testTickBeforeReadyNeverAnnounces() {
         var p = policy(ScriptedRandom())
         XCTAssertFalse(p.onTick(nowMs: t0))

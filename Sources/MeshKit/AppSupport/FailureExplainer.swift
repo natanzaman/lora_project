@@ -27,12 +27,23 @@ public enum FailureExplainer {
     /// air (decisions F4: remote answers took 2 to 5 s, local ones under 0.3 s).
     public static let remoteAnswerAfterSecs = 1.5
 
-    public static func explain(_ error: Error) -> Explanation {
+    /// What to tell the user to do when a node is not set up for the crew. The app can say it in
+    /// its own words through `crewSetupAdvice` (its setup screen may have another name).
+    public static let defaultCrewSetupAdvice = "Join the crew and let the app configure the node"
+
+    /// `appExplanation` is tried first: the app's own wording wins, also for an error MeshKit
+    /// knows; nil falls through to MeshKit's. `crewSetupAdvice` replaces the one advice line of
+    /// the two `notConfiguredForCrew` cases. The defaults give MeshKit's wording unchanged.
+    public static func explain(
+        _ error: Error, appExplanation: ((Error) -> Explanation?)? = nil,
+        crewSetupAdvice: String = defaultCrewSetupAdvice
+    ) -> Explanation {
+        if let own = appExplanation?(error) { return own }
         switch error {
         case let e as BLEError: return explain(e)
         case let e as TransportError: return explain(e)
-        case let e as NodeConfigError: return explain(e)
-        case let e as PacketSendError: return explain(e)
+        case let e as NodeConfigError: return explain(e, crewSetupAdvice: crewSetupAdvice)
+        case let e as PacketSendError: return explain(e, crewSetupAdvice: crewSetupAdvice)
         case let e as DeliveryError: return explain(e)
         case let e as CrewInviteError: return explain(e)
         case let e as AppSecretsError: return explain(e)
@@ -163,7 +174,9 @@ public enum FailureExplainer {
 
     // MARK: Node configuration
 
-    public static func explain(_ error: NodeConfigError) -> Explanation {
+    public static func explain(
+        _ error: NodeConfigError, crewSetupAdvice: String = defaultCrewSetupAdvice
+    ) -> Explanation {
         switch error {
         case .missingPin:
             return Explanation(
@@ -215,7 +228,7 @@ public enum FailureExplainer {
             return Explanation(
                 title: "This node is not set up for your crew yet",
                 detail: "This node is not set up for your crew yet: join the crew to configure it. Nothing was changed on it.",
-                advice: ["Join the crew and let the app configure the node"])
+                advice: [crewSetupAdvice])
         case .transactionDiscarded(_, _, let reboot):
             if reboot == .confirmed {
                 return Explanation(
@@ -265,7 +278,9 @@ public enum FailureExplainer {
 
     // MARK: Sending
 
-    public static func explain(_ error: PacketSendError) -> Explanation {
+    public static func explain(
+        _ error: PacketSendError, crewSetupAdvice: String = defaultCrewSetupAdvice
+    ) -> Explanation {
         switch error {
         case .notReady:
             return Explanation(
@@ -288,7 +303,7 @@ public enum FailureExplainer {
             return Explanation(
                 title: "This node is not set up for your crew yet",
                 detail: "This node is not set up for your crew yet: join the crew to configure it. Nothing was sent.",
-                advice: ["Join the crew and let the app configure the node"])
+                advice: [crewSetupAdvice])
         case .notCrewChannel:
             return Explanation(
                 title: "Not the crew channel", detail: "Crew messages are only sent on the crew channel. Nothing was sent.")

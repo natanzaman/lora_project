@@ -75,6 +75,15 @@ class TestRobustness(Base):
         fr.main([p], out)
         self.assertIn("ignored lines (kinds not used here): 2", out.getvalue())
 
+    def test_event_kinds_are_ignored_not_skipped(self):
+        p = self.write([ev(1, 0, "outboundEvent", {"msgId": "e" * 16, "kind": 3, "state": "queued", "attempt": 0}),
+                        ev(2, 1, "incomingEvent", {"from": "cefe", "msgId": "f" * 16, "kind": 6}),
+                        ob(3, 2, "m1", "queued")])
+        r = self.run_report([p])
+        self.assertEqual(r["ignoredLines"], 2)
+        self.assertEqual(r["skippedLines"], 0)
+        self.assertEqual(r["eventsUsed"], 1)
+
     def test_bad_seq_types_skipped(self):
         raw = lambda seq, dt, kind, f, launch="a": json.dumps(
             {"seq": seq, "wallMs": T0 + dt, "launch": launch, "kind": {kind: f}})

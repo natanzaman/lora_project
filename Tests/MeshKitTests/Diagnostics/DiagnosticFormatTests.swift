@@ -140,6 +140,46 @@ final class DiagnosticFormatTests: XCTestCase {
         XCTAssertEqual(back, kind)
     }
 
+    // MARK: Event kinds (fable-40 #29)
+
+    func testTheEventKindsHaveNamesFieldsLevelsAndAreas() throws {
+        let rows: [(DiagnosticKind, String, DiagnosticLevel)] = [
+            (.outboundEvent(msgId: DiagnosticMsgId(0xAB), kind: 3, state: .handedToNode, attempt: 1, failure: nil),
+             "delivery outbound_event id=00000000000000ab kind=3 state=handedToNode attempt=1", .info),
+            (.outboundEvent(msgId: DiagnosticMsgId(0xAB), kind: 3, state: .failed, attempt: 2, failure: DiagnosticCode("delivery.superseded")),
+             "delivery outbound_event id=00000000000000ab kind=3 state=failed attempt=2 failure=delivery.superseded", .warning),
+            (.outboundEvent(msgId: DiagnosticMsgId(0xAB), kind: 3, state: .failed, attempt: 2, failure: DiagnosticCode("delivery.no_receipt")),
+             "delivery outbound_event id=00000000000000ab kind=3 state=failed attempt=2 failure=delivery.no_receipt", .error),
+            (.outboundEvent(msgId: DiagnosticMsgId(0xAB), kind: 3, state: .failed, attempt: 2, failure: DiagnosticCode("delivery.storage_failed")),
+             "delivery outbound_event id=00000000000000ab kind=3 state=failed attempt=2 failure=delivery.storage_failed", .error),
+            (.incomingEvent(from: NodeTag(0x1001), msgId: DiagnosticMsgId(0xAB), kind: 6, hops: 2),
+             "delivery incoming_event from=1001 id=00000000000000ab kind=6 hops=2", .info),
+            (.incomingEvent(from: NodeTag(0x1001), msgId: DiagnosticMsgId(0xAB), kind: 6, hops: nil),
+             "delivery incoming_event from=1001 id=00000000000000ab kind=6", .info),
+        ]
+        for (kind, text, level) in rows {
+            XCTAssertEqual(kind.level, level, text)
+            XCTAssertEqual(kind.area, .delivery, text)
+            let line = DiagnosticFormat.line(event(wallMs: wall, monoMs: 0, level: kind.level, kind: kind), timeZone: utc)
+            XCTAssertTrue(line.hasSuffix(text), line)
+            XCTAssertEqual(try JSONDecoder().decode(DiagnosticKind.self, from: JSONEncoder().encode(kind)), kind, text)
+        }
+    }
+
+    func testTheEventKindsEncodeExactlyTheseKeys() throws {
+        func json(_ kind: DiagnosticKind) throws -> String {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return String(decoding: try encoder.encode(kind), as: UTF8.self)
+        }
+        XCTAssertEqual(
+            try json(.outboundEvent(msgId: DiagnosticMsgId(0xAB), kind: 3, state: .delivered, attempt: 1, failure: nil)),
+            "{\"outboundEvent\":{\"attempt\":1,\"kind\":3,\"msgId\":\"00000000000000ab\",\"state\":\"delivered\"}}")
+        XCTAssertEqual(
+            try json(.incomingEvent(from: NodeTag(0x1001), msgId: DiagnosticMsgId(0xAB), kind: 6, hops: nil)),
+            "{\"incomingEvent\":{\"from\":\"1001\",\"kind\":6,\"msgId\":\"00000000000000ab\"}}")
+    }
+
     // MARK: Receipt envelopes (P4-14)
 
     func testTheReceiptsEnvelopeLineCarriesThePacketAndTheMsgIds() throws {

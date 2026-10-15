@@ -51,6 +51,14 @@ public struct RosterAnnouncePolicy: Sendable {
         return true
     }
 
+    /// `onReady` for a caller that may report the same connection more than once (a state
+    /// stream that repeats `ready`): true only for the first call after `init` or `onDisconnect`.
+    /// A repeat while connected returns false and leaves `nextPeriodicAtMs` untouched.
+    public mutating func onReadyIfNeeded(nowMs: Int64) -> Bool {
+        guard !connected else { return false }
+        return onReady(nowMs: nowMs)
+    }
+
     /// True when the jittered period since the last handshake or periodic announce has elapsed;
     /// then re-arms with fresh jitter. False while not connected.
     public mutating func onTick(nowMs: Int64) -> Bool {

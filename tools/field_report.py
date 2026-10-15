@@ -25,7 +25,7 @@ APP_KINDS = KNOWN_KINDS | {
     "droppedEnvelope", "memberHeard", "positionReceived", "setupStarted", "setupResult",
     "guardRemoved", "guardNotConfiguredForCrew", "guardFailed", "executorStatus",
     "setupSkipped", "expectedNodeRestart", "sosStarted", "sosSent", "sosCancelled",
-    "storageFailure", "error",
+    "storageFailure", "error", "outboundEvent", "incomingEvent",
 }
 HEARD_STATES = ("heardOnMesh", "delivered")
 PROGRESS_OUTCOMES = ("packet.handed_to_node", "packet.heard_on_mesh")

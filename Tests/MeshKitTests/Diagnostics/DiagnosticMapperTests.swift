@@ -38,6 +38,70 @@ final class DiagnosticMapperTests: XCTestCase {
         XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outbound(after), previous: before).count, 1)
     }
 
+    // MARK: Events (fable-40 #29)
+
+    private func eventRecord(
+        _ state: DeliveryState, attempts: Int = 1, failure: DeliveryFailure? = nil, kind: EventKind = .going,
+        ref: String? = "zzrefq7x3:secret-place"
+    ) -> OutboundMessage {
+        OutboundMessage(
+            msgId: 0x0123_4567_89AB_CDEF, text: "", sentAtMs: 1, state: state, attempts: attempts, failure: failure,
+            event: EventMessage(sentAtMs: 1, kind: kind, ref: ref, code: 7, etaMin: 15))
+    }
+
+    func testEveryDeliveryStateOfAnEventMapsToAnOutboundEventKindWithNoRef() throws {
+        for state in [DeliveryState.queued, .handedToNode, .heardOnMesh, .delivered, .failed] {
+            let failure: DeliveryFailure? = state == .failed ? .superseded : nil
+            let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(eventRecord(state, failure: failure, kind: .checkedIn)))
+            XCTAssertEqual(kinds, [.outboundEvent(
+                msgId: DiagnosticMsgId(0x0123_4567_89AB_CDEF), kind: Int(EventKind.checkedIn.rawValue), state: state,
+                attempt: 1, failure: failure.map { DiagnosticMapper.code(for: $0) })], "\(state)")
+            let json = String(decoding: try JSONEncoder().encode(kinds), as: UTF8.self)
+            XCTAssertFalse(json.contains("zzrefq7x3"), json)
+            XCTAssertFalse(json.contains("secret"), json)
+        }
+    }
+
+    func testAnUnchangedOutboundEventRecordMapsToNothingWhenThePreviousIsGiven() {
+        let before = eventRecord(.handedToNode)
+        var after = before
+        after.deliveredTo = [1, 2]            // a receipt from one more member: not a state change
+        after.updatedAtMs = 99
+        XCTAssertTrue(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(after), previous: before).isEmpty)
+        after.attempts = 2
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(after), previous: before).count, 1)
+        after.attempts = 1
+        after.state = .heardOnMesh
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(after), previous: before).count, 1)
+        after.state = .handedToNode
+        after.failure = .superseded
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(after), previous: before).count, 1)
+    }
+
+    func testAnIncomingEventMapsToItsSenderIdKindAndHopsOnly() throws {
+        let incoming = IncomingEvent(
+            fromNode: 0x51A0_1001, msgId: 0xAB, event: EventMessage(sentAtMs: 5, kind: .here, ref: "zzrefq7x3:secret-place"),
+            sentAtMs: 5, receivedAtMs: 6, hopsAway: 2)
+        let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.incomingEvent(incoming))
+        XCTAssertEqual(kinds, [.incomingEvent(
+            from: NodeTag(0x51A0_1001), msgId: DiagnosticMsgId(0xAB), kind: Int(EventKind.here.rawValue), hops: 2)])
+        XCTAssertEqual(kinds.first?.level, .info)
+        let json = String(decoding: try JSONEncoder().encode(kinds), as: UTF8.self)
+        XCTAssertFalse(json.contains("zzrefq7x3"), json)
+    }
+
+    func testTheTrackerEmitsAnOutboundEventOnlyWhenItChanges() {
+        var tracker = DiagnosticOutboundTracker()
+        let queued = eventRecord(.queued, attempts: 0)
+        XCTAssertEqual(tracker.kinds(for: .outboundEvent(queued)).count, 1)
+        XCTAssertTrue(tracker.kinds(for: .outboundEvent(queued)).isEmpty)
+        var receipted = queued
+        receipted.recipients = [RecipientStatus(node: 1)]
+        XCTAssertTrue(tracker.kinds(for: .outboundEvent(receipted)).isEmpty)
+        XCTAssertEqual(tracker.kinds(for: .outboundEvent(eventRecord(.handedToNode))).count, 1)
+        XCTAssertEqual(tracker.kinds(for: .outboundEvent(eventRecord(.failed, failure: .superseded))).count, 1)
+    }
+
     func testTheTrackerEmitsOnlyChangesAndKeepsNoText() {
         var tracker = DiagnosticOutboundTracker(capacity: 2)
         let queued = outbound(.queued, attempts: 0)

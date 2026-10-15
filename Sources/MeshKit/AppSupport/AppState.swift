@@ -243,135 +243,48 @@ public actor InMemoryAppStateStore: AppStateStore {
     }
 }
 
-/// One JSON file, written atomically with the same rules as `FileDeliveryStore`: owner-only
-/// (0600), a file that reads but does not decode is moved to `<name>.corrupt-<ms>` (newest
-/// `keptCorruptFiles` kept) and treated as empty, a file that cannot be read throws. A file from a
-/// NEWER version is neither moved nor overwritten: `load` and `save` throw `newerVersion`.
+/// One JSON file through `AtomicJSONFile`: owner-only (0600) atomic writes, a file that reads but
+/// does not decode is moved to `<name>.corrupt-<ms>` (newest `keptCorruptFiles` kept) and treated as
+/// empty, a file that cannot be read throws. A file from a NEWER version is neither moved nor
+/// overwritten: `load` and `save` throw `newerVersion`.
 public actor FileAppStateStore: AppStateStore {
-    public static let keptCorruptFiles = 3
+    public static let keptCorruptFiles = AtomicJSONFile.defaultKeptCorruptFiles
 
     public let url: URL
-    private let clock: MeshClock
+    private let file: AtomicJSONFile
 
     public init(url: URL, clock: MeshClock = SystemClock()) {
         self.url = url
-        self.clock = clock
+        self.file = AtomicJSONFile(url: url, clock: clock, keptCorruptFiles: Self.keptCorruptFiles)
     }
 
     private struct VersionProbe: Decodable { var version: Int }
 
-    /// The version a readable file declares; nil when it is missing or does not say.
-    private func storedVersion() throws -> Int? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let data = try Data(contentsOf: url)
-        return (try? JSONDecoder().decode(VersionProbe.self, from: data))?.version
+    /// The version `data` declares; nil when it does not say.
+    private static func declaredVersion(_ data: Data) -> Int? {
+        (try? JSONDecoder().decode(VersionProbe.self, from: data))?.version
     }
 
     public func load() async throws -> AppState? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let data = try Data(contentsOf: url)
-        if let version = (try? JSONDecoder().decode(VersionProbe.self, from: data))?.version,
-           version > AppState.currentVersion {
+        guard let data = try file.read() else { return nil }
+        if let version = Self.declaredVersion(data), version > AppState.currentVersion {
             throw AppStateError.newerVersion(version)
         }
         do {
             return try JSONDecoder().decode(AppState.self, from: data)
         } catch {
-            moveAside()
+            file.quarantine()
             return nil
         }
     }
 
     public func save(_ state: AppState) async throws {
-        if let version = try storedVersion(), version > AppState.currentVersion {
+        // Re-checked on every save: a newer build may have written the file since `load`.
+        if let data = try file.read(), let version = Self.declaredVersion(data), version > AppState.currentVersion {
             throw AppStateError.newerVersion(version)
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(state)
-        let directory = url.deletingLastPathComponent()
-        if !FileManager.default.fileExists(atPath: directory.path) {
-            try FileManager.default.createDirectory(
-                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        }
-        try Self.writeOwnerOnly(data, to: url)
-    }
-
-    /// Temp file created 0600 next to `url`, synced, then renamed over it (atomic replace).
-    private static func writeOwnerOnly(_ data: Data, to url: URL) throws {
-        let temp = url.deletingLastPathComponent()
-            .appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
-        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw posixError() }
-        var isOpen = true
-        do {
-            guard fchmod(fd, 0o600) == 0 else { throw posixError() }
-            #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
-            try FileManager.default.setAttributes(
-                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: temp.path)
-            #endif
-            try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-                var offset = 0
-                while offset < raw.count {
-                    let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
-                    if n < 0 {
-                        if errno == EINTR { continue }
-                        throw posixError()
-                    }
-                    offset += n
-                }
-            }
-            guard fsync(fd) == 0 else { throw posixError() }
-            isOpen = false
-            guard close(fd) == 0 else { throw posixError() }
-            guard rename(temp.path, url.path) == 0 else { throw posixError() }
-        } catch {
-            if isOpen { close(fd) }
-            unlink(temp.path)
-            throw error
-        }
-    }
-
-    private static func posixError() -> Error {
-        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-    }
-
-    private func moveAside() {
-        let fm = FileManager.default
-        let directory = url.deletingLastPathComponent()
-        let base = url.lastPathComponent + ".corrupt-\(clock.nowMs())"
-        var aside = directory.appendingPathComponent(base)
-        var n = 1
-        while fm.fileExists(atPath: aside.path) {
-            aside = directory.appendingPathComponent("\(base)-\(n)")
-            n += 1
-        }
-        do {
-            try fm.moveItem(at: url, to: aside)
-        } catch {
-            try? fm.copyItem(at: url, to: aside)
-        }
-        chmod(aside.path, 0o600)
-        pruneCorruptFiles()
-    }
-
-    /// Keeps the newest `keptCorruptFiles` quarantined files.
-    private func pruneCorruptFiles() {
-        let fm = FileManager.default
-        let directory = url.deletingLastPathComponent()
-        let prefix = url.lastPathComponent + ".corrupt-"
-        guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return }
-        let ours: [(ms: Int64, n: Int, name: String)] = names.compactMap { name in
-            guard name.hasPrefix(prefix) else { return nil }
-            let parts = name.dropFirst(prefix.count).split(separator: "-", omittingEmptySubsequences: false)
-            guard let ms = parts.first.flatMap({ Int64($0) }), parts.count <= 2 else { return nil }
-            let n = parts.count == 2 ? Int(parts[1]) : 0
-            guard let n else { return nil }
-            return (ms, n, name)
-        }
-        let oldestFirst = ours.sorted { ($0.ms, $0.n) < ($1.ms, $1.n) }
-        for old in oldestFirst.dropLast(Self.keptCorruptFiles) {
-            try? fm.removeItem(at: directory.appendingPathComponent(old.name))
-        }
+        try file.write(encoder.encode(state))
     }
 }

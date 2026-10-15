@@ -1,6 +1,6 @@
 #!/bin/bash
-# Regenerates Sources/MeshProto from proto/ (Meshtastic protobufs pinned as a
-# submodule, plus proto/festy_mesh.proto). Needs: brew install protobuf swift-protobuf.
+# Regenerates Sources/MeshProto from proto/ (Meshtastic protobufs vendored as plain
+# files at the version in proto/meshtastic/VERSION, plus proto/festy_mesh.proto). Needs: brew install protobuf swift-protobuf.
 # Generated files are committed so a plain `swift build` works without protoc.
 set -euo pipefail
 cd "$(dirname "$0")/.."

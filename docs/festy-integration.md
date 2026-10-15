@@ -14,12 +14,12 @@ let engine = DeliveryEngine(
     store: FileDeliveryStore(url: deliveryURL), clock: clock)   // config: DeliveryConfig() defaults
 ```
 
-Transport: `BLETransport(central: CoreBluetoothCentral(restoreIdentifier: "<festy id>"), peripheralID:, config:)`; first pairing with `BLETransportConfig()` (20 s connect timeout), reconnects with `BLETransportConfig(connectTimeoutMs: nil)`; after a relaunch `BLETransport.restored(central:)` once the central reported a state other than `.unknown`. No hardware: `SimulatedNode(scenario:clock:).makeTransport()` (DEBUG).
+Transport: `BLETransport(central: CoreBluetoothCentral(restoreIdentifier: "<festy id>"), peripheralID:, config:)`; first pairing with `BLETransportConfig()` (20 s connect timeout), reconnects with `BLETransportConfig(connectTimeoutMs: nil)`; after a relaunch `BLETransport.restored(central:)` once the central reported a state other than `.unknown`. No hardware: `SimulatedNode(scenario:clock:).makeTransport()` (DEBUG). A simulated node without a crew cannot seal anything: `receiveText`, `receiveEvent` and `receiveRosterAnnounce` return nil there, so log the nil in your own simulated world instead of waiting for a packet that was never sent.
 
 ## Subscribe, then start (order matters: the first state and the handshake must not be missed)
 
 1. `await session.sessionEvents()`, `await session.events()`, `await executor.statusChanges()`: subscribe first.
-2. With a crew: `await engine.setRetryLimits(_:)`, `await engine.setSendsReads(_:)`, `await session.requireCrew(crewKey)` (the send gate; `engine.start()` also calls it), `await session.receivedPackets()` piped into `await engine.handleInbound(packet)`, `await engine.updates()`, `await executor.startConnectGuard(crewKey:)`.
+2. With a crew: `await engine.setRetryLimits(_:)`, `await engine.setSendsReads(_:)`, `await session.requireCrew(crewKey)` (the send gate; `engine.start()` also calls it, but a host that sends no crew messages, for example one that only configures or pairs a node, can call `requireCrew` alone to get the spec 13.5 gating without creating an engine), `await session.receivedPackets()` piped into `await engine.handleInbound(packet)`, `await engine.updates()`, `await executor.startConnectGuard(crewKey:)`.
 3. `await session.start()`, then `await engine.start()`, then seed UI from `await engine.outbound()` (texts) and `await engine.outboundEvents()` (events).
 4. Leaving the crew or the node: `await engine.stop()` (persists; a stopped engine throws `DeliveryError.stopped`), `await executor.stopConnectGuard()`, `await session.stop()`.
 
@@ -34,7 +34,7 @@ Every stream is independent per call; `sessionEvents()` and `events()` start wit
 | `.incomingText(IncomingText)` | new text, once per msgId; receipt already queued |
 | `.incomingEvent(IncomingEvent)` | new event `{fromNode, msgId, event: EventMessage, sentAtMs, receivedAtMs, hopsAway}`, once per msgId; receipt already queued. `IncomingEvent` is `Sendable, Equatable`, not `Codable`: festy keeps its own model if it persists received events |
 | `.roster(fromNode:, RosterAnnounce)` | new authentic announce; `node_num == fromNode` is enforced by Open |
-| `.memberHeard(node:, atMs:)` | an authentic, replay-`accept`ed envelope of any type from another node; emitted before that envelope's own update |
+| `.memberHeard(node:, atMs:)` | an authentic, replay-`accept`ed envelope of any type from another node; emitted before that envelope's own update. Only envelopes count: a plain `POSITION_APP` packet is not an envelope and never fires it, so a friend who only shares a position is never "heard" this way (use `session.positions()` or `lastHeardMs` from `nodes()`) |
 | `.dropped(fromNode:, reason:)` | diagnostics only |
 | `.receiptsSent` / `.receiptsReceived` | counts only (0.2.0); ids and packet id from 0.3.0, below |
 
@@ -82,7 +82,8 @@ When to call it: `RosterAnnouncePolicy` (pure struct in `AppSupport/`; the calle
 var policy = RosterAnnouncePolicy(knownNodes: [], random: { Int64.random(in: $0) })
 // constants: periodMs = 30 min, jitterFraction = 0.2 (periodRangeMs 24...36 min),
 //            strangerDelayRangeMs = 2_000...10_000, strangerCooldownMs = 5 min
-policy.onReady(nowMs:) -> Bool              // handshake done AND session.crewMatchHolds() == true: announce now
+policy.onReady(nowMs:) -> Bool              // handshake done AND session.crewMatchHolds() == true: announce now (always true, re-arms the timer)
+policy.onReadyIfNeeded(nowMs:) -> Bool      // same, but true once per connection: repeats while connected return false and leave the timer alone; true again after onDisconnect()
 policy.onTick(nowMs:) -> Bool               // poll (e.g. every minute); true: announce now
 policy.onStranger(node:nowMs:) -> Int64?    // on .memberHeard(node:), BEFORE applying that envelope's .roster
 policy.strangerAnnounceWritten(nowMs:)      // the scheduled announce returned .sent: 5 min limit starts
@@ -99,7 +100,7 @@ The stranger rule must see the roster as it was before the envelope was applied:
 
 - `session.crewMatchHolds() -> Bool?`: nil without a crew; false unless `.ready` and channel 0 is this crew's PRIMARY channel.
 - While it is false, PRIVATE_APP and direct packets are refused with `PacketSendError.notConfiguredForCrew` (never left the phone; texts and events wait and retry every 5 s, no attempt counted). `.nodeRestarting` the same during a node config commit. `executor.startConnectGuard` reports `.notConfiguredForCrew` and removes a leftover SOS channel on this crew's node.
-- Configure a node: `executor.check(crewKey:options:)`, then `apply(crewKey:options: NodeConfigOptions(blePin:ownerLongName:ownerShortName:))`; errors through `FailureExplainer`.
+- Configure a node: `executor.check(crewKey:options:)`, then `apply(crewKey:options: NodeConfigOptions(blePin:ownerLongName:ownerShortName:))`; errors through `FailureExplainer`: `FailureExplainer.explain(error, appExplanation: { err in ... }, crewSetupAdvice: "...")` tries your closure first (return nil to fall back to MeshKit's wording), so an app can word its own errors and its own "join the crew" advice without a fork; the defaults are MeshKit's wording.
 
 ## Location
 
@@ -111,13 +112,13 @@ let selector = LocationSourceSelector(
 await selector.start(); for await fix in await selector.myLocation() { ... }   // LocationFix {lat, lng, accuracyM?, fixTimeMs, source, nodeNum?}
 ```
 
-Node GPS while a node is ready, phone GPS only without one (15 s handover); never both. Single use: make a new selector instead of restarting. Friends: `session.nodes()` then `session.positions()` (`NodePosition {nodeNum, lat, lng, fixTimeMs, receivedAtMs, ...}`).
+Node GPS while a node is ready, phone GPS only without one (15 s handover); never both. Single use: make a new selector instead of restarting. Friends: seed from `session.nodes()` (each `MeshNode.position` is the node's last known fix), then follow `session.positions()` (`NodePosition {nodeNum, lat, lng, fixTimeMs, receivedAtMs, ...}`). `positions()` is a live stream only: it never replays the NodeDB dump, which is in `nodes()`. For a position that came in the handshake dump, `receivedAtMs` is the time the app received the dump (the handshake), not when the friend was last heard or fixed: judge staleness by `gpsTimestampMs` when present, else by `fixTimeMs` (which may be only the node's send time, so word it "sent N ago"); when both are 0 or nil the age is unknown. Never use `receivedAtMs` for staleness.
 
 ## Storage
 
-- One delivery file per crew key, e.g. `delivery-<keyId as %08x>.json`, plus `node-marks.json`, in a 0700 folder with `completeUntilFirstUserAuthentication`, excluded from backup (demo: `App/Platform/AppStorage.swift`). Files are written 0600, atomically.
+- One delivery file per crew key, e.g. `delivery-<keyId as %08x>.json`, plus `node-marks.json`, in a 0700 folder with `completeUntilFirstUserAuthentication`, excluded from backup (demo: `App/Platform/AppStorage.swift`). Files are written 0600, atomically; `AtomicJSONFile(url:)` (`read`, `write`, `quarantine`) is the same helper `FileAppStateStore` and `FileNodeMarkStore` use, for an app file such as a roster (version policy stays yours; a file you cannot parse is moved aside as `<name>.corrupt-<ms>`, 0600, newest three kept).
 - `DeliverySnapshot.currentVersion` is 3 (event records). An older build moves a newer file aside as `<name>.corrupt-<ms>` and starts empty; versions 1 and 2 still load. A file that cannot be read (locked device) is retried, never overwritten.
-- Secrets: `AppSecrets(store: SecretStore)` (`saveInvite`, `loadInvite`); the Keychain `SecretStore` lives in the app (demo: `App/Platform/KeychainSecretStore.swift`). Never log an invite, key or PIN.
+- Secrets: `AppSecrets(store: SecretStore)` (`saveInvite`, `loadInvite`); the Keychain `SecretStore` is `SystemKeychainSecretStore(service:)` in MeshKit (same queries as the demo's old copy, so stored invites stay readable; readability on a device UNVERIFIED). Never log an invite, key or PIN.
 
 ## BLE background
 

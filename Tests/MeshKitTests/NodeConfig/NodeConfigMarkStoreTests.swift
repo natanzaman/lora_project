@@ -231,6 +231,67 @@ final class NodeConfigMarkStoreTests: XCTestCase {
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
     }
 
+    /// The quarantined copy is owner-only too, whatever mode the bad file had (fable-40 #6).
+    func testAQuarantinedCopyIsOwnerOnly() async throws {
+        let url = try tempURL()
+        try Data("{not json".utf8).write(to: url)
+        chmod(url.path, 0o644)
+        do {
+            _ = try await FileNodeMarkStore(url: url, clock: ManualClock(startMs: 42)).load()
+            XCTFail("a corrupt file loaded")
+        } catch {
+            XCTAssertEqual(error as? NodeMarkStoreError, .corrupt)
+        }
+        let aside = url.deletingLastPathComponent().appendingPathComponent("marks.json.corrupt-42")
+        let attributes = try FileManager.default.attributesOfItem(atPath: aside.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }
+
+    /// A file as the shipped app wrote it loads, also next to old quarantined copies.
+    func testAShippedMarkFileLoadsNextToAQuarantinedCopy() async throws {
+        let url = try tempURL()
+        try Data(#"{"nodes":[1,3],"version":1}"#.utf8).write(to: url)
+        try Data("old".utf8).write(to: url.deletingLastPathComponent().appendingPathComponent("marks.json.corrupt-5"))
+        let loaded = try await FileNodeMarkStore(url: url).load()
+        XCTAssertEqual(loaded, [1, 3])
+    }
+
+    /// A quarantined copy left on disk by an earlier process, and no file: the marks are lost.
+    func testAQuarantinedCopyFromAnEarlierRunWithoutAFileFailsClosed() async throws {
+        let url = try tempURL()
+        try Data("old".utf8).write(to: url.deletingLastPathComponent().appendingPathComponent("marks.json.corrupt-5"))
+        do {
+            _ = try await FileNodeMarkStore(url: url).load()
+            XCTFail("lost marks loaded as empty")
+        } catch {
+            XCTAssertEqual(error as? NodeMarkStoreError, .corrupt)
+        }
+        // Another file's copy does not count.
+        let other = try tempURL()
+        try Data("old".utf8).write(to: other.deletingLastPathComponent().appendingPathComponent("other.json.corrupt-5"))
+        let empty = try await FileNodeMarkStore(url: other).load()
+        XCTAssertEqual(empty, [])
+    }
+
+    func testOnlyTheNewestQuarantinedCopiesAreKept() async throws {
+        let url = try tempURL()
+        let clock = ManualClock(startMs: 100)
+        let store = FileNodeMarkStore(url: url, clock: clock)
+        for i in 0..<5 {
+            try Data("bad \(i)".utf8).write(to: url)
+            do {
+                _ = try await store.load()
+                XCTFail("a corrupt file loaded")
+            } catch {
+                XCTAssertEqual(error as? NodeMarkStoreError, .corrupt)
+            }
+            await clock.advance(byMs: 1)
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path).sorted()
+        XCTAssertEqual(FileNodeMarkStore.keptCorruptFiles, 3)
+        XCTAssertEqual(names, ["marks.json.corrupt-102", "marks.json.corrupt-103", "marks.json.corrupt-104"])
+    }
+
     // MARK: The executor
 
     /// The node is on disk before the plan writes anything, and off it when the run ends clean.

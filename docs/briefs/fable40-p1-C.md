@@ -1,0 +1,24 @@
+# Brief P1-C: FailureExplainer hook, RosterAnnouncePolicy.onReadyIfNeeded, event diagnostic kinds (fable-40 Phase 1, #13/#22, #36, #29)
+
+Implementer: Sonnet, high. Build folder `.build-impl-3`. Never commit or stage. Plan row: `docs/briefs/fable40-plan.md` section 3, row P1-C (read that row once).
+
+## 1. FailureExplainer (#13, #22) - `Sources/MeshKit/AppSupport/FailureExplainer.swift`
+Add optional parameters to the static `explain(_ error: Error)`: `appExplanation: ((Error) -> Explanation?)? = nil` (tried FIRST; if it returns non-nil that wins, including for errors MeshKit knows) and an injectable crew-setup advice string (today's wording "Join the crew and let the app configure the node", appears for `.notConfiguredForCrew` in two places, lines ~217 and ~290; default = that exact text). Thread the advice through the typed `explain(_ e: NodeConfigError / PacketSendError ...)` overloads that use it, keeping each existing signature callable unchanged (defaulted trailing parameter). No global state, no singleton. Defaults produce today's output byte-for-byte. Public API additive only.
+Tests first (`Tests/MeshKitTests/AppSupport/`, the existing FailureExplainer test file or a new `FailureExplainerHookTests.swift`): hook wins over a known MeshKit error; hook returning nil falls back to MeshKit wording; unknown error with no hook = "Something went wrong" as today; custom crew-setup advice appears in both `.notConfiguredForCrew` cases and nowhere else; all existing FailureExplainer tests pass unchanged.
+
+## 2. RosterAnnouncePolicy.onReadyIfNeeded (#36) - `Sources/MeshKit/AppSupport/RosterAnnouncePolicy.swift`
+Add `public mutating func onReadyIfNeeded(nowMs: Int64) -> Bool`: true once per connection (first call after init or after `onDisconnect`: behaves like `onReady`: sets connected, arms `nextPeriodicAtMs`, returns true); repeats while connected return false and leave `nextPeriodicAtMs` UNTOUCHED. `onReady` stays exactly as is (pinned by `RosterAnnouncePolicyTests.swift:55-57`). Tests first: first true; second call false with the timer unchanged; true again after `onDisconnect`; `onReady` after `onReadyIfNeeded` still re-arms (unchanged behaviour).
+
+## 3. Event diagnostic kinds (#29)
+New `DiagnosticKind` cases `outboundEvent` and `incomingEvent` carrying msg id, kind number and delivery state; NEVER the `ref` text or any body text (redaction). Map them in `DiagnosticMapper` from the engine's event delivery updates (find where text messages map to `outboundMessage`/`incomingMessage` and mirror it for events: events go through the same `.record` update path; `DeliveryEngine.swift:901-909 body(of:)` is the discriminator; DO NOT edit DeliveryEngine/DeliveryTypes, they are Phase 4 files; read them only). `DiagnosticMapper.swift:102-104` currently returns `[]` for events: replace. Add the mapper's `previous` dedupe for outbound events (`DiagnosticMapper.swift:~203`) exactly as for text. Update EVERY exhaustive switch: `DiagnosticEvent.swift:~185, ~228`, `DiagnosticFormat.swift:5-45, 70+`, `DiagnosticRedaction.swift` if it switches; version-pin/format tests (`DiagnosticFormatTests.swift:67, 92, 146`, `DiagnosticLeakTests.swift:104-110`). Grep for `case .outboundMessage` / `.incomingMessage` across `Sources/` and `Tests/` to find any switch you missed; each must be handled, no `default:` shortcuts that hide a kind.
+Also: the two new kind names in `tools/field_report.py` `APP_KINDS` (lines ~20-29) plus ONE new test row in `tools/field_report_test.py` (this is the only edit allowed in those two files; run its tests with `tools/ref_python/.venv/bin/python -m unittest` as the file's header says, or via `cd tools && ../tools/ref_python/.venv/bin/python field_report_test.py`; read how `tools/check.sh` runs it).
+Tests first: mapper (event sent/delivered/failed -> kinds with ids; dedupe of repeated `previous` state); JSON format (round trip, key set); redaction/leak test proving `ref` text never appears in the formatted log line; field_report row.
+
+## Files you may edit/create
+`Sources/MeshKit/AppSupport/FailureExplainer.swift`, `Sources/MeshKit/AppSupport/RosterAnnouncePolicy.swift`, `Sources/MeshKit/Diagnostics/{DiagnosticEvent,DiagnosticMapper,DiagnosticFormat,DiagnosticRedaction}.swift`, `tools/field_report.py` (`APP_KINDS` only), `tools/field_report_test.py` (one row), tests under `Tests/MeshKitTests/AppSupport/` and `Tests/MeshKitTests/Diagnostics/`. Nothing else. If a needed switch lives in another file (e.g. the App), report it with file:line instead of editing.
+
+## Commands
+`swift build --scratch-path .build-impl-3`, `swift test --scratch-path .build-impl-3 --filter <Name>`; finish with full `swift test --scratch-path .build-impl-3 -Xswiftc -warnings-as-errors 2>&1 | tail -30`. Do not run `tools/check.sh`.
+
+## Report
+Files, tests, results, every exhaustive switch you updated (file:line), open questions.

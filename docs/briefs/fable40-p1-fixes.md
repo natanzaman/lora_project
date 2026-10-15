@@ -1,0 +1,9 @@
+# Brief: Phase 1 exit-review fixes (fable-40)
+
+Implementer: meshkit-implementer, Sonnet, medium. Build folder `.build-impl-3`. Never stage or commit. Full review: `/Users/natanzamanzadeh/Library/Application Support/Claude/side-session-notes/local_b654b821-c396-4568-bdef-25bd8d7783c7/fable40-p1-exit-review.md` (findings 1 and the minors below only).
+
+1. BUG (test first, show it fails, then fix): `Sources/MeshKit/Diagnostics/DiagnosticEvent.swift` (~240-242, `DiagnosticKind.level`): `.outboundEvent` in state `.failed` is always `.warning`. Only `superseded` is a normal end. Make it: `guard state == .failed else { return .info }; return failure == DiagnosticCode("delivery.superseded") ? .warning : .error` (check the real code spelling used by `DiagnosticMapper.code(for:)` for `.superseded`). Update the level-rule comment (~221-228) to list "a failed event other than superseded" as an error. Tests in `Tests/MeshKitTests/Diagnostics/DiagnosticFormatTests.swift` `testTheEventKindsHaveNamesFieldsLevelsAndAreas`: noReceipt and storageFailed failures are `.error`, superseded stays `.warning`.
+2. COMMENT ONLY: `Sources/MeshKit/AppSupport/SystemKeychainSecretStore.swift` ~35-36: "never in a backup" is wrong (ThisDeviceOnly items are in encrypted backups but not restorable to another device; on macOS without `kSecUseDataProtectionKeychain` items go to the login keychain). Fix the wording only; do not change any query.
+3. COMMENT ONLY: `Sources/MeshKit/AppSupport/AtomicJSONFile.swift` ~3-6: public doc must say each URL needs a single owner (one actor): read-then-quarantine is check-then-act, so a second writer to the same URL can have its fresh file moved aside.
+
+Files you may edit: those three source files and `DiagnosticFormatTests.swift`. Finish with the full `swift test --scratch-path .build-impl-3 -Xswiftc -warnings-as-errors 2>&1 | tail -30`. Report briefly (files, test result, the failing-first evidence for item 1).
