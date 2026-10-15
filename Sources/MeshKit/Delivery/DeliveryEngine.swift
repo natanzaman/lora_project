@@ -493,11 +493,15 @@ public actor DeliveryEngine {
     private func ensureLoaded() async -> Bool {
         if loaded { return true }
         if let task = loadTask { return await task.value }
-        let task = Task { [self] in await performLoad() }
+        let task = Task { [self] in
+            let ok = await performLoad()
+            // Cleared on the actor before any caller sees the result, so a caller that comes
+            // after a failed load never joins it, even before the caller that started it resumes.
+            if !ok { loadTask = nil }
+            return ok
+        }
         loadTask = task
-        let ok = await task.value
-        if !ok { loadTask = nil }
-        return ok
+        return await task.value
     }
 
     private func performLoad() async -> Bool {

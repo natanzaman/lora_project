@@ -253,6 +253,45 @@ final class DeliveryPersistenceTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// A failed load is retried on the next call, also by a caller that comes after the
+    /// load finished but before the caller that started it resumed on the actor.
+    func testACallAfterAFailedLoadReadsTheStoreAgain() async throws {
+        let clock = ManualClock()
+        let flaky = DeliveryFlakyStore(loadsFail: true)
+        let h = DeliveryHarness(state: .unavailable, clock: clock, store: DeliveryStoreBox(custom: flaky))
+        // A background attempt loop resumes on the actor after the high-priority caller below,
+        // which opens the window between the load finishing and its starter clearing it. That
+        // order is the runtime's (priority-ordered actor queues), not an API promise: if it
+        // changes, the old bug goes undetected here, while the fixed code passes either way.
+        await Task(priority: .background) { await h.startEngine() }.value
+        let collector = await h.collect()
+        let packet = try h.textPacket(from: peerB, text: "hi", id: textId(1))
+        await h.parked()
+        // The attempt loop's retry starts a load and holds it in the store.
+        await flaky.holdLoads()
+        addTeardownBlock { await flaky.releaseLoads() }
+        await h.advance(h.config.sendErrorRetryDelayMs)
+        let held = await eventually { await flaky.waitingLoads == 1 }
+        XCTAssertTrue(held)
+        let engine: DeliveryEngine = h.engine
+        let joining = DeliveryBox(false)
+        let sending = Task(priority: .high) {
+            await engine.sendThenHandleInbound(text: "joins the load", packet: packet, entered: joining)
+        }
+        // From the flag to joining the held load the actor job never suspends.
+        let joined = await eventually { joining.value }
+        XCTAssertTrue(joined)
+        let before = await flaky.failedLoads
+        await flaky.releaseLoads()
+        let result = await sending.value
+        XCTAssertThrowsError(try result.get()) { XCTAssertEqual($0 as? DeliveryError, .storageFailed) }
+        let after = await flaky.failedLoads
+        XCTAssertEqual(after - before, 2, "handleInbound got the finished load's result without reading the store")
+        let dropped = await eventually { await collector.dropReasons == ["storageFailed"] }
+        XCTAssertTrue(dropped)
+        await h.engine.stop()
+    }
+
     func testStopPersistsEverything() async throws {
         let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me))
         await h.startEngine()
@@ -566,5 +605,18 @@ final class DeliveryLoopbackTests: XCTestCase {
         XCTAssertEqual(texts.count, 1)
         await p.a.engine.stop()
         await p.b.engine.stop()
+    }
+}
+
+private extension DeliveryEngine {
+    /// Calls `handleInbound` right after `send` returns, without leaving the actor in between.
+    func sendThenHandleInbound(
+        text: String, packet: ReceivedPacket, entered: DeliveryBox<Bool>
+    ) async -> Result<OutboundMessage, Error> {
+        entered.value = true
+        let result: Result<OutboundMessage, Error>
+        do { result = .success(try await send(text: text)) } catch { result = .failure(error) }
+        await handleInbound(packet)
+        return result
     }
 }
