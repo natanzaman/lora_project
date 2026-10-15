@@ -193,7 +193,21 @@ final class IntegrationSoakTests: IntegrationTestCase {
     }
 
     func testSoakBlackoutWindowDoesNotStrandAnything() async throws {
-        let mesh = await makeMesh(seed: 5)
+        // On the serial executor like the seeded soaks: "the mesh went quiet" is then exact, so a
+        // loaded machine cannot let the clock jump past a retry that had not parked yet.
+        try await IntegrationSerialExecutor.run {
+            let mesh = await IntegrationMesh.make(seed: 5)
+            do {
+                try await blackout(mesh)
+                await mesh.shutdown()
+            } catch {
+                await mesh.shutdown()
+                throw error
+            }
+        }
+    }
+
+    private func blackout(_ mesh: IntegrationMesh) async throws {
         let start = mesh.clock.nowMs()
         // Nothing gets through for the first 90 s (5 attempts would be too few without recovery).
         mesh.rule = IntegrationRules.blackout(from: start, to: start + 90_000)

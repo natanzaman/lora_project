@@ -4,12 +4,44 @@ import XCTest
 final class LocationSourceSelectorTests: XCTestCase {
     private typealias Active = LocationSourceSelector.Active
 
+    /// The availability stream, counting what the selector has taken. Its `for await` asks for the
+    /// next value only after `handle(available:)` for the previous one returned, so a pull past
+    /// the last yielded value means every yielded value was handled.
+    private final class AvailabilityFeed: @unchecked Sendable {
+        private let lock = NSLock()
+        private var yielded = 0
+        private var pulls = 0
+        private var iterator: AsyncStream<Bool>.Iterator
+        private let continuation: AsyncStream<Bool>.Continuation
+        private(set) var stream: AsyncStream<Bool>!
+
+        init() {
+            let (inner, continuation) = AsyncStream<Bool>.makeStream()
+            self.continuation = continuation
+            iterator = inner.makeAsyncIterator()
+            stream = AsyncStream(unfolding: { [self] in
+                lock.withLock { pulls += 1 }
+                // Only the selector's single loop pulls, one call at a time.
+                return await iterator.next()
+            })
+        }
+
+        func yield(_ value: Bool) {
+            lock.withLock { yielded += 1 }
+            continuation.yield(value)
+        }
+
+        var handledAll: Bool {
+            lock.withLock { pulls > yielded }
+        }
+    }
+
     private struct Rig {
         let node: LocationFakeSource
         let phone: LocationFakeSource
         let tracker: LocationRunTracker
         let clock: ManualClock
-        let availability: AsyncStream<Bool>.Continuation
+        let availability: AvailabilityFeed
         let selector: LocationSourceSelector
 
         init(paired: Bool = true, delayMs: Int64 = 15_000, yieldsInCalls: Int = 0) {
@@ -17,16 +49,23 @@ final class LocationSourceSelectorTests: XCTestCase {
             node = LocationFakeSource(kind: .node, tracker: tracker, yieldsInCalls: yieldsInCalls)
             phone = LocationFakeSource(kind: .phone, tracker: tracker, yieldsInCalls: yieldsInCalls)
             clock = ManualClock()
-            let (stream, continuation) = AsyncStream<Bool>.makeStream()
-            availability = continuation
+            availability = AvailabilityFeed()
             selector = LocationSourceSelector(
-                node: node, phone: phone, nodeAvailability: stream, clock: clock,
+                node: node, phone: phone, nodeAvailability: availability.stream, clock: clock,
                 handoverDelayMs: delayMs, nodePaired: paired
             )
         }
 
         func waitActive(_ expected: Active) async -> Bool {
             await eventually { await selector.active() == expected }
+        }
+
+        /// Waits until the selector has handled every value yielded so far, transition included.
+        /// Before an `advance`: a handover armed by a `false` must not fire before the `true`
+        /// queued behind it is handled.
+        func waitHandled(file: StaticString = #filePath, line: UInt = #line) async {
+            let ok = await eventually { availability.handledAll }
+            XCTAssertTrue(ok, "the selector did not handle every availability value", file: file, line: line)
         }
 
         /// Gives queued transitions a chance to run when asserting "nothing happened".
@@ -148,6 +187,8 @@ final class LocationSourceSelectorTests: XCTestCase {
         XCTAssertEqual(rig.phone.calls, ["start"])
         XCTAssertEqual(rig.clock.sleeperCount, 0)
         rig.availability.yield(false)
+        await rig.waitHandled()
+        // A handover would register its timer from its own task: give it time to show.
         await rig.settle()
         XCTAssertEqual(rig.clock.sleeperCount, 0)
         XCTAssertEqual(rig.phone.calls, ["start"])
@@ -269,7 +310,7 @@ final class LocationSourceSelectorTests: XCTestCase {
         _ = await rig.clock.waitForSleepers(1)
         await rig.clock.advance(byMs: 10_000)
         rig.availability.yield(false)
-        await rig.settle()
+        await rig.waitHandled()
         await rig.clock.advance(byMs: 5_000)
         let ok = await rig.waitActive(.phone)
         XCTAssertTrue(ok)
@@ -293,6 +334,8 @@ final class LocationSourceSelectorTests: XCTestCase {
         let rig = Rig()
         await rig.startOnPhone()
         rig.availability.yield(false)
+        await rig.waitHandled()
+        // A handover would register its timer from its own task: give it time to show.
         await rig.settle()
         XCTAssertEqual(rig.clock.sleeperCount, 0)
         XCTAssertEqual(rig.phone.calls, ["start"])
@@ -307,7 +350,7 @@ final class LocationSourceSelectorTests: XCTestCase {
             rig.availability.yield(false)
             rig.availability.yield(true)
         }
-        await rig.settle()
+        await rig.waitHandled()
         await rig.clock.advance(byMs: 60_000)
         await rig.settle()
         let active = await rig.selector.active()
@@ -326,7 +369,7 @@ final class LocationSourceSelectorTests: XCTestCase {
         rig.availability.yield(true)
         let ok = await rig.waitActive(.node)
         XCTAssertTrue(ok)
-        await rig.settle()
+        await rig.waitHandled()
         await rig.clock.advance(byMs: 60_000)
         await rig.settle()
         let active = await rig.selector.active()
@@ -346,7 +389,9 @@ final class LocationSourceSelectorTests: XCTestCase {
         rig.availability.yield(false)
         let nodeUp = await rig.waitActive(.node)
         XCTAssertTrue(nodeUp)
-        _ = await rig.clock.waitForSleepers(1)
+        await rig.waitHandled()
+        let parked = await rig.clock.waitForSleepers(1)
+        XCTAssertTrue(parked)
         await rig.clock.advance(byMs: 15_000)
         let ok = await rig.waitActive(.phone)
         XCTAssertTrue(ok)
@@ -600,6 +645,7 @@ final class LocationSourceSelectorTests: XCTestCase {
         rig.availability.yield(true)
         rig.availability.yield(true)
         _ = await rig.waitActive(.node)
+        await rig.waitHandled()
         await rig.settle()
         XCTAssertEqual(changes.items, [.none, .node])
     }

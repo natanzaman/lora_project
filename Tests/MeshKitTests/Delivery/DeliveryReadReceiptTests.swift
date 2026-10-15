@@ -216,20 +216,31 @@ final class DeliveryReadReceiptTests: XCTestCase {
     func testAReadAddedToAReceiptKeepsTheReceiptsAgeAndAQueuedReadAgesFromItsOwnStart() async throws {
         let h = DeliveryHarness()  // no node: nothing is written, entries only age
         await h.startEngine()
+        let maxAge = h.config.receiptMaxAgeMs
+        let t0 = h.clock.nowMs()
         try await receive(h, 1)  // t0
-        await h.parked()
+        // Each advance waits for the flush loop's own park at the expected age (taken after the
+        // last poke), so the loop is not between reading the clock and parking when time moves.
+        await h.parked(at: t0 + maxAge)
         await h.advance(20 * 60_000)
+        var mark = h.clock.registrations
         await markRead(h, 1)  // joins the receipt at +20 min: keeps t0
+        await h.parked(at: t0 + maxAge, after: mark)
+        mark = h.clock.registrations
         await markRead(h, 2)  // a read of a text with no pending receipt: queued at +20 min
+        let t1 = h.clock.nowMs()
         let both = await h.store.snapshot()?.pendingReceipts
         XCTAssertEqual(both?.map(\.withReceipt), [true, false])
         XCTAssertEqual(both?.map(\.firstArrivedAtMs), [h.clock.nowMs() - 20 * 60_000, h.clock.nowMs()])
-        await h.parked()
-        await h.advance(10 * 60_000 + 1)
+        await h.parked(at: t0 + maxAge, after: mark)
+        mark = h.clock.registrations
+        await h.advance(10 * 60_000)
+        // The receipt's entry ages out at exactly 30 min; the loop then waits for the read's.
+        await h.parked(at: t1 + maxAge, after: mark)
+        await h.advance(1)
         // +30 min and 1 ms after the receipt arrived: its entry is gone; the read of text 2 is 10 min old.
         let dropped = await eventually { await h.store.snapshot()?.pendingReceipts.map(\.msgId) == [self.textId(2)] }
         XCTAssertTrue(dropped, "the upgrade did not make the entry younger")
-        await h.parked()
         await h.advance(20 * 60_000 - 2)  // 1 ms before 30 min after text 2's read was queued
         await h.settle()
         let kept = await h.store.snapshot()?.pendingReceipts

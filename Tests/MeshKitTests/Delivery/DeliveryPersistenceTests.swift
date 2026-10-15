@@ -225,6 +225,9 @@ final class DeliveryPersistenceTests: XCTestCase {
         let flaky = DeliveryFlakyStore(snapshot: DeliverySnapshot(outbound: [queued]), loadsFail: true)
         let h = DeliveryHarness(state: .unavailable, clock: clock, store: DeliveryStoreBox(custom: flaky))
         await h.startEngine()
+        // The attempt loop's own failed load parks it for the retry; until it is parked, a call below
+        // could share that load and the failed loads would not count one per call.
+        await h.parked(at: clock.nowMs() + h.config.sendErrorRetryDelayMs)
         let collector = await h.collect()
         do {
             _ = try await h.engine.send(text: "while unreadable")
