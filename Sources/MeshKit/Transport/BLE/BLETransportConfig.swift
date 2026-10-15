@@ -7,7 +7,8 @@ public struct BLETransportConfig: Sendable, Equatable {
     public static let defaultSetupTimeoutMs: Int64 = 60_000
     public static let defaultOperationTimeoutMs: Int64 = 10_000
 
-    /// How long connect() waits for the radio to report poweredOn.
+    /// How long connect() waits for the radio to report poweredOn. Not applied while it reports
+    /// poweredOff: the wait then lasts until the user switches Bluetooth on or the caller cancels.
     public var bluetoothReadyTimeoutMs: Int64
     /// nil = wait for the node indefinitely (iOS background reconnect: a CoreBluetooth connect request never expires).
     public var connectTimeoutMs: Int64?

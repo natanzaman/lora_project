@@ -8,10 +8,36 @@ enum CLISendTextCommand {
     static let textMessagePort = 1
 
     static func run(_ options: SendTextOptions, transport: MeshTransport, env: CLIEnvironment) async -> Int32 {
-        if let invite = options.crew {
-            return await runCrew(options, invite: invite, transport: transport, env: env)
+        // Before anything is connected or sent: a bad text or an unwritable log path ends the run here.
+        if let problem = validationError(options, nowMs: env.clock.nowMs()) {
+            env.out.err("error: \(problem)")
+            return 2
         }
-        return await runPlain(options, transport: transport, env: env)
+        var packetLog: CLIPacketLog?
+        if let path = options.logPackets {
+            switch CLIPacketLog.open(path: path) {
+            case .failure(let failure):
+                env.out.err("error: \(failure.message)")
+                return 1
+            case .success(let log):
+                packetLog = log
+            }
+        }
+        let status: Int32
+        if let invite = options.crew {
+            status = await runCrew(options, invite: invite, transport: transport, env: env, packetLog: packetLog)
+        } else {
+            status = await runPlain(options, transport: transport, env: env, packetLog: packetLog)
+        }
+        // After the session stopped: the packets it had handed over are written before the file closes.
+        await packetLog?.finish()
+        return status
+    }
+
+    /// `--log-packets`: logs what the node hands over from now until `run` finishes the log.
+    private static func startPacketLog(_ log: CLIPacketLog?, session: Session) async {
+        guard let log else { return }
+        log.attach(await session.receivedPackets())
     }
 
     /// Spec 13.5: what the send gate says when the node is not this crew's.
@@ -79,11 +105,9 @@ enum CLISendTextCommand {
         }
     }
 
-    private static func runPlain(_ o: SendTextOptions, transport: MeshTransport, env: CLIEnvironment) async -> Int32 {
-        if let problem = validationError(o, nowMs: env.clock.nowMs()) {
-            env.out.err("error: \(problem)")
-            return 2
-        }
+    private static func runPlain(
+        _ o: SendTextOptions, transport: MeshTransport, env: CLIEnvironment, packetLog: CLIPacketLog?
+    ) async -> Int32 {
         let payload = Data(o.text.utf8)
         // No crew key, so not a client acting for a crew: the send gate of spec 13.5 does not apply.
         env.out.err("warning: no --crew-file, so the send gate is off: this plain text goes out on channel \(o.channel) of whatever node is connected, readable by anyone on that channel")
@@ -97,6 +121,7 @@ enum CLISendTextCommand {
             session = connected
         }
 
+        await startPacketLog(packetLog, session: session)
         // Results are not replayed, so subscribe before sending.
         let events = await session.events()
         let packetId: UInt32
@@ -212,41 +237,52 @@ enum CLISendTextCommand {
 
         func handle(_ r: OutboundMessage) {
             let now = clock.nowMs()
-            let line: String? = lock.withLock {
+            let seen: Seen? = lock.withLock {
                 guard var t = texts[r.msgId] else {
                     early[r.msgId, default: []].append((r, now))
                     return nil
                 }
-                let line = Self.observe(r, atMs: now, into: &t)
+                let seen = Self.observe(r, atMs: now, into: &t, n: n)
                 texts[r.msgId] = t
-                return line
+                return seen
             }
-            if let line, !json { out.out(line) }
+            if let seen { emit(seen) }
             checkDone()
         }
 
         /// Called once the engine accepted text `i`.
         func register(_ record: OutboundMessage, i: Int, bytes: Int, sentMs: Int64) {
-            let lines: [String] = lock.withLock {
+            let seen: [Seen] = lock.withLock {
                 var t = BurstText(i: i, bytes: bytes, sentMs: sentMs, last: record)
-                var lines: [String] = []
+                var seen: [Seen] = []
+                // --json shows the queued state too, even when the engine's own update came first.
+                if json, let first = Self.observe(record, atMs: sentMs, into: &t, n: n) { seen.append(first) }
                 for (r, at) in early.removeValue(forKey: record.msgId) ?? [] {
-                    if let line = Self.observe(r, atMs: at, into: &t) { lines.append(line) }
+                    if let one = Self.observe(r, atMs: at, into: &t, n: n) { seen.append(one) }
                 }
                 texts[record.msgId] = t
-                return lines
+                return seen
             }
-            if !json { for line in lines { out.out(line) } }
+            for one in seen { emit(one) }
             checkDone()
         }
+
+        /// A state change as the progress line and as the `--json` state line.
+        private struct Seen {
+            var line: String
+            var json: String
+        }
+
+        /// One line per state change, written (and flushed by the writer) as it happens.
+        private func emit(_ seen: Seen) { out.out(json ? seen.json : seen.line) }
 
         private func checkDone() {
             let finished = lock.withLock { texts.count == n && texts.values.allSatisfy { $0.last.state.isTerminal } }
             if finished { doneContinuation.yield() }
         }
 
-        /// The progress line for a state change, nil when there is nothing new to print.
-        private static func observe(_ r: OutboundMessage, atMs: Int64, into t: inout BurstText) -> String? {
+        /// The lines for a state change, nil when there is nothing new to print.
+        private static func observe(_ r: OutboundMessage, atMs: Int64, into t: inout BurstText, n: Int) -> Seen? {
             // A text that ended stays ended in the output.
             if t.last.state.isTerminal { return nil }
             // The engine can publish a stale snapshot just after a newer one (same state, fewer attempts).
@@ -260,18 +296,29 @@ enum CLISendTextCommand {
             let text = CLIFormat.deliveryStateText(r)
             guard t.printed != text else { return nil }
             t.printed = text
-            return "[" + CLIFormat.timestamp(atMs) + "] msg \(CLIFormat.msgId(r.msgId)) \(text)"
+            return Seen(
+                line: "[" + CLIFormat.timestamp(atMs) + "] msg \(CLIFormat.msgId(r.msgId)) \(text)",
+                json: CLIFormat.sendStateLine(
+                    i: t.i, n: n, msgId: r.msgId, atMs: atMs, state: r.state, attempts: r.attempts, failure: r.failure))
         }
     }
 
-    private static func runCrew(
-        _ o: SendTextOptions, invite: CrewInvite, transport: MeshTransport, env: CLIEnvironment
-    ) async -> Int32 {
-        if let problem = validationError(o, nowMs: env.clock.nowMs()) {
-            env.out.err("error: \(problem)")
-            return 2
-        }
+    /// `--no-resume`: how many earlier texts in the state dir are still unfinished (would have been
+    /// resumed). Read without the store, which would move an unreadable file aside; nil when unreadable.
+    private static func unfinishedEarlierTexts(in storeURL: URL) -> Int {
+        guard let data = try? Data(contentsOf: storeURL),
+            let snapshot = try? JSONDecoder().decode(DeliverySnapshot.self, from: data)
+        else { return 0 }
+        return snapshot.outbound.filter { !$0.state.isTerminal }.count
+    }
 
+    /// The run's own delivery file for `--no-resume`, next to the untouched `delivery.json`.
+    static let noResumeStoreName = "delivery-noresume.json"
+
+    private static func runCrew(
+        _ o: SendTextOptions, invite: CrewInvite, transport: MeshTransport, env: CLIEnvironment,
+        packetLog: CLIPacketLog?
+    ) async -> Int32 {
         let session: Session
         switch await CLISession.connect(transport: transport, env: env, timeoutSeconds: o.timeoutSeconds) {
         case .failure(let failure):
@@ -302,9 +349,19 @@ enum CLISendTextCommand {
             stateLock = lock
         }
         defer { stateLock.release() }
+        // `--no-resume`: the engine works on its own file, so the earlier queue is neither sent nor changed.
+        var skippedEarlier: Int?
+        var engineStoreURL = storeURL
+        if o.noResume {
+            skippedEarlier = unfinishedEarlierTexts(in: storeURL)
+            engineStoreURL = storeURL.deletingLastPathComponent().appendingPathComponent(noResumeStoreName)
+            try? FileManager.default.removeItem(at: engineStoreURL)
+        }
+        await startPacketLog(packetLog, session: session)
         let engine = DeliveryEngine(
             cipher: CrewCipher(crewKey: invite.crewKey), sender: session,
-            store: FileDeliveryStore(url: storeURL, clock: env.clock), clock: env.clock, channelIndex: channel)
+            store: FileDeliveryStore(url: engineStoreURL, clock: env.clock), clock: env.clock,
+            config: o.receiptKnobs.config, channelIndex: channel)
         let updates = await engine.updates()
         // Receipts come back as ordinary packets: the engine must see them.
         let packets = await session.receivedPackets()
@@ -363,7 +420,7 @@ enum CLISendTextCommand {
             }
             tracker.register(record, i: i, bytes: body.utf8.count, sentMs: clock.nowMs())
             if !o.json {
-                env.out.out("queued \(CLIFormat.msgId(record.msgId)) on channel \(channel) (state in \(storeURL.path))")
+                env.out.out("queued \(CLIFormat.msgId(record.msgId)) on channel \(channel) (state in \(engineStoreURL.path))")
             }
         }
 
@@ -406,7 +463,7 @@ enum CLISendTextCommand {
                     env.out.err("error: \(prefix)\(notConfiguredForCrewMessage) (state: queued)")
                 } else if queueFailure != nil {
                     // No --wait ran: a later text could not be queued, and this one stays in the state dir's queue.
-                    env.out.err("error: \(prefix)not delivered yet (state: \(final.state.rawValue)); no wait ran because a later text could not be queued, and it stays queued in \(storeURL.path)")
+                    env.out.err("error: \(prefix)not delivered yet (state: \(final.state.rawValue)); no wait ran because a later text could not be queued, and it stays queued in \(engineStoreURL.path)")
                 } else if wasInterrupted {
                     env.out.err("error: \(prefix)interrupted (state: \(final.state.rawValue))")
                 } else {
@@ -418,7 +475,11 @@ enum CLISendTextCommand {
             env.out.err("error: interrupted before the other \(n - texts.count) of \(n) texts were queued")
         }
         if o.json {
-            out.out(CLIFormat.sendBurstSummary(n: n, delivered: delivered, failed: failed, pending: n - delivered - failed))
+            out.out(CLIFormat.sendBurstSummary(
+                n: n, delivered: delivered, failed: failed, pending: n - delivered - failed,
+                skippedEarlier: skippedEarlier))
+        } else if let skippedEarlier {
+            out.out("--no-resume: skipped \(skippedEarlier) earlier unfinished text(s) in \(storeURL.path)")
         }
         if let queueFailure { return queueFailure }
         return delivered == n ? 0 : 1

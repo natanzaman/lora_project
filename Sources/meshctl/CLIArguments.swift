@@ -27,6 +27,28 @@ struct NodesOptions: Equatable {
     var json = false
 }
 
+/// Development-only receipt knobs (P4-9) for the engine a crew-mode command runs. nil/false: the
+/// `DeliveryConfig` defaults.
+struct ReceiptKnobs: Equatable {
+    var jitterMs: Int64?
+    var wantAck = false
+    var repeatAfterMs: Int64?
+    var priority: OutgoingPriority?
+
+    func apply(to config: inout DeliveryConfig) {
+        if let jitterMs { config.receiptJitterMs = jitterMs }
+        if wantAck { config.receiptWantAck = true }
+        if let repeatAfterMs { config.receiptRepeatAfterMs = repeatAfterMs }
+        if let priority { config.receiptPriority = priority }
+    }
+
+    var config: DeliveryConfig {
+        var c = DeliveryConfig()
+        apply(to: &c)
+        return c
+    }
+}
+
 struct SendTextOptions: Equatable {
     var connection = CLIConnection()
     var text = ""
@@ -47,6 +69,12 @@ struct SendTextOptions: Equatable {
     var everySeconds = 2.0
     /// Crew mode: one JSON object per text and a summary line on stdout, nothing else.
     var json = false
+    /// Crew mode: leave the texts already in the state dir alone and send only this run's.
+    var noResume = false
+    /// Append every packet the node hands over to this file, one JSON line each (no payloads).
+    var logPackets: String?
+    /// Crew mode, development only: the receipts the engine sends while this runs.
+    var receiptKnobs = ReceiptKnobs()
 }
 
 struct WatchOptions: Equatable {
@@ -58,6 +86,8 @@ struct WatchOptions: Equatable {
     var durationSeconds: Double?
     /// Crew mode: mark each accepted text read this long after it arrived (0: at once). Off by default.
     var readAfterSeconds: Double?
+    /// Crew mode, development only.
+    var receiptKnobs = ReceiptKnobs()
 }
 
 struct RecordOptions: Equatable {
@@ -180,8 +210,9 @@ enum CLIArguments {
             return try parseSendText(rest, warnings: &warnings)
         case "watch":
             let parsed = try scan(
-                rest, values: connectionValues + ["--crew", "--crew-file", "--state-dir", "--duration", "--read-after"],
-                bools: ["--json", "--debug"])
+                rest, values: connectionValues + ["--crew", "--crew-file", "--state-dir", "--duration", "--read-after"]
+                    + receiptKnobValues,
+                bools: ["--json", "--debug"] + receiptKnobBools)
             warnIfCrewFlag(parsed, &warnings)
             if parsed.help { return .help }
             try noPositionals(parsed, command: first)
@@ -190,6 +221,7 @@ enum CLIArguments {
             o.json = parsed.bools.contains("--json")
             o.debug = parsed.bools.contains("--debug")
             o.crew = try crew(parsed)
+            o.receiptKnobs = try receiptKnobs(parsed, crew: o.crew, warnings: &warnings)
             o.stateDir = parsed.values["--state-dir"]
             if o.stateDir != nil, o.crew == nil { throw CLIUsageError("--state-dir needs --crew-file") }
             if let d = parsed.values["--duration"] { o.durationSeconds = try seconds("--duration", d, allowZero: false) }
@@ -259,9 +291,9 @@ enum CLIArguments {
             rest,
             values: connectionValues + [
                 "--to", "--channel", "--wait-ack", "--crew", "--crew-file", "--state-dir", "--wait", "--timeout",
-                "--reply-to", "--count", "--every",
-            ],
-            bools: ["--json"])
+                "--reply-to", "--count", "--every", "--log-packets",
+            ] + receiptKnobValues,
+            bools: ["--json", "--no-resume"] + receiptKnobBools)
         warnIfCrewFlag(parsed, &warnings)
         if parsed.help { return .help }
         guard parsed.positionals.count == 1 else {
@@ -274,7 +306,13 @@ enum CLIArguments {
         o.connection = try connection(parsed)
         o.crew = try crew(parsed)
         o.timeoutSeconds = try handshakeTimeout(parsed, o.connection)
+        if let path = parsed.values["--log-packets"] {
+            guard !path.isEmpty else { throw CLIUsageError("--log-packets needs a file path") }
+            o.logPackets = path
+        }
+        o.receiptKnobs = try receiptKnobs(parsed, crew: o.crew, warnings: &warnings)
         if o.crew != nil {
+            o.noResume = parsed.bools.contains("--no-resume")
             for plain in ["--to", "--channel", "--wait-ack"] where parsed.values[plain] != nil {
                 throw CLIUsageError("\(plain) does not apply to crew texts (they are broadcast on the crew channel)")
             }
@@ -300,6 +338,7 @@ enum CLIArguments {
                 throw CLIUsageError("\(crewOnly) needs --crew-file")
             }
             if parsed.bools.contains("--json") { throw CLIUsageError("--json needs --crew-file") }
+            if parsed.bools.contains("--no-resume") { throw CLIUsageError("--no-resume needs --crew-file") }
             if let t = parsed.values["--to"] { o.to = try node("--to", t) }
             if let c = parsed.values["--channel"] { o.channel = try channel(c) }
             if let w = parsed.values["--wait-ack"] { o.waitAckSeconds = try seconds("--wait-ack", w, allowZero: true) }
@@ -447,6 +486,43 @@ enum CLIArguments {
             }
             throw CLIUsageError("unexpected argument '\(extra)' for \(command)")
         }
+    }
+
+    static let receiptKnobValues = ["--receipt-jitter-ms", "--receipt-repeat-after-ms", "--receipt-priority"]
+    static let receiptKnobBools = ["--receipt-want-ack"]
+    static let receiptKnobWarning =
+        "warning: --receipt-* flags are development/bench knobs: they change how receipts go on the air and are not the shipped behaviour."
+
+    /// The `--receipt-*` development knobs; each needs a crew (only a crew peer sends receipts).
+    private static func receiptKnobs(_ parsed: Scanned, crew: CrewInvite?, warnings: inout [String]) throws -> ReceiptKnobs {
+        var knobs = ReceiptKnobs()
+        var used = false
+        func milliseconds(_ flag: String) throws -> Int64? {
+            guard let text = parsed.values[flag] else { return nil }
+            guard let v = Int64(text), v >= 0, v <= 3_600_000 else {
+                throw CLIUsageError("\(flag) needs whole milliseconds from 0 to 3600000, got '\(text)'")
+            }
+            used = true
+            return v
+        }
+        knobs.jitterMs = try milliseconds("--receipt-jitter-ms")
+        knobs.repeatAfterMs = try milliseconds("--receipt-repeat-after-ms")
+        if parsed.bools.contains("--receipt-want-ack") {
+            knobs.wantAck = true
+            used = true
+        }
+        if let text = parsed.values["--receipt-priority"] {
+            guard let p = OutgoingPriority(rawValue: text) else {
+                throw CLIUsageError("--receipt-priority needs default, reliable or high, got '\(text)'")
+            }
+            knobs.priority = p
+            used = true
+        }
+        if used {
+            guard crew != nil else { throw CLIUsageError("the --receipt-* flags need --crew-file") }
+            warnings.append(receiptKnobWarning)
+        }
+        return knobs
     }
 
     private static func warnIfCrewFlag(_ parsed: Scanned, _ warnings: inout [String]) {
@@ -600,9 +676,15 @@ enum CLIUsage {
                                        the longest must still fit the text limit.
             --every SECONDS            Crew mode: seconds between the texts of a burst (0...600, default 2;
                                        needs --count above 1).
-            --json                     Crew mode: one JSON object per text, then a summary line (stdout only).
+            --json                     Crew mode: JSON lines on stdout, flushed as they happen: one "event":"state"
+                                       line per state change of a text, then one line per text and a summary line.
+            --no-resume                Crew mode: leave the texts already in the state dir alone (not sent,
+                                       not changed) and send only this run's; reports how many were skipped.
+            --log-packets FILE         Append every packet the node hands over to FILE, one JSON line each
+                                       (watch --json format; no payload bytes or text), flushed per line.
           watch                      Print every event, one line each, until Ctrl-C.
-            --json                     One JSON object per line.
+            --json                     One JSON object per line, flushed per line. In crew mode receipt
+                                       envelopes also get a "receiptEnvelope" line (packetId, msg ids).
             --debug                    Also print the node's debug log text.
             --crew-file PATH|-         Act as a crew peer: decrypt texts, send receipts.
             --state-dir DIR            Crew mode: delivery state directory.
@@ -642,6 +724,12 @@ enum CLIUsage {
 
         Crew link options:
           --crew-file PATH|-         Read the crew link (festymesh://join?...) from a file or stdin.
+          --receipt-jitter-ms N | --receipt-want-ack | --receipt-repeat-after-ms N |
+          --receipt-priority default|reliable|high
+                                     Development only (warn; send-text and watch, need --crew-file): the
+                                     receipt knobs of DeliveryConfig (jitter before a receipt goes out,
+                                     want_ack on it, one repeat N ms after, the node's transmit priority).
+                                     Unset: the shipped defaults.
           --crew "<festymesh://...>" Development only: the key ends up in ps and shell history (warns).
 
         Options for every command that talks to a node:

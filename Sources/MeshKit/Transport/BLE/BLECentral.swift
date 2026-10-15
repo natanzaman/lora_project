@@ -192,24 +192,36 @@ extension BLECentral {
     /// Waits for `.poweredOn`. Fails at once when Bluetooth is unsupported or not
     /// allowed for this app, and with the last state seen after `timeoutMs`
     /// (so a radio that is switched off is reported as `.poweredOff`).
-    public func waitUntilPoweredOn(timeoutMs: Int64, clock: any MeshClock = SystemClock()) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                for await state in self.stateUpdates() {
-                    switch state {
-                    case .poweredOn: return
-                    case .unsupported, .unauthorized: throw BLEError.unavailable(state)
-                    case .unknown, .resetting, .poweredOff: continue
+    ///
+    /// `waitsWhilePoweredOff`: a radio that reports `.poweredOff` has no deadline, since the user
+    /// can switch it on any time and failing only makes the caller's reconnect loop spin. Only an
+    /// unsettled one (`.unknown`, `.resetting`) times out. Cancelling throws `CancellationError`.
+    public func waitUntilPoweredOn(
+        timeoutMs: Int64, waitsWhilePoweredOff: Bool = false, clock: any MeshClock = SystemClock()
+    ) async throws {
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    for await state in self.stateUpdates() {
+                        switch state {
+                        case .poweredOn: return
+                        case .unsupported, .unauthorized: throw BLEError.unavailable(state)
+                        case .unknown, .resetting, .poweredOff: continue
+                        }
                     }
+                    throw BLEError.cancelled
                 }
-                throw BLEError.cancelled
+                group.addTask {
+                    try await clock.sleep(forMs: timeoutMs)
+                    while waitsWhilePoweredOff, self.state == .poweredOff { try await clock.sleep(forMs: timeoutMs) }
+                    throw BLEError.unavailable(self.state)
+                }
+                defer { group.cancelAll() }
+                _ = try await group.next()
             }
-            group.addTask {
-                try await clock.sleep(forMs: timeoutMs)
-                throw BLEError.unavailable(self.state)
-            }
-            defer { group.cancelAll() }
-            _ = try await group.next()
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
         }
     }
 }

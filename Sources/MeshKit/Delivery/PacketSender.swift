@@ -15,6 +15,17 @@ public struct OutgoingPacket: Sendable, Equatable {
     public var hopLimit: UInt32
     /// Sets `Data.want_response`: the receiving node answers on its own (a position request).
     public var wantResponse: Bool
+    /// Client-side only, never on the wire: the session writes this packet only while the node's
+    /// last reported free TX slots (less the writes it has not answered yet) are above it, so
+    /// tracked traffic leaves room for receipts. 0: any free slot will do. Ignored while the free
+    /// count is unknown. A packet that never gets its room still fails after `queueWaitTimeoutMs`.
+    public var slotReserve: Int
+    /// The node's transmit priority for it (`MeshPacket.priority`). nil: the session's own rule,
+    /// `.reliable` with `wantAck`, `.default` without (a receipt experiment knob sets it, P4-9).
+    public var priority: OutgoingPriority?
+
+    /// The reserve for tracked packets (texts, events, roster announces); receipts use 0.
+    public static let defaultTrackedSlotReserve = 4
 
     public init(
         portNum: Int = MeshKit.privateAppPort,
@@ -23,7 +34,9 @@ public struct OutgoingPacket: Sendable, Equatable {
         channel: UInt32 = 0,
         wantAck: Bool = false,
         hopLimit: UInt32 = MeshKit.defaultHopLimit,
-        wantResponse: Bool = false
+        wantResponse: Bool = false,
+        slotReserve: Int = 0,
+        priority: OutgoingPriority? = nil
     ) {
         self.portNum = portNum
         self.payload = payload
@@ -32,6 +45,8 @@ public struct OutgoingPacket: Sendable, Equatable {
         self.wantAck = wantAck
         self.hopLimit = hopLimit
         self.wantResponse = wantResponse
+        self.slotReserve = slotReserve
+        self.priority = priority
     }
 
     /// The node's own "where are you" request: an empty POSITION_APP packet with
@@ -43,6 +58,12 @@ public struct OutgoingPacket: Sendable, Equatable {
             portNum: Int(PortNum.positionApp.rawValue), payload: Data(), to: node, channel: channel, wantAck: false,
             hopLimit: hopLimit, wantResponse: true)
     }
+}
+
+/// The Meshtastic transmit priorities a client may ask for (firmware 2.7.26: DEFAULT 64, RELIABLE 70,
+/// HIGH 100; a full queue evicts lower priorities first, and DEFAULT never evicts anything).
+public enum OutgoingPriority: String, Sendable, Codable, Equatable {
+    case `default`, reliable, high
 }
 
 /// What the node reported about one packet we sent, keyed by the mesh packet id.

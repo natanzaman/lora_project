@@ -33,9 +33,36 @@ struct CLIEventPrinter: Sendable {
         }
     }
 
+    /// `--json`: the ids of a receipts envelope, in either direction (nothing in text mode, where the
+    /// packet line already lists them).
+    func receiptEnvelope(
+        direction: String, from: UInt32, packetId: UInt32, receipts: [Receipt], reads: [Receipt], isRepeat: Bool = false
+    ) {
+        guard json else { return }
+        env.out.out(CLIFormat.jsonLine(CLIFormat.receiptEnvelopeJSON(
+            direction: direction, from: from, packetId: packetId, receipts: receipts, reads: reads,
+            isRepeat: isRepeat, nowMs: env.clock.nowMs())))
+    }
+
+    /// A packet from the mesh: a receipts envelope under the crew key is reported with its ids.
+    func inbound(_ packet: ReceivedPacket) {
+        guard json, !packet.isFromMe, packet.portNum == MeshKit.privateAppPort, let cipher,
+            let opened = try? cipher.open(packet.payload, fromNode: packet.from),
+            case .receipts(let batch) = opened.body
+        else { return }
+        receiptEnvelope(
+            direction: "received", from: packet.from, packetId: packet.id, receipts: batch.receipts, reads: batch.reads)
+    }
+
     func delivery(_ update: DeliveryUpdate) {
         // Bookkeeping for the app's crew list: one line per envelope would only add noise.
         if case .memberHeard = update { return }
+        // The envelope the engine wrote, with the packet id the session gave it (`received` lines
+        // come from the raw packet stream instead, so replays the engine drops show too).
+        if case .receiptsSent(let node, let packetId, let receipts, let reads, let isRepeat) = update {
+            receiptEnvelope(
+                direction: "sent", from: node, packetId: packetId, receipts: receipts, reads: reads, isRepeat: isRepeat)
+        }
         let now = env.clock.nowMs()
         if json {
             env.out.out(CLIFormat.jsonLine(CLIFormat.deliveryJSON(update, nowMs: now)))
@@ -84,7 +111,8 @@ enum CLIWatchCommand {
                         await runCrewPeer(
                             session: session, invite: crew, stateDir: stateDir, setup: crewInputs.setup,
                             handshakes: crewInputs.handshakes, packets: crewInputs.packets, printer: printer,
-                            engineBox: engineBox, lockBox: lockBox, readAfterSeconds: o.readAfterSeconds, env: env)
+                            engineBox: engineBox, lockBox: lockBox, readAfterSeconds: o.readAfterSeconds,
+                            receiptKnobs: o.receiptKnobs, env: env)
                     }
                 }
                 await group.waitForAll()
@@ -101,7 +129,7 @@ enum CLIWatchCommand {
         session: Session, invite: CrewInvite, stateDir: String?, setup: AsyncStream<SessionEvent>,
         handshakes: AsyncStream<SessionEvent>, packets: AsyncStream<ReceivedPacket>, printer: CLIEventPrinter,
         engineBox: CLIBox<DeliveryEngine?>, lockBox: CLIBox<CLIStateLock?>, readAfterSeconds: Double?,
-        env: CLIEnvironment
+        receiptKnobs: ReceiptKnobs, env: CLIEnvironment
     ) async {
         // The state directory is per node, so the node number is only known after the handshake.
         for await event in setup {
@@ -121,9 +149,11 @@ enum CLIWatchCommand {
         }
         // Released by the caller after `engine.stop()` wrote the last snapshot.
         lockBox.value = stateLock
+        let cipher = CrewCipher(crewKey: invite.crewKey)
         let engine = DeliveryEngine(
-            cipher: CrewCipher(crewKey: invite.crewKey), sender: session,
-            store: FileDeliveryStore(url: storeURL, clock: env.clock), clock: env.clock, channelIndex: channel)
+            cipher: cipher, sender: session,
+            store: FileDeliveryStore(url: storeURL, clock: env.clock), clock: env.clock,
+            config: receiptKnobs.config, channelIndex: channel)
         engineBox.value = engine
         let updates = await engine.updates()
         await engine.start()
@@ -165,7 +195,10 @@ enum CLIWatchCommand {
             }
             group.addTask {
                 // Packets that arrived since the subscription are buffered, so none are lost.
-                for await packet in packets { await engine.handleInbound(packet) }
+                for await packet in packets {
+                    printer.inbound(packet)
+                    await engine.handleInbound(packet)
+                }
             }
             await group.waitForAll()
         }

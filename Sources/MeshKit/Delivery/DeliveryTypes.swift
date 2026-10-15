@@ -232,11 +232,18 @@ public enum DeliveryUpdate: Sendable, Equatable {
     /// currently respond. Not emitted for duplicates, stale or future envelopes, or the phone's own node.
     case memberHeard(node: UInt32, atMs: Int64)
     /// A receipts envelope was handed to the sender (not emitted when the send threw or the envelope was
-    /// too large). `fromNode` is our node; counts only, never the pairs.
-    case receiptsSent(fromNode: UInt32, receipts: Int, reads: Int)
-    /// An authentic receipts envelope passed Open and the replay window: the whole batch is counted,
-    /// not only the entries for our texts. Not emitted for duplicates, stale or dropped envelopes.
-    case receiptsReceived(fromNode: UInt32, receipts: Int, reads: Int)
+    /// too large). `fromNode` is our node, `packetId` the mesh packet id of the write, and the lists the
+    /// pairs it carries, so a bench log joins the other side's packet log (P4-14). `isRepeat`: the
+    /// one extra copy of `DeliveryConfig.receiptRepeatAfterMs`.
+    case receiptsSent(fromNode: UInt32, packetId: UInt32, receipts: [Receipt], reads: [Receipt], isRepeat: Bool)
+    /// An authentic receipts envelope passed Open and the replay window: the whole batch, not only the
+    /// entries for our texts; `packetId` is its `MeshPacket.id`. Not emitted for duplicates, stale or
+    /// dropped envelopes.
+    case receiptsReceived(fromNode: UInt32, packetId: UInt32, receipts: [Receipt], reads: [Receipt])
+    /// The node refused the receipts envelope written as `packetId` (spec 11, Receipts): this many of
+    /// its receipt and read entries are pending again (0 for those already pending, carried by a later
+    /// envelope, or past their 30 min). Every refusal of a tracked envelope gives one.
+    case receiptsRequeued(packetId: UInt32, receipts: Int, reads: Int)
 }
 
 public enum DeliveryError: Error, Sendable, Equatable {
@@ -293,13 +300,34 @@ public struct DeliveryConfig: Sendable, Equatable {
     public var receiptDebounceMs: Int64 = 3_000
     /// ...but no later than this after the FIRST pending arrival.
     public var receiptMaxDelayMs: Int64 = 10_000
-    /// Pending receipts older than this are dropped.
+    /// A pending receipt or read is dropped once this long has passed since it was queued, inclusive.
     public var receiptMaxAgeMs: Int64 = 30 * 60_000
     /// Bound on pending receipts held (oldest dropped first).
     public var maxPendingReceipts = 500
     /// At most one re-receipt (for a duplicate text) per pair this often, measured from
     /// when the previous re-receipt was queued; bounds the airtime a retrying sender costs.
-    public var reReceiptIntervalMs: Int64 = 60_000
+    /// Below the 30 s shortest gap from a sender's 2nd retry on, so none is absorbed (P4-7).
+    public var reReceiptIntervalMs: Int64 = 20_000
+    /// A refused receipts envelope's entries are kept for a refusal this long after its write, on
+    /// the connection that wrote it (spec 11: at least 15 s).
+    public var receiptResultWaitMs: Int64 = 15_000
+
+    // Receipt experiment knobs (P4-9; the bench picks the default, until then today's behaviour)
+    /// A uniform 0...this added to each flush due time (the 10 s cap included); 0 is off.
+    public var receiptJitterMs: Int64 = 0
+    /// `want_ack` on receipts envelopes (spec 11 reference: false).
+    public var receiptWantAck = false
+    /// When set, each receipts envelope's entries go out once more this long after it was handed to
+    /// the node, freshly sealed and never tracked or repeated again; dropped if the link is down or
+    /// was replaced by then, or if later envelopes already carried all of them.
+    public var receiptRepeatAfterMs: Int64?
+    /// The transmit priority of receipts envelopes; nil keeps the session's rule (from `want_ack`).
+    public var receiptPriority: OutgoingPriority?
+
+    // Node slots
+    /// `OutgoingPacket.slotReserve` for texts, events and roster announces, so receipts (reserve 0)
+    /// can still use the node's last free slots (P4-11).
+    public var trackedSlotReserve: Int = OutgoingPacket.defaultTrackedSlotReserve
 
     public init() {}
 

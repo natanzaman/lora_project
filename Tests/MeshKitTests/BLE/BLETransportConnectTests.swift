@@ -147,23 +147,7 @@ final class BLETransportConnectTests: XCTestCase {
         rig.assertGrammar()
     }
 
-    func testPoweredOffFailsAfterTheReadyTimeout() async throws {
-        let rig = BLERig(state: .poweredOff)
-        let connect = BLEPending { try await rig.transport.connect() }
-        await rig.clock.waitForSleepers(1)
-        await rig.settle(ms: 10)
-        await rig.clock.advance(byMs: rig.config.bluetoothReadyTimeoutMs - 1)
-        await rig.settle()
-        XCTAssertFalse(connect.isFinished, "gave up before bluetoothReadyTimeoutMs")
-        await rig.clock.advance(byMs: 1)
-        let error = await connect.wait()
-        let message = try XCTUnwrap(bleConnectFailure(error), "\(String(describing: error))")
-        XCTAssertTrue(message.localizedCaseInsensitiveContains("off"), message)
-        XCTAssertEqual(rig.central.connectCalls, 0)
-        await rig.settle()
-        XCTAssertEqual(rig.disconnects.count, 1)
-        rig.assertGrammar()
-    }
+    // A powered-off radio no longer times out: see BLETransportPowerWaitTests (B8).
 
     func testBluetoothTurnedOnDuringTheWaitConnects() async throws {
         let rig = BLERig(state: .poweredOff)
@@ -207,12 +191,13 @@ final class BLETransportConnectTests: XCTestCase {
             let error = await bleThrown { try await rig.transport.connect() }
             messages["\(state)"] = bleConnectFailure(error)
         }
-        let off = BLERig(state: .poweredOff)
-        let pending = BLEPending { try await off.transport.connect() }
-        await off.clock.waitForSleepers(1)
-        await off.clock.advance(byMs: off.config.bluetoothReadyTimeoutMs)
-        let offError = await pending.wait()
-        messages["poweredOff"] = bleConnectFailure(offError)
+        // Powered off waits for the user (B8); a radio stuck resetting is what still times out.
+        let stuck = BLERig(state: .resetting)
+        let pending = BLEPending { try await stuck.transport.connect() }
+        await stuck.clock.waitForSleepers(1)
+        await stuck.clock.advance(byMs: stuck.config.bluetoothReadyTimeoutMs)
+        let stuckError = await pending.wait()
+        messages["resetting"] = bleConnectFailure(stuckError)
 
         var setup = FakeBLEPeripheral.Setup()
         setup.steps[.setNotify] = [.fail(.authenticationFailed("Authentication is insufficient."))]

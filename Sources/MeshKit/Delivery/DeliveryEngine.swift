@@ -64,6 +64,27 @@ public actor DeliveryEngine {
     /// on change). No read entry is queued or sent meanwhile (spec 11, "Read receipts").
     private var sendsReads = true
 
+    // Written receipts envelopes (memory only; spec 11, Receipts)
+    /// Envelopes written on this connection whose first QueueStatus has not come back, for at most
+    /// `receiptResultWaitMs`: a refusal puts their entries back.
+    private var writtenReceipts: [WrittenReceipts] = []
+    /// Write order of receipts envelopes (repeats included).
+    private var receiptWriteSeq = 0
+    /// The last write that carried each pair and kind, kept while a tracked envelope or a repeat
+    /// older than it may ask (a refused or repeated entry that went out again is not sent twice).
+    private var lastCarriedSeq: [CarriedKey: Int] = [:]
+    /// The node of the current connection; any change (link loss, another node) starts a new one.
+    private var connectionNode: UInt32?
+    private var connection = 0
+    /// No receipts envelope is written before this: the hold-off after a refusal (`10 s x J`).
+    private var receiptHoldOffUntilMs: Int64 = 0
+    /// Set by a refusal: when the hold-off ends, every pending entry is flushed at once.
+    private var flushAllAfterHoldOff = false
+    /// `receiptJitterMs` drawn for the current batch, until the queue empties.
+    private var batchJitterMs: Int64?
+    /// The one extra copy of each written envelope (`receiptRepeatAfterMs`), oldest first.
+    private var repeats: [ScheduledRepeat] = []
+
     // Lifecycle
     private var started = false
     /// Set by `stop()`, cleared by `start()`: a stopped engine refuses texts (its crew is gone).
@@ -308,7 +329,7 @@ public actor DeliveryEngine {
         do {
             let packetId = try await sender.send(OutgoingPacket(
                 payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
-                wantAck: false, hopLimit: MeshKit.defaultHopLimit))
+                wantAck: false, hopLimit: MeshKit.defaultHopLimit, slotReserve: config.trackedSlotReserve))
             return .sent(packetId: packetId)
         } catch PacketSendError.notReady {
             return .notReady
@@ -433,7 +454,8 @@ public actor DeliveryEngine {
                     hopsAway: packet.hopsAway, replyTo: body.replyTo)))
                 queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
             case .receipts(let batch):
-                emit(.receiptsReceived(fromNode: packet.from, receipts: batch.receipts.count, reads: batch.reads.count))
+                emit(.receiptsReceived(
+                    fromNode: packet.from, packetId: packet.id, receipts: batch.receipts, reads: batch.reads))
                 _ = applyReceipts(batch, from: packet.from, now: now)
             case .rosterAnnounce(let announce):
                 emit(.roster(fromNode: packet.from, announce))
@@ -535,6 +557,12 @@ public actor DeliveryEngine {
         switch event {
         case .state(let state):
             senderState = state
+            var node: UInt32?
+            if case .ready(let n) = state, n != 0 { node = n }
+            if node != connectionNode {
+                if connectionNode != nil { endConnection() }
+                connectionNode = node
+            }
             if case .ready(let node) = state, node != 0 {
                 knownNodeNum = node
                 sendBlockedUntilMs = 0
@@ -543,6 +571,10 @@ public actor DeliveryEngine {
             attemptSignal.signal()
             flushSignal.signal()
         case .result(let packetId, let outcome):
+            if writtenReceipts.contains(where: { $0.packetId == packetId }) {
+                await applyReceiptOutcome(outcome, packetId: packetId)
+                return
+            }
             guard let msgId = packetToMsg[packetId] else {
                 if sendsInFlight > 0 { earlyResults[packetId, default: []].append(outcome) }
                 return
@@ -813,7 +845,7 @@ public actor DeliveryEngine {
         do {
             let packetId = try await sendUntilExpiry(OutgoingPacket(
                 payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
-                wantAck: true, hopLimit: MeshKit.defaultHopLimit),
+                wantAck: true, hopLimit: MeshKit.defaultHopLimit, slotReserve: config.trackedSlotReserve),
                 msgId: msgId, expiresAtMs: current.sentAtMs + maxAgeMs(for: current))
             // No await between mapping and taking the early results.
             packetToMsg[packetId] = msgId
@@ -1110,28 +1142,92 @@ public actor DeliveryEngine {
         while !Task.isCancelled {
             let now = clock.nowMs()
             var changed = applyReadSwitch()
-            let aged = pending.filter { now - $0.firstArrivedAtMs > config.receiptMaxAgeMs }
+            let aged = pending.filter { isAged($0, now: now) }
             if !aged.isEmpty {
                 // A read that ages out unsent is still the pair's read (spec 11, "Otherwise").
                 for entry in aged where entry.read { recordReadPair(entry.pair) }
-                pending.removeAll { now - $0.firstArrivedAtMs > config.receiptMaxAgeMs }
+                pending.removeAll { isAged($0, now: now) }
                 changed = true
             }
             if changed { await persist() }
+            pruneWrittenReceipts(now: clock.nowMs())
+            if pending.isEmpty {
+                batchJitterMs = nil
+                flushAllAfterHoldOff = false
+            }
 
-            guard let flushAt = flushDueAt(), clock.nowMs() >= flushAt,
-                  let me = sealingNodeNum,
-                  clock.nowMs() >= receiptBlockedUntilMs else { break }
-            if await flushChunk(myNode: me) == false { break }
+            // Spec 11 hold-off: no receipts envelope at all until it ends (repeats wait too).
+            guard clock.nowMs() >= receiptHoldOffUntilMs else { break }
+            if flushIsDue(now: clock.nowMs()) {
+                guard let me = sealingNodeNum, clock.nowMs() >= receiptBlockedUntilMs else { break }
+                if await flushChunk(myNode: me) { continue }
+                // The rest follows the usual timers (they are due by now) once the link allows.
+                flushAllAfterHoldOff = false
+                break
+            }
+            guard let due = repeats.first, due.dueAtMs <= clock.nowMs(), clock.nowMs() >= receiptBlockedUntilMs else { break }
+            repeats.removeFirst()
+            await sendRepeat(due)
         }
         return nextFlushDeadline()
     }
 
-    /// Debounce after the last arrival, capped by the max delay after the first.
+    /// Spec 11: dropped once `receiptMaxAgeMs` has passed since it was queued, inclusive.
+    private func isAged(_ entry: PendingReceipt, now: Int64) -> Bool {
+        now - entry.firstArrivedAtMs >= config.receiptMaxAgeMs
+    }
+
+    /// Everything pending at the end of a hold-off, or the batch's (jittered) debounce.
+    private func flushIsDue(now: Int64) -> Bool {
+        if flushAllAfterHoldOff, !pending.isEmpty { return true }
+        guard let due = flushDueAt() else { return false }
+        return now >= due
+    }
+
+    /// Debounce after the last arrival, capped by the max delay after the first, plus the batch's
+    /// jitter (both bounds move by it, so it is never earlier than without the knob).
     private func flushDueAt() -> Int64? {
         guard let first = pending.map(\.firstArrivedAtMs).min(),
               let last = pending.map(\.lastArrivedAtMs).max() else { return nil }
-        return min(last + config.receiptDebounceMs, first + config.receiptMaxDelayMs)
+        return min(last + config.receiptDebounceMs, first + config.receiptMaxDelayMs) + batchJitter()
+    }
+
+    /// 0...`receiptJitterMs`, drawn once per batch (redrawn after the queue empties).
+    private func batchJitter() -> Int64 {
+        guard config.receiptJitterMs > 0 else { return 0 }
+        if let jitter = batchJitterMs { return jitter }
+        let drawn = Int64((Double(config.receiptJitterMs) * random()).rounded(.down))
+        let jitter = min(max(0, drawn), config.receiptJitterMs)
+        batchJitterMs = jitter
+        return jitter
+    }
+
+    /// The oldest pending entries up to 10, counting both lists; the entries of one pair (a restored
+    /// receipt and a read queued beside it) always go together (spec 11).
+    private func nextChunk() -> [PendingReceipt] {
+        var chunk: [PendingReceipt] = []
+        var taken = Set<Int>()
+        var entries = 0
+        for index in pending.indices where !taken.contains(index) {
+            let pair = pending[index].pair
+            let group = pending.indices[index...].filter { !taken.contains($0) && pending[$0].pair == pair }
+            let count = group.reduce(0) { $0 + pending[$1].entryCount }
+            guard entries + count <= CrewCipher.maxReceipts else { break }
+            for member in group {
+                chunk.append(pending[member])
+                taken.insert(member)
+            }
+            entries += count
+        }
+        return chunk
+    }
+
+    /// A receipts envelope as the knobs want it: never tracked by the node's queue (reserve 0).
+    private func receiptsPacket(_ payload: Data) -> OutgoingPacket {
+        OutgoingPacket(
+            payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
+            wantAck: config.receiptWantAck, hopLimit: MeshKit.defaultHopLimit, slotReserve: 0,
+            priority: config.receiptPriority)
     }
 
     /// Sends the oldest `maxReceipts` pending entries, receipts and reads together. False means stop and wait.
@@ -1144,14 +1240,7 @@ public actor DeliveryEngine {
         guard case .ready(let nodeAfterQuery) = senderState, nodeAfterQuery == myNode else { return false }
         // Reads may have been turned off while the gate was asked: no await up to the seal below.
         applyReadSwitch()
-        // The oldest entries up to 10 counting both lists; a pair in both is never split.
-        var chunk: [PendingReceipt] = []
-        var entries = 0
-        for entry in pending {
-            guard entries + entry.entryCount <= CrewCipher.maxReceipts else { break }
-            chunk.append(entry)
-            entries += entry.entryCount
-        }
+        let chunk = nextChunk()
         guard myNode != 0 else { return false }
         // Only if the switch just emptied the queue: the pass looks again.
         guard !chunk.isEmpty else { return pending.isEmpty }
@@ -1159,22 +1248,36 @@ public actor DeliveryEngine {
             sentAtMs: clock.nowMs(),
             receipts: chunk.filter(\.carriesReceipt).map(\.pair),
             reads: chunk.filter(\.read).map(\.pair))
+        let writtenOn = connection
         sendsInFlight += 1
         do {
             // Fresh CSPRNG nonce (the default): receipts must never share one.
             let payload = try cipher.seal(.receipts(batch), fromNode: myNode)
             // From here until the write returns, `markRead` leaves these entries unconverted.
             inFlightReceipts = chunk
-            // Not tracked: a lost receipt is repaired by the sender's retry + re-receipt.
-            _ = try await sender.send(OutgoingPacket(
-                payload: payload, to: MeshKit.broadcastNode, channel: channelIndex,
-                wantAck: false, hopLimit: MeshKit.defaultHopLimit))
-            emit(.receiptsSent(fromNode: myNode, receipts: batch.receipts.count, reads: batch.reads.count))
+            let packetId = try await sender.send(receiptsPacket(payload))
+            let now = clock.nowMs()
+            let seq = recordCarried(chunk)
+            emit(.receiptsSent(
+                fromNode: myNode, packetId: packetId, receipts: batch.receipts, reads: batch.reads, isRepeat: false))
             inFlightReceipts = []
-            sendsInFlight -= 1
-            if sendsInFlight == 0 { earlyResults.removeAll() }
             for sent in chunk where sent.read { recordReadPair(sent.pair) }
             removePending(chunk)
+            if pending.isEmpty { batchJitterMs = nil }
+            // Lost on the air it is not retried (the sender's retry repairs it); refused it is
+            // restored, but only on the connection that wrote it.
+            if connection == writtenOn {
+                writtenReceipts.append(WrittenReceipts(packetId: packetId, seq: seq, writtenAtMs: now, entries: chunk))
+                if let delay = config.receiptRepeatAfterMs {
+                    repeats.append(ScheduledRepeat(
+                        dueAtMs: now + max(0, delay), seq: seq, entries: chunk, connection: writtenOn))
+                }
+            }
+            // Results that beat the write's return are its first ones: applied before anything else.
+            let early = earlyResults.removeValue(forKey: packetId) ?? []
+            sendsInFlight -= 1
+            if sendsInFlight == 0 { earlyResults.removeAll() }
+            for outcome in early { await applyReceiptOutcome(outcome, packetId: packetId) }
             await persist()
             return true
         } catch EnvelopeError.payloadTooLarge, PacketSendError.payloadTooLarge, PacketSendError.notCrewChannel {
@@ -1205,6 +1308,155 @@ public actor DeliveryEngine {
         }
     }
 
+    // MARK: Written receipts envelopes (spec 11, Receipts)
+
+    /// A written receipts envelope waiting for its first QueueStatus.
+    private struct WrittenReceipts {
+        var packetId: UInt32
+        var seq: Int
+        var writtenAtMs: Int64
+        var entries: [PendingReceipt]
+    }
+
+    private struct ScheduledRepeat {
+        var dueAtMs: Int64
+        var seq: Int
+        var entries: [PendingReceipt]
+        var connection: Int
+    }
+
+    /// One pair and one kind (`read` false: the receipt).
+    private struct CarriedKey: Hashable {
+        var node: UInt32
+        var msgId: UInt64
+        var read: Bool
+    }
+
+    /// Notes a write of `entries` and returns its sequence number.
+    private func recordCarried(_ entries: [PendingReceipt]) -> Int {
+        let seq = receiptWriteSeq
+        receiptWriteSeq += 1
+        for entry in entries {
+            if entry.carriesReceipt { lastCarriedSeq[CarriedKey(node: entry.fromNode, msgId: entry.msgId, read: false)] = seq }
+            if entry.read { lastCarriedSeq[CarriedKey(node: entry.fromNode, msgId: entry.msgId, read: true)] = seq }
+        }
+        return seq
+    }
+
+    private func carriedAfter(_ seq: Int, _ entry: PendingReceipt, read: Bool) -> Bool {
+        (lastCarriedSeq[CarriedKey(node: entry.fromNode, msgId: entry.msgId, read: read)] ?? -1) > seq
+    }
+
+    /// Ends the wait of envelopes written longer than `receiptResultWaitMs` ago, and forgets the
+    /// carried writes no tracked envelope or repeat can ask about any more.
+    private func pruneWrittenReceipts(now: Int64) {
+        writtenReceipts.removeAll { now - $0.writtenAtMs > config.receiptResultWaitMs }
+        let oldest = (writtenReceipts.map(\.seq) + repeats.map(\.seq)).min()
+        guard let oldest else {
+            lastCarriedSeq.removeAll()
+            return
+        }
+        lastCarriedSeq = lastCarriedSeq.filter { $0.value > oldest }
+    }
+
+    /// The link went down or now leads to another node: no QueueStatus of the old connection can
+    /// come, so its envelopes are done with, and their repeats are dropped (spec 11, Receipts).
+    private func endConnection() {
+        connection += 1
+        writtenReceipts.removeAll()
+        repeats.removeAll()
+        lastCarriedSeq.removeAll()
+    }
+
+    /// What the node said about a tracked receipts envelope. Only the first QueueStatus counts: res 0
+    /// and res 7 (`tooLarge`, also a TOO_LARGE routing reply from our node) end the wait, as does a
+    /// link loss; any other res restores the entries. Other routing replies change nothing.
+    private func applyReceiptOutcome(_ outcome: PacketOutcome, packetId: UInt32) async {
+        let now = clock.nowMs()
+        pruneWrittenReceipts(now: now)
+        guard let index = writtenReceipts.firstIndex(where: { $0.packetId == packetId }) else { return }
+        switch outcome {
+        case .heardOnMesh, .failed:
+            return
+        case .handedToNode, .tooLarge, .linkLost:
+            writtenReceipts.remove(at: index)
+        case .rejectedByNode:
+            let refused = writtenReceipts.remove(at: index)
+            await restore(refused, now: now)
+        }
+    }
+
+    /// Spec 11: a refused envelope's entries become pending again as the kind they were, with their
+    /// age, unless 30 min have passed, the same pair and kind is pending, or a later write carried
+    /// it. Not an arrival, no re-receipt clock. A read is dropped while reads are off. Then the
+    /// hold-off of `10 s x J` (J fresh) starts, after which everything pending goes at once.
+    private func restore(_ refused: WrittenReceipts, now: Int64) async {
+        var receipts = 0
+        var reads = 0
+        for entry in refused.entries where !isAged(entry, now: now) {
+            let receipt = entry.carriesReceipt && !carriedAfter(refused.seq, entry, read: false)
+                && !pending.contains { $0.pair == entry.pair && $0.carriesReceipt }
+            let read = entry.read && sendsReads && !carriedAfter(refused.seq, entry, read: true)
+                && !pending.contains { $0.pair == entry.pair && $0.read }
+            guard receipt || read else { continue }
+            insertByAge(PendingReceipt(
+                fromNode: entry.fromNode, msgId: entry.msgId, firstArrivedAtMs: entry.firstArrivedAtMs,
+                lastArrivedAtMs: entry.lastArrivedAtMs, read: read, withReceipt: read && receipt))
+            if receipt { receipts += 1 }
+            if read { reads += 1 }
+        }
+        // Its entries are pending again, so they get their own repeat when they go out.
+        repeats.removeAll { $0.seq == refused.seq }
+        receiptHoldOffUntilMs = max(receiptHoldOffUntilMs, now + config.rejectedDelayMs(random: random()))
+        flushAllAfterHoldOff = true
+        emit(.receiptsRequeued(packetId: refused.packetId, receipts: receipts, reads: reads))
+        if receipts + reads > 0 { await persist() }
+        flushSignal.signal()
+    }
+
+    /// Keeps `pending` oldest first, so a restored entry goes out before younger ones.
+    private func insertByAge(_ entry: PendingReceipt) {
+        let index = pending.firstIndex { $0.firstArrivedAtMs > entry.firstArrivedAtMs } ?? pending.count
+        pending.insert(entry, at: index)
+    }
+
+    /// The extra copy of a written envelope (`receiptRepeatAfterMs`, P4-9): sealed afresh, never
+    /// tracked or repeated, dropped (not queued) when the link is down or was replaced, when later
+    /// writes carried every entry, or when anything stops the write. Reads are left out while off.
+    private func sendRepeat(_ due: ScheduledRepeat) async {
+        guard due.connection == connection, let me = sealingNodeNum else { return }
+        let fresh = due.entries.contains { entry in
+            (entry.carriesReceipt && !carriedAfter(due.seq, entry, read: false))
+                || (entry.read && !carriedAfter(due.seq, entry, read: true))
+        }
+        guard fresh else { return }
+        if await sendIsGated() { return }
+        guard due.connection == connection, sealingNodeNum == me else { return }
+        var entries: [PendingReceipt] = []
+        for var entry in due.entries {
+            if entry.read, !sendsReads {
+                guard entry.withReceipt else { continue }
+                entry.read = false
+                entry.withReceipt = false
+            }
+            entries.append(entry)
+        }
+        guard !entries.isEmpty else { return }
+        let batch = ReceiptBatch(
+            sentAtMs: clock.nowMs(),
+            receipts: entries.filter(\.carriesReceipt).map(\.pair),
+            reads: entries.filter(\.read).map(\.pair))
+        do {
+            let payload = try cipher.seal(.receipts(batch), fromNode: me)
+            let packetId = try await sender.send(receiptsPacket(payload))
+            _ = recordCarried(entries)
+            emit(.receiptsSent(
+                fromNode: me, packetId: packetId, receipts: batch.receipts, reads: batch.reads, isRepeat: true))
+        } catch {
+            return
+        }
+    }
+
     private struct PairKey: Hashable {
         var node: UInt32
         var msgId: UInt64
@@ -1213,10 +1465,13 @@ public actor DeliveryEngine {
     private func nextFlushDeadline() -> Int64? {
         var best: Int64?
         func consider(_ t: Int64) { best = min(best ?? t, t) }
-        if let due = flushDueAt() {
-            if sealingNodeNum != nil { consider(max(due, receiptBlockedUntilMs)) }
-            if let first = pending.map(\.firstArrivedAtMs).min() { consider(first + config.receiptMaxAgeMs + 1) }
+        let ready = sealingNodeNum != nil
+        if let due = flushAllAfterHoldOff && !pending.isEmpty ? receiptHoldOffUntilMs : flushDueAt() {
+            if ready { consider(max(due, receiptBlockedUntilMs, receiptHoldOffUntilMs)) }
         }
+        if let first = pending.map(\.firstArrivedAtMs).min() { consider(first + config.receiptMaxAgeMs) }
+        // Repeats wait behind a due flush that is blocked, so they share its block.
+        if ready, let due = repeats.first?.dueAtMs { consider(max(due, receiptHoldOffUntilMs, receiptBlockedUntilMs)) }
         return best
     }
 

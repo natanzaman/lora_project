@@ -13,8 +13,8 @@ final class AirtimeGovernorTests: XCTestCase {
         XCTAssertEqual(p.raisedPositionBroadcastSecs, 1_800)
         XCTAssertEqual(p.normalPingMinIntervalMs, 30_000)
         XCTAssertEqual(p.raisedPingMinIntervalMs, 180_000)
-        XCTAssertEqual(p.raisedRetryDelayFactor, 3)
-        XCTAssertEqual(p.raisedMaxAttempts, 2)
+        XCTAssertEqual(p.raisedRetryDelayFactor, 2)
+        XCTAssertEqual(p.raisedMaxAttempts, 4)
     }
 
     func testNormalDecisionChangesNothing() {
@@ -34,7 +34,7 @@ final class AirtimeGovernorTests: XCTestCase {
         XCTAssertEqual(d.level, .raised)
         XCTAssertEqual(d.positionBroadcastSecs, 1_800)
         XCTAssertEqual(d.pingMinIntervalMs, 180_000)
-        XCTAssertEqual(d.retryLimits, DeliveryRetryLimits(retryDelayFactor: 3, maxAttempts: 2))
+        XCTAssertEqual(d.retryLimits, DeliveryRetryLimits(retryDelayFactor: 2, maxAttempts: 4))
     }
 
     func testSmoothsOverTheLastThreeSamples() {

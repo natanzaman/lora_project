@@ -131,13 +131,28 @@ public actor Session: PacketSender {
 
     private struct SlotWaiter {
         var id: Int
+        /// The packet's `slotReserve`: it may go only while `freeSlots` is above it, capped as in
+        /// `isEligible` (or unknown).
+        var reserve: Int
         var continuation: CheckedContinuation<Void, Error>
         var timer: Task<Void, Never>?
     }
 
+    /// Oldest first. See `acquireQueueSlot` for the invariants.
     private var slotWaiters: [SlotWaiter] = []
     private var wakeInFlight = false
     private var nextWaiterId = 0
+
+    // Stale-zero probe (see `updateQueueProbe`).
+    private var probeTimer: Task<Void, Never>?
+    /// Bumped whenever the probe timer is armed or cancelled, so a timer that already fired is ignored.
+    private var probeTimerToken = 0
+    /// Probes written in the current stuck spell; picks the next wait (`queueProbeDelayMs`).
+    private var probeStep = 0
+    /// The probe written and not answered yet by a QueueStatus of any id, nor expired. At most one.
+    private var probeAwaitingAnswer: Int?
+    private var probeAnswerTimer: Task<Void, Never>?
+    private var probeSerial = 0
 
     /// FIFO mutex around `transport.send`: the transport call hops off the actor, so
     /// without it two writes could reach the wire in the wrong order.
@@ -212,6 +227,8 @@ public actor Session: PacketSender {
         // The pump is left alone on purpose: see the type comment.
         handshakeTimer?.cancel()
         heartbeatTask?.cancel()
+        probeTimer?.cancel()
+        probeAnswerTimer?.cancel()
         sessionFanout.finishAll()
         senderFanout.finishAll()
         packetFanout.finishAll()
@@ -407,7 +424,7 @@ public actor Session: PacketSender {
         _ packet: OutgoingPacket, pinnedNode: UInt32?, exemptFromRestartHold: Bool = false,
         holdsNodeOnWrite: Bool = false
     ) async throws -> UInt32 {
-        let woken = try await acquireQueueSlot()
+        let woken = try await acquireQueueSlot(reserve: packet.slotReserve)
         return try await write(
             packet, afterSlotWake: woken, pinnedNode: pinnedNode, exemptFromRestartHold: exemptFromRestartHold,
             holdsNodeOnWrite: holdsNodeOnWrite)
@@ -630,12 +647,15 @@ public actor Session: PacketSender {
             waiter.timer?.cancel()
             waiter.continuation.resume(throwing: PacketSendError.notReady)
         }
+        stopQueueProbe()
     }
 
     // MARK: Handshake
 
     private func beginHandshake() async {
         guard linkUp else { return }
+        // A new handshake starts the probe over (it also needs a known free count again).
+        stopQueueProbe()
         let nonce = makeNonce()
         handshake = Handshake(nonce: nonce)
         handshakeToken += 1
@@ -734,6 +754,9 @@ public actor Session: PacketSender {
         emit(.handshakeComplete(summary))
         setState(.ready(myNodeNum: myNum))
         startHeartbeat()
+        // An unknown count lets every sender go: waiters parked before a re-read (`refreshConfig`)
+        // must not sit until the next QueueStatus or their timeout.
+        wakeSlotWaiters()
     }
 
     /// The node restarted but the link stayed up: everything we knew about its
@@ -766,6 +789,13 @@ public actor Session: PacketSender {
 
     private func sendHeartbeat(epoch: Int) async {
         guard epoch == linkEpoch, case .ready = sessionState else { return }
+        // Due while the queue looks stuck and nothing awaits an answer: this heartbeat is the probe
+        // (it takes the next backoff step, and the probe timer restarts from its answer).
+        if queueLooksStuck, unanswered.isEmpty, probeAwaitingAnswer == nil {
+            cancelProbeTimer()
+            await writeQueueProbe()
+            return
+        }
         var toRadio = ToRadio()
         var heartbeat = Heartbeat()
         heartbeat.nonce = nextHeartbeatNonce()
@@ -784,6 +814,115 @@ public actor Session: PacketSender {
     private func nextHeartbeatNonce() -> UInt32 {
         lastHeartbeatNonce = lastHeartbeatNonce >= UInt32.max ? 2 : max(2, lastHeartbeatNonce + 1)
         return lastHeartbeatNonce
+    }
+
+    // MARK: Stale-zero probe
+
+    /// Senders wait for a slot, the node's last free count leaves none of them room, and the link
+    /// is ready. Firmware 2.7.26 pushes the QueueStatus that would end this only to a phone that is
+    /// reading at that moment, so it can be lost (a reconnect, a phone away); and the periodic
+    /// heartbeat comes every 5 min. Unknown `freeSlots` is never stuck: every sender may write then.
+    private var queueLooksStuck: Bool {
+        guard config.queueProbeAfterMs != nil, case .ready = sessionState, linkUp, freeSlots != nil,
+              !wakeInFlight, !slotWaiters.isEmpty else { return false }
+        return !slotWaiters.contains { isEligible($0.reserve) }
+    }
+
+    /// Re-checks the probe after anything that changes the waiters, `freeSlots`, the unanswered
+    /// writes or the link. Stuck and nothing awaits a QueueStatus: the probe timer runs, from now, so
+    /// the condition has held for the whole wait. Stuck while an answer is due (a write's or the
+    /// probe's): paused, the answer or its expiry re-checks. Not stuck (a waiter got room, none is
+    /// left, the link is not ready): the backoff starts over. Never writes; only the timer does.
+    private func updateQueueProbe() {
+        guard queueLooksStuck else {
+            probeStep = 0
+            cancelProbeTimer()
+            return
+        }
+        guard unanswered.isEmpty, probeAwaitingAnswer == nil else {
+            cancelProbeTimer()
+            armUnansweredExpiry()  // the writes we wait on must expire even if no waiter armed it
+            return
+        }
+        guard probeTimer == nil, let delay = config.queueProbeDelayMs(step: probeStep) else { return }
+        probeTimerToken += 1
+        let token = probeTimerToken
+        let due = clock.nowMs() + delay  // fixed now, not when the task first runs
+        probeTimer = Task { [weak self, clock] in
+            do { try await clock.sleep(forMs: due - clock.nowMs()) } catch { return }
+            await self?.queueProbeDue(token: token)
+        }
+    }
+
+    private func cancelProbeTimer() {
+        guard let timer = probeTimer else { return }
+        timer.cancel()
+        probeTimer = nil
+        probeTimerToken += 1
+    }
+
+    private func queueProbeDue(token: Int) async {
+        guard token == probeTimerToken else { return }
+        probeTimer = nil
+        guard queueLooksStuck, unanswered.isEmpty, probeAwaitingAnswer == nil else {
+            updateQueueProbe()
+            return
+        }
+        await writeQueueProbe()
+    }
+
+    /// One heartbeat through the periodic heartbeat's path, with a fresh nonce (never 0 or 1: 1
+    /// makes the firmware broadcast NodeInfo). Firmware 2.7.26 answers it with one QueueStatus from
+    /// its live queue (id 0), with no airtime and no TX slot (firmware notes Q5). Never a slot user:
+    /// it waits for no slot and is not in `unanswered`. It awaits its answer until the next
+    /// QueueStatus of any id or `unansweredWriteExpiryMs`, and no other probe goes out meanwhile.
+    private func writeQueueProbe() async {
+        probeSerial += 1
+        let serial = probeSerial
+        probeStep += 1
+        probeAwaitingAnswer = serial
+        let due = clock.nowMs() + config.unansweredWriteExpiryMs
+        probeAnswerTimer = Task { [weak self, clock] in
+            do { try await clock.sleep(forMs: due - clock.nowMs()) } catch { return }
+            await self?.queueProbeUnanswered(serial: serial)
+        }
+        // Before the write: its answer can be handled while `transport.send` is still returning.
+        log("queue probe at free \(freeSlots ?? 0) with \(slotWaiters.count) sender(s) waiting")
+        note(.queueProbe)
+        var toRadio = ToRadio()
+        var heartbeat = Heartbeat()
+        heartbeat.nonce = nextHeartbeatNonce()
+        toRadio.heartbeat = heartbeat
+        do {
+            try await writeControl(toRadio)
+        } catch {
+            log("queue probe failed: \(Self.describe(error))")
+            note(.heartbeatFailed, error: error)
+            // Not written, so nothing to wait for; the next one follows the backoff.
+            guard probeAwaitingAnswer == serial else { return }
+            clearProbeAnswer()
+            updateQueueProbe()
+        }
+    }
+
+    private func queueProbeUnanswered(serial: Int) {
+        guard probeAwaitingAnswer == serial else { return }
+        probeAnswerTimer = nil
+        probeAwaitingAnswer = nil
+        updateQueueProbe()
+    }
+
+    private func clearProbeAnswer() {
+        probeAwaitingAnswer = nil
+        probeAnswerTimer?.cancel()
+        probeAnswerTimer = nil
+    }
+
+    /// Link down, `stop()` or a new handshake: the probe starts over from scratch.
+    private func stopQueueProbe() {
+        probeStep = 0
+        cancelProbeTimer()
+        clearProbeAnswer()
     }
 
     // MARK: Inbound
@@ -1028,6 +1167,8 @@ public actor Session: PacketSender {
     }
 
     private func handle(queueStatus q: QueueStatus) {
+        // Any status answers the probe: it is built from the node's live queue.
+        clearProbeAnswer()
         expireUnanswered()
         queueMaxlen = Int(q.maxlen)
         // The node's `free` was true when the packet it answers arrived; writes
@@ -1069,7 +1210,7 @@ public actor Session: PacketSender {
                 emitResult(id, .rejectedByNode(code: Int(q.res)))
             }
         }
-        wakeSlotWaiters()
+        wakeSlotWaiters()  // also re-checks the probe
     }
 
     /// Writes the node never answered stop counting, and give their slot back.
@@ -1162,6 +1303,16 @@ public actor Session: PacketSender {
         }
     }
 
+    /// `OutgoingPacket.priority` when set, else `.reliable` with `want_ack` and `.default` without.
+    static func meshPriority(_ packet: OutgoingPacket) -> MeshPacket.Priority {
+        switch packet.priority {
+        case .default?: return .default
+        case .reliable?: return .reliable
+        case .high?: return .high
+        case nil: return packet.wantAck ? .reliable : .default
+        }
+    }
+
     private func failPending(_ outcome: PacketOutcome) {
         let entries = pending
         pending.removeAll()
@@ -1170,12 +1321,23 @@ public actor Session: PacketSender {
 
     // MARK: Outbound
 
-    /// Waits (FIFO) until the node's queue has room, then reserves one slot.
-    /// Returns true if it had to wait, in which case the caller must pass that on to
-    /// `acquireWriteLock(settlesWake:)`.
-    private func acquireQueueSlot() async throws -> Bool {
+    /// Waits until the node's queue has room for a packet with `reserve` (`isEligible`), then
+    /// reserves one slot. Returns true if it had to wait, in which case the caller must pass that
+    /// on to `acquireWriteLock(settlesWake:)`.
+    ///
+    /// Invariants of the slot line (`slotWaiters`, `wakeInFlight`):
+    /// - a waiter is resumed exactly once, in the actor turn that removes it from the line
+    ///   (`wakeSlotWaiters`, `expireSlotWaiter`, `cancelSlotWaiter`, `resetLinkState`);
+    /// - at most one woken waiter has not yet queued for the write lock (`wakeInFlight`), and
+    ///   that one always settles it (queued, refused or cancelled), or the chain would stall;
+    /// - every change that can give room calls `wakeSlotWaiters`, so while no wake is in flight
+    ///   no waiter in the line is eligible (a completed handshake makes the count unknown and
+    ///   wakes them too);
+    /// - a newcomer skips the line only if it is eligible, no waiter is, and no wake is in flight:
+    ///   it never passes an eligible waiter, so the line is FIFO among the senders that have room.
+    private func acquireQueueSlot(reserve: Int) async throws -> Bool {
         expireUnanswered()
-        if slotWaiters.isEmpty, !wakeInFlight, (freeSlots ?? 1) > 0 {
+        if !wakeInFlight, isEligible(reserve), !slotWaiters.contains(where: { isEligible($0.reserve) }) {
             reserveSlot()
             return false
         }
@@ -1187,8 +1349,9 @@ public actor Session: PacketSender {
                     do { try await clock.sleep(forMs: ms) } catch { return }
                     await self?.expireSlotWaiter(waiterId)
                 }
-                slotWaiters.append(SlotWaiter(id: waiterId, continuation: continuation, timer: timer))
+                slotWaiters.append(SlotWaiter(id: waiterId, reserve: reserve, continuation: continuation, timer: timer))
                 armUnansweredExpiry()
+                updateQueueProbe()
             }
         } onCancel: {
             Task { await self.cancelSlotWaiter(waiterId) }
@@ -1210,12 +1373,24 @@ public actor Session: PacketSender {
         wakeSlotWaiters()
     }
 
-    /// Wakes one waiter at a time. Resumed tasks are not guaranteed to run in the
-    /// order they were resumed, so the next waiter is only woken once this one has
-    /// taken its place in the write queue (`slotWakeSettled`).
+    /// Whether a packet with `reserve` may take a slot now: the free count is unknown (as before
+    /// reserves existed), or above the reserve (reserve 0: any free slot). The reserve is capped at
+    /// a quarter of the node's queue length, so a node with a short queue (4 slots or fewer) still
+    /// takes tracked sends instead of blocking them for good; a 16-slot node keeps the full 4.
+    private func isEligible(_ reserve: Int) -> Bool {
+        guard let free = freeSlots else { return true }
+        let cap = queueMaxlen.flatMap { $0 > 0 ? $0 / 4 : nil } ?? reserve  // maxlen 0: unknown, no cap
+        return free > max(0, min(reserve, cap))
+    }
+
+    /// Wakes the oldest waiter that has room (an eligible waiter passes one whose reserve is not
+    /// met), one at a time. Resumed tasks are not guaranteed to run in the order they were resumed,
+    /// so the next waiter is only woken once this one has taken its place in the write queue
+    /// (`slotWakeSettled`), and is then judged against the count less the slot this one took.
     private func wakeSlotWaiters() {
-        guard !wakeInFlight, let waiter = slotWaiters.first, (freeSlots ?? 1) > 0 else { return }
-        slotWaiters.removeFirst()
+        defer { updateQueueProbe() }
+        guard !wakeInFlight, let index = slotWaiters.firstIndex(where: { isEligible($0.reserve) }) else { return }
+        let waiter = slotWaiters.remove(at: index)
         waiter.timer?.cancel()
         reserveSlot()
         wakeInFlight = true
@@ -1232,6 +1407,7 @@ public actor Session: PacketSender {
         guard let index = slotWaiters.firstIndex(where: { $0.id == id }) else { return }
         let waiter = slotWaiters.remove(at: index)
         waiter.continuation.resume(throwing: PacketSendError.transportFailed("node queue full"))
+        updateQueueProbe()
     }
 
     private func cancelSlotWaiter(_ id: Int) {
@@ -1239,6 +1415,7 @@ public actor Session: PacketSender {
         let waiter = slotWaiters.remove(at: index)
         waiter.timer?.cancel()
         waiter.continuation.resume(throwing: CancellationError())
+        updateQueueProbe()
     }
 
     /// `settlesWake`: the caller was just woken from the slot queue, and its place in
@@ -1340,7 +1517,7 @@ public actor Session: PacketSender {
         mesh.channel = packet.channel
         mesh.hopLimit = packet.hopLimit
         mesh.wantAck = packet.wantAck
-        mesh.priority = packet.wantAck ? .reliable : .default
+        mesh.priority = Self.meshPriority(packet)
         mesh.decoded = data
         var toRadio = ToRadio()
         toRadio.packet = mesh
@@ -1366,6 +1543,7 @@ public actor Session: PacketSender {
         expireUnanswered()
         unanswered.append(UnansweredWrite(id: id, seq: nextWriteSeq, sentAtMs: clock.nowMs()))
         nextWriteSeq += 1
+        updateQueueProbe()  // paused until this write's answer
         if let channel = adminChannelWrite(packet) {
             channelWrites[id] = channel
             // Enabling counts at once (the guard errs towards blocking); disabling

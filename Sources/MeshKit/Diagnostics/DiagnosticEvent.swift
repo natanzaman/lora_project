@@ -49,7 +49,8 @@ public enum DiagnosticPort: String, Sendable, Codable, Equatable {
 }
 
 /// What happened, as a closed value. Every associated value is one of the allowed field types:
-/// `NodeTag`, `DiagnosticMsgId`, counts, byte sizes, ages, attempt numbers, enum states,
+/// `NodeTag`, `DiagnosticMsgId` (alone or in lists), mesh packet ids, counts, byte sizes, ages,
+/// attempt numbers, enum states,
 /// radio and battery measurements (SNR, RSSI, percentages, voltage), a node-to-phone distance in
 /// metres, `DiagnosticCode` and `DiagnosticVersion`. There is no `String`, `Data`, coordinate,
 /// name or full node number anywhere in this enum, so nothing a user wrote or a place can be
@@ -101,8 +102,17 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     /// The node's transmit queue: free slots of `maxLen`; `lowest` is the lowest `free` seen since the previous line.
     case txQueue(free: Int, maxLen: Int, lowest: Int?)
     /// A receipts envelope handed to the sender (`sent`) or accepted from `node` (`received`): counts of
-    /// receipts and of reads in it, never the pairs. Source: `DeliveryUpdate.receiptsSent` / `.receiptsReceived`.
-    case receiptsEnvelope(direction: DiagnosticDirection, node: NodeTag, receipts: Int, reads: Int)
+    /// receipts and of reads in it, its mesh packet id and the msg ids it names, so a bench log joins
+    /// the other side's packet log (P4-14, reversing 4a's counts only). Msg ids are random nonce
+    /// prefixes already logged on `outbound` and `incomingText`; the sender node of each pair is never
+    /// kept. `isRepeat`: the extra copy of the repeat knob (sent only). The four new values are nil in
+    /// lines written before them. Source: `DeliveryUpdate.receiptsSent` / `.receiptsReceived`.
+    case receiptsEnvelope(
+        direction: DiagnosticDirection, node: NodeTag, receipts: Int, reads: Int,
+        packetId: UInt32?, receiptIds: [DiagnosticMsgId]?, readIds: [DiagnosticMsgId]?, isRepeat: Bool?)
+    /// The node refused the receipts envelope written as `packetId`: this many receipt and read
+    /// entries are pending again (spec 11, Receipts). Source: `DeliveryUpdate.receiptsRequeued`.
+    case receiptsRequeued(packetId: UInt32, receipts: Int, reads: Int)
     case rosterAnnounce(from: NodeTag, memberCount: Int?)
     case droppedEnvelope(from: NodeTag, reason: DiagnosticCode)
     case memberHeard(node: NodeTag)
@@ -180,8 +190,8 @@ extension DiagnosticKind {
             return .link
         case .pairingStarted, .pairingFailed:
             return .pairing
-        case .outbound, .incomingText, .receiptsEnvelope, .rosterAnnounce, .droppedEnvelope, .memberHeard,
-            .packetResult, .txQueue:
+        case .outbound, .incomingText, .receiptsEnvelope, .receiptsRequeued, .rosterAnnounce, .droppedEnvelope,
+            .memberHeard, .packetResult, .txQueue:
             return .delivery
         case .positionReceived, .positionAccuracy:
             return .position
@@ -232,7 +242,7 @@ extension DiagnosticKind {
                 .unexpectedConfigComplete:
                 return .warning
             case .ignoredBeforeLink, .ignoredMyInfo, .nodeLogRecord, .emptyFromRadio, .ignoredPacket,
-                .positionWithoutFix, .ignoredRouteDiscovery, .unknownRoutingResult:
+                .positionWithoutFix, .ignoredRouteDiscovery, .unknownRoutingResult, .queueProbe:
                 return .info
             }
         // warning
@@ -253,7 +263,7 @@ extension DiagnosticKind {
             return DiagnosticKind.packetOutcomeIsInfo(outcome) ? .info : .warning
         // info
         case .appLaunch, .scenePhase, .logsShared, .logsDeleted, .manualSnapshot, .handshakeComplete,
-            .nodesReloaded, .senderAvailability, .pairingStarted, .incomingText, .receiptsEnvelope,
+            .nodesReloaded, .senderAvailability, .pairingStarted, .incomingText, .receiptsEnvelope, .receiptsRequeued,
             .rosterAnnounce, .memberHeard, .positionReceived, .setupStarted, .guardRemoved, .executorStatus,
             .setupSkipped, .expectedNodeRestart, .leftCrew, .sosStarted, .sosSent, .sosCancelled, .nodeStats, .packetHeard,
             .txQueue, .phoneBattery, .positionAccuracy:

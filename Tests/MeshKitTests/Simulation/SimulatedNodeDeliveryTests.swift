@@ -394,6 +394,21 @@ final class SimulatedNodeDeliveryTests: XCTestCase {
     }
 }
 
+/// Festy #32/#35: one decision, by body type, for what the simulated friends do with an envelope
+/// the phone wrote: texts and events are receipted, only texts are read and answered.
+final class SimulatedFriendResponseTests: XCTestCase {
+    func testTextsAreReceiptedReadAndAnsweredEventsOnlyReceiptedOthersIgnored() {
+        let text = EnvelopeBody.text(TextMessage(sentAtMs: 1, text: "hi"))
+        let event = EnvelopeBody.event(EventMessage(sentAtMs: 1, kind: .here, ref: "poi:stage"))
+        let receipts = EnvelopeBody.receipts(ReceiptBatch(sentAtMs: 1, receipts: [Receipt(fromNode: 1, msgId: 2)]))
+        let roster = EnvelopeBody.rosterAnnounce(RosterAnnounce(sentAtMs: 1, uid: "u", displayName: "n", nodeNum: 1))
+        XCTAssertEqual(SimulatedNode.friendResponse(to: text), .init(receipt: true, read: true, reply: true))
+        XCTAssertEqual(SimulatedNode.friendResponse(to: event), .init(receipt: true, read: false, reply: false))
+        XCTAssertEqual(SimulatedNode.friendResponse(to: receipts), .init(receipt: false, read: false, reply: false))
+        XCTAssertEqual(SimulatedNode.friendResponse(to: roster), .init(receipt: false, read: false, reply: false))
+    }
+}
+
 final class SeenCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0

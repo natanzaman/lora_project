@@ -408,7 +408,8 @@ final class MeshRuntime {
         guard let invite, ctx.engine == nil else { return nil }
         let engine = DeliveryEngine(
             cipher: CrewCipher(crewKey: invite.crewKey), sender: ctx.session,
-            store: FileDeliveryStore(url: storage.deliveryURL(keyId: invite.crewKey.keyId)), clock: clock)
+            store: FileDeliveryStore(url: storage.deliveryURL(keyId: invite.crewKey.keyId)), clock: clock,
+            config: LaunchOptions.current.receiptKnobs.applied(to: DeliveryConfig()))
         // A new engine starts at the current airtime level, not at the defaults.
         await engine.setRetryLimits(ctx.retryLimits)
         // Before the engine starts, so its first flush already follows the stored choice.

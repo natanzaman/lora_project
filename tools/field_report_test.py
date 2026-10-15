@@ -291,5 +291,95 @@ class TestWindowAndCli(Base):
         self.assertEqual(cm.exception.code, 2)
 
 
+def rc(seq, dt, direction, receipts, reads, packet_id=None, ids=None, read_ids=None, repeat=None):
+    f = {"direction": direction, "node": "!aa", "receipts": receipts, "reads": reads}
+    if packet_id is not None:
+        f["packetId"] = packet_id
+    if ids is not None:
+        f["receiptIds"] = ids
+    if read_ids is not None:
+        f["readIds"] = read_ids
+    if repeat is not None:
+        f["isRepeat"] = repeat
+    return ev(seq, dt, "receiptsEnvelope", f)
+
+
+class TestReceipts(Base):
+    def test_receipts_section_counts(self):
+        p = self.write([
+            ob(1, 0, "m1", "queued"), ob(2, 1, "m1", "handedToNode", 1), ob(3, 5, "m1", "delivered", 1),
+            ob(4, 0, "m2", "queued"), ob(5, 2, "m2", "failed", 1, "x"),
+            rc(6, 6, "sent", 2, 1, 11, ["0000000000000001"], [], False),
+            rc(7, 7, "sent", 2, 1, 11, ["0000000000000001"], [], True),
+            rc(8, 8, "received", 1, 0, 12, ["0000000000000002"]),
+            ev(9, 9, "receiptsRequeued", {"packetId": 13, "receipts": 3, "reads": 2}),
+            ev(10, 10, "sessionNote", {"code": "queue_probe"}),
+            ev(11, 11, "sessionNote", {"code": "link_down"}),
+        ])
+        r = self.run_report([p])["receipts"]
+        self.assertEqual(r["sent"], {"envelopes": 2, "receipts": 4, "reads": 2, "repeats": 1})
+        self.assertEqual(r["received"], {"envelopes": 1, "receipts": 1, "reads": 0, "repeats": 0})
+        self.assertEqual(r["requeued"], {"envelopes": 1, "entries": 5})
+        self.assertEqual(r["queueProbes"], 1)
+        self.assertEqual(r["texts"]["delivered"], 1)
+        self.assertEqual(r["texts"]["failed"], 1)
+        self.assertEqual(r["texts"]["handedToDeliveredSec"]["median"], 4.0)
+        self.assertTrue(r["hasIds"])
+
+    def test_old_log_without_ids(self):
+        p = self.write([rc(1, 0, "sent", 1, 0), ob(2, 0, "m1", "queued")])
+        r = self.run_report([p])
+        self.assertFalse(r["receipts"]["hasIds"])
+        self.assertEqual(r["receipts"]["sent"]["envelopes"], 1)
+        out = io.StringIO()
+        self.assertEqual(fr.main([p], out), 0)
+        self.assertIn("no receipt ids in this log", out.getvalue())
+
+    def test_no_receipt_events_still_reports(self):
+        p = self.write([ob(1, 0, "m1", "queued")])
+        out = io.StringIO()
+        self.assertEqual(fr.main([p], out), 0)
+        self.assertIn("Receipts", out.getvalue())
+        self.assertIn("no receipt ids in this log", out.getvalue())
+
+    def test_join_heard_and_applied(self):
+        p = self.write([rc(i, i, "sent", 1, 0, pid, ["00000000000000%02d" % i])
+                        for i, pid in enumerate([101, 102, 103], start=1)]
+                       + [rc(9, 9, "sent", 1, 0, None)])
+        pk = self.write([
+            '{"t":1,"event":"packet","port":"crew","id":101,"from":"!bb","payloadBytes":40}',
+            '{"t":2,"event":"packet","port":"crew","id":102,"from":"!bb","payloadBytes":40}',
+            "not json",
+        ])
+        m = self.write(['{"t":3,"event":"receiptEnvelope","direction":"received","packetId":101,"receipts":["a"],"reads":[]}',
+                        '{"t":4,"event":"receiptEnvelope","direction":"sent","packetId":103,"receipts":[],"reads":[]}'])
+        j = self.run_report([p], "--meshctl", m, "--meshctl-packets", pk)["receiptJoin"]
+        self.assertEqual((j["sent"], j["heard"], j["applied"]), (3, 2, 1))
+        self.assertEqual(j["neverHeard"], 1)
+        self.assertEqual(j["neverHeardIds"], [103])
+
+    def test_join_lists_at_most_20_and_text(self):
+        p = self.write([rc(i, i, "sent", 1, 0, 1000 + i) for i in range(1, 31)])
+        pk = self.write(['{"event":"packet","id":1}'])
+        j = self.run_report([p], "--meshctl-packets", pk)["receiptJoin"]
+        self.assertEqual(j["neverHeard"], 30)
+        self.assertEqual(len(j["neverHeardIds"]), 20)
+        out = io.StringIO()
+        self.assertEqual(fr.main([p, "--meshctl-packets", pk], out), 0)
+        self.assertIn("never heard 30", out.getvalue())
+
+    def test_join_absent_without_option(self):
+        p = self.write([rc(1, 0, "sent", 1, 0, 5)])
+        self.assertIsNone(self.run_report([p])["receiptJoin"])
+
+    def test_help_lists_option(self):
+        out = io.StringIO()
+        with self.assertRaises(SystemExit):
+            import contextlib
+            with contextlib.redirect_stdout(out):
+                fr.main(["--help"], out)
+        self.assertIn("--meshctl-packets", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -192,3 +192,75 @@ enum CLITime {
         Int64((max(0, seconds) * 1000).rounded())
     }
 }
+
+/// `--log-packets FILE`: an append-only file of JSON lines, written (not buffered) per line so a
+/// crash keeps everything up to it. Owner-only, since packet metadata says who talks to whom.
+final class CLIPacketLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handle: FileHandle?
+    private var logger: Task<Void, Never>?
+    private var written = 0
+
+    /// Creates or opens `path` for appending. Fails before anything else happens, with a message
+    /// that says which path.
+    static func open(path: String) -> Result<CLIPacketLog, CLIFailure> {
+        let expanded = (path as NSString).expandingTildeInPath
+        let fd = Darwin.open(expanded, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            return .failure(CLIFailure(
+                "cannot write --log-packets file \(path): \(String(cString: strerror(errno))); nothing was sent"))
+        }
+        return .success(CLIPacketLog(handle: FileHandle(fileDescriptor: fd, closeOnDealloc: true)))
+    }
+
+    private init(handle: FileHandle) { self.handle = handle }
+
+    func append(_ line: String) {
+        lock.withLock {
+            guard let handle else { return }
+            try? handle.write(contentsOf: Data((line + "\n").utf8))
+        }
+    }
+
+    /// Starts logging `packets` in the background; `finish()` ends it.
+    func attach(_ packets: AsyncStream<ReceivedPacket>) {
+        let task = Task { [self] in
+            for await packet in packets {
+                append(CLIFormat.jsonLine(
+                    CLIFormat.packetJSON(packet, nowMs: packet.receivedAtMs, includeSummary: false)))
+                lock.withLock { written += 1 }
+            }
+        }
+        lock.withLock { logger = task }
+    }
+
+    /// Waits until the packets already handed to the stream are written (a stopped session does not
+    /// end its streams, so the tail cannot be waited for by the stream's end), then stops logging and
+    /// closes the file. Idle for `quietChecks` polls in a row counts as drained.
+    func finish(pollNanoseconds: UInt64 = 10_000_000, quietChecks: Int = 3, maxPolls: Int = 100) async {
+        var quiet = 0
+        var last = -1
+        var polls = 0
+        while quiet < quietChecks, polls < maxPolls {
+            try? await Task.sleep(nanoseconds: pollNanoseconds)
+            let now = lock.withLock { written }
+            quiet = now == last ? quiet + 1 : 0
+            last = now
+            polls += 1
+        }
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            let t = logger
+            logger = nil
+            return t
+        }
+        task?.cancel()
+        close()
+    }
+
+    func close() {
+        lock.withLock {
+            try? handle?.close()
+            handle = nil
+        }
+    }
+}

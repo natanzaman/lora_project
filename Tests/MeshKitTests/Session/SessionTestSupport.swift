@@ -161,8 +161,9 @@ extension SessionCollector where Element == PacketSenderEvent {
 /// A Session wired to a `MockTransport`, a `MockNode`, a `ManualClock` and
 /// scripted ids and jitter, with both event streams already collected.
 final class SessionRig: @unchecked Sendable {
-    /// Heartbeats off, so a test counting clock sleepers sees only what it expects.
-    static var quietConfig: SessionConfig { SessionConfig(heartbeatIntervalMs: 0) }
+    /// Heartbeats and queue probes off, so a test counting clock sleepers or heartbeats sees only
+    /// what it expects (`SessionQueueProbeTests` turns the probe on).
+    static var quietConfig: SessionConfig { SessionConfig(heartbeatIntervalMs: 0, queueProbeAfterMs: nil) }
 
     let transport: MockTransport
     let node: MockNode

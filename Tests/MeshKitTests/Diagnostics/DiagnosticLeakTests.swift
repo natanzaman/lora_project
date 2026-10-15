@@ -105,8 +105,13 @@ final class DiagnosticLeakTests: XCTestCase {
             .expectedNodeRestart(stage: .apply), .setupSkipped(stage: .check, reason: DiagnosticCode("setup.no_pin")),
             .sessionNoteDuringRestart(stage: .apply, code: .connectFailed, node: nil, error: DiagnosticCode("transport.connect_failed")),
             .rollingLogPaused, .leftCrew, .sosStarted, .sosSent(channelRemoved: false), .sosCancelled,
-            .receiptsEnvelope(direction: .sent, node: NodeTag(0xCEFE), receipts: 2, reads: 1),
-            .receiptsEnvelope(direction: .received, node: NodeTag(0xCEFE), receipts: 0, reads: 3),
+            .receiptsEnvelope(
+                direction: .sent, node: NodeTag(0xCEFE), receipts: 2, reads: 1, packetId: 0x5151,
+                receiptIds: [DiagnosticMsgId(0xAB), DiagnosticMsgId(0xCD)], readIds: [DiagnosticMsgId(0xAB)], isRepeat: false),
+            .receiptsEnvelope(
+                direction: .received, node: NodeTag(0xCEFE), receipts: 0, reads: 3, packetId: nil, receiptIds: nil,
+                readIds: nil, isRepeat: nil),
+            .receiptsRequeued(packetId: 0x5151, receipts: 2, reads: 1),
             .nodeStats(node: NodeTag(SimulatedNode.ownNodeNum), battery: 61, voltage: 3.8, channelUtil: 12.5, airUtilTx: 1.25),
             .packetHeard(from: NodeTag(alexNum), port: .crew, hops: 1, snr: 6.5, rssi: -75),
             .txQueue(free: 9, maxLen: 16, lowest: 3),

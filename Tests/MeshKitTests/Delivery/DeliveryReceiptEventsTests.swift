@@ -1,7 +1,8 @@
 import XCTest
 @testable import MeshKit
 
-/// N47: `receiptsSent` / `receiptsReceived` put the receipts envelope in the log, in counts only.
+/// N47 and P4-14: `receiptsSent` / `receiptsReceived` put the receipts envelope in the log, with its
+/// packet id and the pairs it carries.
 final class DeliveryReceiptEventsTests: XCTestCase {
     private let peerB = DeliveryHarness.peerB
 
@@ -31,7 +32,10 @@ final class DeliveryReceiptEventsTests: XCTestCase {
         XCTAssertTrue(sent)
         await h.settle()
         let events = await sentEvents(collector)
-        XCTAssertEqual(events, [.receiptsSent(fromNode: DeliveryHarness.me, receipts: 1, reads: 0)])
+        let packetId = try unwrapped(await h.sender.ids.first)
+        XCTAssertEqual(events, [.receiptsSent(
+            fromNode: DeliveryHarness.me, packetId: packetId, receipts: [Receipt(fromNode: peerB, msgId: id(1))],
+            reads: [], isRepeat: false)])
         await collector.stop()
         await h.engine.stop()
     }
@@ -51,8 +55,10 @@ final class DeliveryReceiptEventsTests: XCTestCase {
         await h.settle()
         let batch = await h.sentReceipts()[0].batch
         let events = await sentEvents(collector)
+        let packetId = try unwrapped(await h.sender.ids.first)
         XCTAssertEqual(events, [.receiptsSent(
-            fromNode: DeliveryHarness.me, receipts: batch.receipts.count, reads: batch.reads.count)])
+            fromNode: DeliveryHarness.me, packetId: packetId, receipts: batch.receipts, reads: batch.reads,
+            isRepeat: false)])
         XCTAssertEqual(batch.receipts.count, 2)
         XCTAssertEqual(batch.reads.count, 1)
         await collector.stop()
@@ -83,14 +89,18 @@ final class DeliveryReceiptEventsTests: XCTestCase {
         let h = await readyHarness()
         let collector = await h.collect()
         // Entries naming nobody of ours still count: the whole batch.
-        let packet = try h.receiptsPacket(
+        var packet = try h.receiptsPacket(
             from: peerB, [Receipt(fromNode: 0x99, msgId: 1), Receipt(fromNode: 0x98, msgId: 2)],
             reads: [Receipt(fromNode: 0x99, msgId: 1)])
+        packet.id = 0x5151_0001
         await h.engine.handleInbound(packet)
         let got = await eventually { await self.receivedEvents(collector).count == 1 }
         XCTAssertTrue(got)
         let events = await receivedEvents(collector)
-        XCTAssertEqual(events, [.receiptsReceived(fromNode: peerB, receipts: 2, reads: 1)])
+        XCTAssertEqual(events, [.receiptsReceived(
+            fromNode: peerB, packetId: 0x5151_0001,
+            receipts: [Receipt(fromNode: 0x99, msgId: 1), Receipt(fromNode: 0x98, msgId: 2)],
+            reads: [Receipt(fromNode: 0x99, msgId: 1)])])
         await collector.stop()
         await h.engine.stop()
     }

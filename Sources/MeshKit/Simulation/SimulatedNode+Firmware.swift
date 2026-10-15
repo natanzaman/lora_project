@@ -129,22 +129,31 @@ extension SimulatedNode {
         }
         if data.portnum.rawValue == MeshKit.privateAppPort, let crew = s.crew,
            let opened = try? CrewCipher(crewKey: crew).open(data.payload, fromNode: Self.ownNodeNum) {
-            switch opened.body {
-            case .text:
-                if s.autoReceipts {
-                    scheduleReceipts(forMsgId: opened.msgId, delayMs: s.receiptDelayMs, readDelayMs: s.readDelayMs)
-                }
-                scheduleScriptedReply(toMsgId: opened.msgId)
-            case .event:
-                // Receipted like a text, but never read (spec 11) and never answered.
-                if s.autoReceipts {
-                    scheduleReceipts(forMsgId: opened.msgId, delayMs: s.receiptDelayMs, readDelayMs: nil)
-                }
-            case .receipts, .rosterAnnounce:
-                break
+            let answer = Self.friendResponse(to: opened.body)
+            if s.autoReceipts, answer.receipt {
+                scheduleReceipts(
+                    forMsgId: opened.msgId, delayMs: s.receiptDelayMs, readDelayMs: answer.read ? s.readDelayMs : nil)
             }
+            if answer.reply { scheduleScriptedReply(toMsgId: opened.msgId) }
         }
         return out
+    }
+
+    /// What the friends do with an envelope the phone wrote, the one place that decides it by body
+    /// type (festy #32, #35): texts and events are receipted alike (spec 11), only a text is read and
+    /// answered (nothing to read in an event), and receipts and roster announces get nothing.
+    struct FriendResponse: Equatable {
+        var receipt: Bool
+        var read: Bool
+        var reply: Bool
+    }
+
+    static func friendResponse(to body: EnvelopeBody) -> FriendResponse {
+        switch body {
+        case .text: return FriendResponse(receipt: true, read: true, reply: true)
+        case .event: return FriendResponse(receipt: true, read: false, reply: false)
+        case .receipts, .rosterAnnounce: return FriendResponse(receipt: false, read: false, reply: false)
+        }
     }
 
     // MARK: Friends' replies

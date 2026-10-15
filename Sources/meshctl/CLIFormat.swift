@@ -75,6 +75,11 @@ enum CLIFormat {
         return level > 100 ? "pwr" : "\(level)%"
     }
 
+    static func percent(_ value: Float?) -> String {
+        guard let value else { return "-" }
+        return String(format: "%.1f", value)
+    }
+
     static func coordinate(_ value: Double?) -> String {
         guard let value else { return "-" }
         return String(format: "%.5f", value)
@@ -101,7 +106,7 @@ enum CLIFormat {
 
     // MARK: Node table
 
-    static let tableHeader = ["", "NUM", "ID", "LONG", "SHORT", "HW", "BATT", "LAT", "LNG", "HOPS", "SNR", "HEARD"]
+    static let tableHeader = ["", "NUM", "ID", "LONG", "SHORT", "HW", "BATT", "LAT", "LNG", "HOPS", "SNR", "HEARD", "CHUTIL", "AIRTX"]
 
     static func nodeRow(_ node: MeshNode, nowMs: Int64) -> [String] {
         [
@@ -117,6 +122,8 @@ enum CLIFormat {
             node.hopsAway.map(String.init) ?? "-",
             snr(node.snr),
             relativeTime(node.lastHeardMs, nowMs: nowMs),
+            percent(node.channelUtilization),
+            percent(node.airUtilTx),
         ]
     }
 
@@ -185,6 +192,8 @@ enum CLIFormat {
         if let v = node.hopsAway { d["hopsAway"] = v }
         if let v = node.snr { d["snr"] = round2(v) }
         if let v = node.lastHeardMs { d["lastHeardMs"] = v }
+        if let v = node.channelUtilization { d["channelUtilization"] = round2(v) }
+        if let v = node.airUtilTx { d["airUtilTx"] = round2(v) }
         return d
     }
 
@@ -227,8 +236,10 @@ enum CLIFormat {
         ])
     }
 
-    static func sendBurstSummary(n: Int, delivered: Int, failed: Int, pending: Int) -> String {
-        jsonLine(["summary": ["n": n, "delivered": delivered, "failed": failed, "pending": pending]])
+    static func sendBurstSummary(n: Int, delivered: Int, failed: Int, pending: Int, skippedEarlier: Int? = nil) -> String {
+        var summary: [String: Int] = ["n": n, "delivered": delivered, "failed": failed, "pending": pending]
+        if let skippedEarlier { summary["skippedEarlier"] = skippedEarlier }
+        return jsonLine(["summary": summary])
     }
 
     // MARK: Packets
@@ -408,21 +419,7 @@ enum CLIFormat {
             d["lng"] = p.lng
             if let alt = p.altitudeM { d["altitudeM"] = Int(alt) }
         case .packet(let p):
-            d["event"] = "packet"
-            d["port"] = CLIProtoNames.portNum(p.portNum)
-            d["portNum"] = p.portNum
-            d["from"] = nodeId(p.from)
-            d["to"] = destination(p.to)
-            d["id"] = Int(p.id)
-            d["channel"] = Int(p.channel)
-            d["hopLimit"] = Int(p.hopLimit)
-            d["hopStart"] = Int(p.hopStart)
-            if let h = p.hopsAway { d["hops"] = h }
-            d["snr"] = round2(p.rxSnr)
-            d["rssi"] = Int(p.rxRssi)
-            d["payloadBytes"] = p.payload.count
-            if p.isFromMe { d["fromMe"] = true }
-            d["summary"] = packetSummary(portNum: p.portNum, payload: p.payload, from: p.from, cipher: cipher)
+            d = packetJSON(p, nowMs: nowMs, cipher: cipher, includeSummary: true)
         case .queueStatus(let free, let maxlen):
             d["event"] = "queueStatus"
             d["free"] = free
@@ -438,6 +435,58 @@ enum CLIFormat {
             return nil  // the typed twin of a .log, for the phone's diagnostic log only
         }
         return d
+    }
+
+    /// The `watch --json` form of a packet. `includeSummary: false` (the `--log-packets` file) leaves
+    /// out the summary, which can hold a text body.
+    static func packetJSON(_ p: ReceivedPacket, nowMs: Int64, cipher: CrewCipher? = nil, includeSummary: Bool) -> [String: Any] {
+        var d: [String: Any] = ["t": nowMs, "event": "packet"]
+        d["port"] = CLIProtoNames.portNum(p.portNum)
+        d["portNum"] = p.portNum
+        d["from"] = nodeId(p.from)
+        d["to"] = destination(p.to)
+        d["id"] = Int(p.id)
+        d["channel"] = Int(p.channel)
+        d["hopLimit"] = Int(p.hopLimit)
+        d["hopStart"] = Int(p.hopStart)
+        if let h = p.hopsAway { d["hops"] = h }
+        d["snr"] = round2(p.rxSnr)
+        d["rssi"] = Int(p.rxRssi)
+        d["payloadBytes"] = p.payload.count
+        if p.isFromMe { d["fromMe"] = true }
+        if includeSummary {
+            d["summary"] = packetSummary(portNum: p.portNum, payload: p.payload, from: p.from, cipher: cipher)
+        }
+        return d
+    }
+
+    /// The ids a receipts envelope carries, for the bench logs: the envelope's mesh packet id and
+    /// the msg ids of its `receipts` and `reads` entries (16 hex digits, the phone log's form).
+    /// `direction` is "received" or "sent".
+    static func receiptEnvelopeJSON(
+        direction: String, from: UInt32, packetId: UInt32, receipts: [Receipt], reads: [Receipt], isRepeat: Bool = false,
+        nowMs: Int64
+    ) -> [String: Any] {
+        var d: [String: Any] = [
+            "t": nowMs, "event": "receiptEnvelope", "direction": direction, "from": nodeId(from),
+            "packetId": Int(packetId),
+            "receipts": receipts.map { jsonMsgId($0.msgId) },
+            "reads": reads.map { jsonMsgId($0.msgId) },
+        ]
+        if isRepeat { d["repeat"] = true }
+        return d
+    }
+
+    /// One state change of a burst text, for `send-text --json` (before the final per-text lines).
+    static func sendStateLine(
+        i: Int, n: Int, msgId: UInt64, atMs: Int64, state: DeliveryState, attempts: Int, failure: DeliveryFailure?
+    ) -> String {
+        var d: [String: Any] = [
+            "t": atMs, "event": "state", "i": i, "n": n, "msgId": jsonMsgId(msgId), "state": state.rawValue,
+            "attempts": attempts,
+        ]
+        if let failure { d["failure"] = failure.rawValue }
+        return jsonLine(d)
     }
 
     // MARK: Delivery
@@ -472,10 +521,12 @@ enum CLIFormat {
             return "dropped envelope from \(nodeId(node)): \(reason)"
         case .memberHeard(let node, _):
             return "crew member heard: \(nodeId(node))"
-        case .receiptsSent(let node, let receipts, let reads):
-            return "receipts sent by \(nodeId(node)): \(receipts) receipts, \(reads) reads"
-        case .receiptsReceived(let node, let receipts, let reads):
-            return "receipts received from \(nodeId(node)): \(receipts) receipts, \(reads) reads"
+        case .receiptsSent(let node, _, let receipts, let reads, _):
+            return "receipts sent by \(nodeId(node)): \(receipts.count) receipts, \(reads.count) reads"
+        case .receiptsReceived(let node, _, let receipts, let reads):
+            return "receipts received from \(nodeId(node)): \(receipts.count) receipts, \(reads.count) reads"
+        case .receiptsRequeued(let packetId, let receipts, let reads):
+            return "receipts requeued from refused packet \(packetId): \(receipts) receipts, \(reads) reads"
         }
     }
 
@@ -526,14 +577,20 @@ enum CLIFormat {
             d["event"] = "memberHeard"
             d["from"] = nodeId(node)
             d["atMs"] = atMs
-        case .receiptsSent(let node, let receipts, let reads):
+        case .receiptsSent(let node, _, let receipts, let reads, _):
             d["event"] = "receiptsSent"
             d["from"] = nodeId(node)
-            d["receipts"] = receipts
-            d["reads"] = reads
-        case .receiptsReceived(let node, let receipts, let reads):
+            d["receipts"] = receipts.count
+            d["reads"] = reads.count
+        case .receiptsReceived(let node, _, let receipts, let reads):
             d["event"] = "receiptsReceived"
             d["from"] = nodeId(node)
+            d["receipts"] = receipts.count
+            d["reads"] = reads.count
+        case .receiptsRequeued(let packetId, let receipts, let reads):
+            d["event"] = "receiptsRequeued"
+            d["packet"] = packetId
+            d["packetId"] = Int(packetId)
             d["receipts"] = receipts
             d["reads"] = reads
         }

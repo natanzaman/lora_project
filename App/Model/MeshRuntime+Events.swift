@@ -299,7 +299,7 @@ extension MeshRuntime {
                 if before == nil || atMs - (before ?? 0) >= 60_000 { persistState() }
                 rebuildConversation()
             }
-        case .roster, .dropped, .receiptsSent, .receiptsReceived:
+        case .roster, .dropped, .receiptsSent, .receiptsReceived, .receiptsRequeued:
             break
         case .outboundEvent, .incomingEvent:
             // The demo app sends and shows no events (festy does).

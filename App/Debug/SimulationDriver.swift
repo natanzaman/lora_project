@@ -119,12 +119,15 @@ final class SimulationDriver {
         }
     }
 
-    private func sendFriendText(_ node: SimulatedNode) {
+    /// `heldMs` > 0: the friend sent it that long ago and it only reaches this phone now (a text held
+    /// back on the mesh), so the bubble shows the sent time and an "arrived" time.
+    private func sendFriendText(_ node: SimulatedNode, heldMs: Int64 = 0) {
         let friend = SimulatedWorld.friends[friendIndex % SimulatedWorld.friends.count]
         friendIndex += 1
         let text = Self.phrases[textIndex % Self.phrases.count]
         textIndex += 1
-        node.receiveText(from: friend.nodeNum, text: text)
+        let sentAtMs = heldMs > 0 ? Int64(Date().timeIntervalSince1970 * 1000) - heldMs : nil
+        node.receiveText(from: friend.nodeNum, text: text, sentAtMs: sentAtMs)
     }
 
     // MARK: Panel hooks
@@ -132,6 +135,11 @@ final class SimulationDriver {
     func simFriendText() {
         guard let node else { return }
         sendFriendText(node)
+    }
+
+    func simHeldFriendText() {
+        guard let node else { return }
+        sendFriendText(node, heldMs: 360_000)
     }
 
     func simBusyMesh(on: Bool) {

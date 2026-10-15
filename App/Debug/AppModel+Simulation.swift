@@ -8,6 +8,7 @@ extension AppModel {
     private var driver: SimulationDriver? { isSimulated ? runtime?.services.driver : nil }
 
     func simFriendText() { driver?.simFriendText() }
+    func simHeldFriendText() { driver?.simHeldFriendText() }
     func simBusyMesh(on: Bool) { driver?.simBusyMesh(on: on) }
     func simDropLink() { driver?.simDropLink() }
     func simRestartNode() { driver?.simRestartNode() }

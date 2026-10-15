@@ -102,11 +102,29 @@ final class DiagnosticMapperTests: XCTestCase {
                        [.memberHeard(node: NodeTag(0xCEFE))])
     }
 
-    func testReceiptsEventsMapToTheEnvelopeKindWithDirectionTagAndCounts() {
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.receiptsSent(fromNode: 0xF1B1_CEFE, receipts: 3, reads: 1)),
-                       [.receiptsEnvelope(direction: .sent, node: NodeTag(0xCEFE), receipts: 3, reads: 1)])
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.receiptsReceived(fromNode: 0xF1B1_CEFE, receipts: 0, reads: 4)),
-                       [.receiptsEnvelope(direction: .received, node: NodeTag(0xCEFE), receipts: 0, reads: 4)])
+    /// P4-14: the packet id and the msg ids join the phone's log to the other side's packet log;
+    /// the sender node of each pair is never copied (only the envelope's node, as a tag).
+    func testReceiptsEventsMapToTheEnvelopeKindWithPacketAndMsgIds() {
+        let pairs = [Receipt(fromNode: 0xAAAA_0001, msgId: 0xAB), Receipt(fromNode: 0xAAAA_0001, msgId: 0xCD),
+                     Receipt(fromNode: 0xBBBB_0002, msgId: 0xEF)]
+        XCTAssertEqual(
+            DiagnosticMapper.kinds(for: DeliveryUpdate.receiptsSent(
+                fromNode: 0xF1B1_CEFE, packetId: 0x1234, receipts: pairs, reads: [pairs[0]], isRepeat: true)),
+            [.receiptsEnvelope(
+                direction: .sent, node: NodeTag(0xCEFE), receipts: 3, reads: 1, packetId: 0x1234,
+                receiptIds: [DiagnosticMsgId(0xAB), DiagnosticMsgId(0xCD), DiagnosticMsgId(0xEF)],
+                readIds: [DiagnosticMsgId(0xAB)], isRepeat: true)])
+        XCTAssertEqual(
+            DiagnosticMapper.kinds(for: DeliveryUpdate.receiptsReceived(
+                fromNode: 0xF1B1_CEFE, packetId: 0x99, receipts: [], reads: Array(pairs.prefix(2)))),
+            [.receiptsEnvelope(
+                direction: .received, node: NodeTag(0xCEFE), receipts: 0, reads: 2, packetId: 0x99,
+                receiptIds: [], readIds: [DiagnosticMsgId(0xAB), DiagnosticMsgId(0xCD)], isRepeat: nil)])
+    }
+
+    func testARequeuedEnvelopeMapsToItsCounts() {
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.receiptsRequeued(packetId: 0x42, receipts: 3, reads: 1)),
+                       [.receiptsRequeued(packetId: 0x42, receipts: 3, reads: 1)])
     }
 
     // MARK: Packet sender
@@ -243,7 +261,13 @@ final class DiagnosticMapperTests: XCTestCase {
             .senderAvailability(ready: false), .pairingStarted, .pairingFailed(code: DiagnosticCode("ble.authentication_failed")),
             .outbound(msgId: DiagnosticMsgId(0xFF), bytes: 5, state: .failed, attempt: 2, failure: DiagnosticCode("delivery.no_receipt")),
             .incomingText(from: NodeTag(2), msgId: DiagnosticMsgId(1), bytes: 3, isReply: true, hops: nil),
-            .receiptsEnvelope(direction: .received, node: NodeTag(3), receipts: 2, reads: 1),
+            .receiptsEnvelope(
+                direction: .received, node: NodeTag(3), receipts: 2, reads: 1, packetId: nil, receiptIds: nil,
+                readIds: nil, isRepeat: nil),
+            .receiptsEnvelope(
+                direction: .sent, node: NodeTag(3), receipts: 1, reads: 1, packetId: 9,
+                receiptIds: [DiagnosticMsgId(1)], readIds: [DiagnosticMsgId(1)], isRepeat: false),
+            .receiptsRequeued(packetId: 9, receipts: 1, reads: 0),
             .rosterAnnounce(from: NodeTag(4), memberCount: nil), .droppedEnvelope(from: NodeTag(5), reason: DiagnosticCode("x")),
             .memberHeard(node: NodeTag(6)), .packetResult(packetId: 77, outcome: DiagnosticCode("packet.failed.5")),
             .positionReceived(node: NodeTag(7), present: true, ageSec: 12),

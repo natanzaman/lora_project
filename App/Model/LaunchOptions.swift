@@ -1,4 +1,5 @@
 import Foundation
+import MeshKit
 
 /// Launch arguments. Everything simulated is Debug-only: a Release build ignores these flags and
 /// is always a real run.
@@ -15,10 +16,23 @@ struct LaunchOptions {
     var fieldTest = false
     /// `-SimGps off|nofix|fix`: nil keeps the simulator's default GPS behaviour.
     var simGps: SimGpsName?
+    /// `-ReceiptJitterMs`, `-ReceiptWantAck`, `-ReceiptRepeatAfterMs`, `-ReceiptPriority`: the 4c receipt
+    /// bench knobs. They apply to real runs too (the bench sets them through devicectl); Debug only.
+    var receiptKnobs = ReceiptKnobs()
+    /// One line per receipt argument that was ignored.
+    var receiptWarnings: [String] = []
 
     var runMode: RunMode { simulated ? .simulated(scenario) : .real }
 
-    static let current = LaunchOptions.parse(ProcessInfo.processInfo.arguments)
+    static let current: LaunchOptions = {
+        let options = LaunchOptions.parse(ProcessInfo.processInfo.arguments)
+        #if DEBUG
+        // Once per launch, to the console (`devicectl ... --console`); no secrets in it.
+        for warning in options.receiptWarnings { print("[MeshKitDemo] \(warning)") }
+        if !options.receiptKnobs.isEmpty { print("[MeshKitDemo] \(options.receiptKnobs.summary)") }
+        #endif
+        return options
+    }()
 
     static func parse(_ arguments: [String]) -> LaunchOptions {
         var options = LaunchOptions()
@@ -41,6 +55,9 @@ struct LaunchOptions {
         if let i = arguments.firstIndex(of: "-SimGps"), i + 1 < arguments.count {
             options.simGps = SimGpsName(rawValue: arguments[i + 1].lowercased())
         }
+        let receipt = ReceiptKnobs.parse(arguments)
+        options.receiptKnobs = receipt.knobs
+        options.receiptWarnings = receipt.warnings
         #endif
         return options
     }
