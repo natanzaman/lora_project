@@ -339,6 +339,8 @@ actor DeliveryFlakyStore: DeliveryStore {
     private(set) var failedLoads = 0
     private var loadsFail: Bool
     private var savesFail = false
+    private var loadsHeld = false
+    private var heldLoads: [CheckedContinuation<Void, Never>] = []
 
     init(snapshot: DeliverySnapshot? = nil, loadsFail: Bool = false) {
         self.snapshot = snapshot
@@ -348,7 +350,22 @@ actor DeliveryFlakyStore: DeliveryStore {
     func setLoadsFail(_ fail: Bool) { loadsFail = fail }
     func setSavesFail(_ fail: Bool) { savesFail = fail }
 
+    /// Later loads suspend until `releaseLoads()`, so a caller can join one in flight.
+    func holdLoads() { loadsHeld = true }
+
+    /// Resumes the suspended loads; later loads no longer wait.
+    func releaseLoads() {
+        loadsHeld = false
+        let pending = heldLoads
+        heldLoads = []
+        for c in pending { c.resume() }
+    }
+
+    /// Loads currently suspended.
+    var waitingLoads: Int { heldLoads.count }
+
     func load() async throws -> DeliverySnapshot? {
+        if loadsHeld { await withCheckedContinuation { heldLoads.append($0) } }
         if loadsFail {
             failedLoads += 1
             throw Unavailable()
