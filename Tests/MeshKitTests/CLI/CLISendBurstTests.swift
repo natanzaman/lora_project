@@ -513,6 +513,28 @@ final class CLISendBurstTests: XCTestCase {
         XCTAssertTrue(p.receiptKnobs.config.receiptWantAck)
     }
 
+    /// Exit review M2: `--receipt-want-ack` alone asks for the shipped default (P4-18), so it is
+    /// not a bench knob and gets no warning; any other receipt knob, `--receipt-no-want-ack`
+    /// included, still warns, also next to it. It still needs a crew.
+    func testReceiptWantAckAloneDoesNotWarnButOtherReceiptKnobsDo() throws {
+        let file = try crewFile()
+        for command in [["send-text", "hi"], ["watch"]] {
+            var warnings: [String] = []
+            _ = try CLIArguments.parse(command + ["--crew-file", file, "--receipt-want-ack"], warnings: &warnings).get()
+            XCTAssertEqual(warnings, [], "\(command)")
+            for knob in [
+                ["--receipt-no-want-ack"], ["--receipt-jitter-ms", "700"], ["--receipt-priority", "high"],
+                ["--receipt-repeat-after-ms", "4000"], ["--receipt-want-ack", "--receipt-jitter-ms", "700"],
+            ] {
+                warnings = []
+                _ = try CLIArguments.parse(command + ["--crew-file", file] + knob, warnings: &warnings).get()
+                XCTAssertEqual(warnings, [CLIArguments.receiptKnobWarning], "\(command) \(knob)")
+            }
+        }
+        var warnings: [String] = []
+        XCTAssertThrowsError(try CLIArguments.parse(["send-text", "hi", "--receipt-want-ack"], warnings: &warnings).get())
+    }
+
     func testReceiptWantAckAndNoWantAckTogetherAreAUsageError() throws {
         var warnings: [String] = []
         let file = try crewFile()

@@ -18,9 +18,10 @@ public extension MeshClock {
     /// sleep from this read, so a clock move between the read and the sleep still lands late, but
     /// only by the microseconds of this call on a real clock. Clocks that tests move implement it.
     func sleep(untilMs deadline: Int64) async throws {
-        let ms = deadline - nowMs()
-        guard ms > 0 else { return }
-        try await sleep(forMs: ms)
+        // Compare before subtracting: `deadline - now` overflows for a deadline near `Int64.min`.
+        let now = nowMs()
+        guard deadline > now else { return }
+        try await sleep(forMs: deadline - now)
     }
 }
 

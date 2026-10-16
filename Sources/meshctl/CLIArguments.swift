@@ -498,12 +498,15 @@ enum CLIArguments {
     private static func receiptKnobs(_ parsed: Scanned, crew: CrewInvite?, warnings: inout [String]) throws -> CLIReceiptKnobs {
         var knobs = CLIReceiptKnobs()
         var used = false
+        // `--receipt-want-ack` alone asks for the shipped default (P4-18): no bench-knob warning.
+        var bench = false
         func milliseconds(_ flag: String) throws -> Int64? {
             guard let text = parsed.values[flag] else { return nil }
             guard let v = Int64(text), v >= 0, v <= 3_600_000 else {
                 throw CLIUsageError("\(flag) needs whole milliseconds from 0 to 3600000, got '\(text)'")
             }
             used = true
+            bench = true
             return v
         }
         knobs.jitterMs = try milliseconds("--receipt-jitter-ms")
@@ -515,6 +518,7 @@ enum CLIArguments {
         if ackOn || ackOff {
             knobs.wantAck = ackOn
             used = true
+            if ackOff { bench = true }
         }
         if let text = parsed.values["--receipt-priority"] {
             guard let p = OutgoingPriority(rawValue: text) else {
@@ -522,10 +526,11 @@ enum CLIArguments {
             }
             knobs.priority = p
             used = true
+            bench = true
         }
         if used {
             guard crew != nil else { throw CLIUsageError("the --receipt-* flags need --crew-file") }
-            warnings.append(receiptKnobWarning)
+            if bench { warnings.append(receiptKnobWarning) }
         }
         return knobs
     }
@@ -741,7 +746,8 @@ enum CLIUsage {
                                      want_ack on or off (default on), one repeat N ms after, the node's
                                      transmit priority).
                                      --receipt-repeat-after-ms 0 means no repeat, as in the app.
-                                     Unset: the shipped defaults.
+                                     Unset: the shipped defaults. --receipt-want-ack alone sets the
+                                     shipped default and does not warn.
           --crew "<festymesh://...>" Development only: the key ends up in ps and shell history (warns).
 
         Options for every command that talks to a node:

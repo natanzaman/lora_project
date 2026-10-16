@@ -166,14 +166,18 @@ final class ManualClock: MeshClock, @unchecked Sendable {
         await hook?()
     }
 
+    /// A sleep that registers nothing returns before the hooks: a one-shot hook or jump is for
+    /// the next sleep that actually waits.
     func sleep(forMs ms: Int64) async throws {
-        await runSleepHook()
         if ms <= 0 { return }
+        await runSleepHook()
         // Relative: the deadline is `now + ms` with `now` read when the sleeper registers.
         try await register { now in now + ms }
     }
 
     func sleep(untilMs deadline: Int64) async throws {
+        // Read without firing `jumpAtFirstTouch`: an already-due sleep is not a touch.
+        if deadline <= lock.withLock({ now }) { return }
         await runSleepHook()
         // Absolute: registered at exactly `deadline`, or no wait when it is already due.
         try await register { now in deadline > now ? deadline : nil }

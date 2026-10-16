@@ -1256,6 +1256,10 @@ public actor DeliveryEngine {
             return false
         }
         guard case .ready(let nodeAfterQuery) = senderState, nodeAfterQuery == myNode else { return false }
+        // A refusal handled while the gate was asked started a hold-off (spec 11): nothing is
+        // sealed or written, and no 5 s block; its end flushes everything. No await from here to
+        // the send handle below, so a later refusal finds it to cancel.
+        guard clock.nowMs() >= receiptHoldOffUntilMs else { return false }
         // Reads may have been turned off while the gate was asked: no await up to the seal below.
         applyReadSwitch()
         let chunk = nextChunk()
@@ -1333,7 +1337,9 @@ public actor DeliveryEngine {
         let sender = self.sender
         let send = Task { try await sender.send(packet) }
         inFlightReceiptSend = send
-        defer { inFlightReceiptSend = nil }
+        // Only this send's handle: a flush started by `start()` while `stop()` waited for this one
+        // may have set its own since, and a refusal must still cancel that one.
+        defer { if inFlightReceiptSend == send { inFlightReceiptSend = nil } }
         return try await withTaskCancellationHandler { try await send.value } onCancel: { send.cancel() }
     }
 

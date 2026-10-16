@@ -234,6 +234,45 @@ final class SleepUntilProofTests: XCTestCase {
         XCTAssertEqual(clock.slept, [250], "a due or past deadline returns at once")
     }
 
+    /// Exit review M4: the default reads the clock once and compares before subtracting, so the
+    /// earliest deadline returns at once instead of overflowing.
+    func testALegacyClocksDefaultSleepUntilReturnsAtOnceForTheEarliestDeadline() async throws {
+        let clock = LegacyClock()
+        try await clock.sleep(untilMs: .min)
+        XCTAssertEqual(clock.slept, [])
+        XCTAssertEqual(clock.nowMs(), 1_000)
+    }
+
+    // MARK: ManualClock
+
+    /// Exit review M3: a sleep that registers nothing (zero or negative, or a deadline already
+    /// due) leaves the one-shot hook and jumps for the next real sleep.
+    func testASleepThatIsAlreadyDueLeavesTheHooksForTheNextRealSleep() async throws {
+        let clock = ManualClock()
+        let t0 = clock.nowMs()
+        let ran = DeliveryBox(0)
+        clock.beforeNextSleep { ran.value += 1 }
+        clock.jumpBeforeEachSleep(count: 1, byMs: 500)
+        clock.jumpAtFirstTouch(byMs: 200, rank: Self.mark)
+        try await ManualClock.$rank.withValue(Self.mark) {
+            try await clock.sleep(forMs: 0)
+            try await clock.sleep(forMs: -5)
+            try await clock.sleep(untilMs: t0)
+            try await clock.sleep(untilMs: t0 - 1)
+        }
+        XCTAssertEqual(ran.value, 0, "a due sleep used up the beforeNextSleep hook")
+        XCTAssertEqual(clock.nowMs(), t0, "a due sleep used up a jump")
+        XCTAssertEqual(clock.registrations, 0)
+
+        let sleeper = Task { try await ManualClock.$rank.withValue(Self.mark) { try await clock.sleep(forMs: 1_000) } }
+        let parked = await clock.waitForSleepers(1)
+        XCTAssertTrue(parked)
+        XCTAssertEqual(ran.value, 1, "the next real sleep did not run the hook")
+        XCTAssertEqual(clock.nextDeadline, t0 + 200 + 500 + 1_000, "the next real sleep did not take both jumps")
+        await clock.advance(byMs: clock.nextDeadline! - clock.nowMs())
+        try await sleeper.value
+    }
+
     // MARK: Helpers
 
     private let delta: Int64 = 1_000

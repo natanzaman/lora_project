@@ -25,6 +25,9 @@ actor DeliveryFakeSender: PacketSender {
     private var heldWrites: [CheckedContinuation<Void, Never>] = []
     /// Writes currently suspended by `setHold(true)`.
     private(set) var heldCount = 0
+    /// Held writes whose task was cancelled while suspended (they still return their id).
+    private(set) var cancelledHolds = 0
+    private func noteCancelledHold() { cancelledHolds += 1 }
     /// Once this many packets were written, later sends wait for a free node slot before writing.
     private var slotWaitAfterWrites: Int?
     private var slotWaiters: [Int: CheckedContinuation<Void, Error>] = [:]
@@ -46,7 +49,27 @@ actor DeliveryFakeSender: PacketSender {
     /// What the gate query answers, like `Session.sendRefusal(for:)`; `send` then throws it too.
     func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError? {
         refusalQueries += 1
+        if let after = holdQueriesAfter, refusalQueries > after {
+            await withCheckedContinuation { heldQueries.append($0) }
+        }
         return gate
+    }
+
+    /// Once this many gate queries were answered, later ones suspend until `releaseRefusalQueries()`.
+    private var holdQueriesAfter: Int?
+    private var heldQueries: [CheckedContinuation<Void, Never>] = []
+    /// Gate queries currently suspended by `holdRefusalQueries(after:)`.
+    var heldQueryCount: Int { heldQueries.count }
+
+    /// Like a session actor busy elsewhere: the engine is free while its gate query waits.
+    func holdRefusalQueries(after answered: Int) { holdQueriesAfter = answered }
+
+    /// Answers the suspended gate queries; later ones no longer wait.
+    func releaseRefusalQueries() {
+        holdQueriesAfter = nil
+        let waiting = heldQueries
+        heldQueries = []
+        for c in waiting { c.resume() }
     }
 
     /// Makes `send` throw `error` until cleared with `nil`, but not the gate query: a gate that
@@ -130,7 +153,12 @@ actor DeliveryFakeSender: PacketSender {
         onSend?(packet)
         if holdWrites {
             heldCount += 1
-            await withCheckedContinuation { heldWrites.append($0) }
+            // Already written: a cancel is only counted, the write still returns its id.
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { heldWrites.append($0) }
+            } onCancel: {
+                Task { await self.noteCancelledHold() }
+            }
             heldCount -= 1
         }
         return id
