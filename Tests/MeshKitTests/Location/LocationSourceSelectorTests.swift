@@ -19,8 +19,10 @@ final class LocationSourceSelectorTests: XCTestCase {
             let (inner, continuation) = AsyncStream<Bool>.makeStream()
             self.continuation = continuation
             iterator = inner.makeAsyncIterator()
-            stream = AsyncStream(unfolding: { [self] in
-                lock.withLock { pulls += 1 }
+            // Weak: `stream` is stored in self, so a strong capture would be a retain cycle.
+            stream = AsyncStream(unfolding: { [weak self] in
+                guard let self else { return nil }
+                lock.withLock { self.pulls += 1 }
                 // Only the selector's single loop pulls, one call at a time.
                 return await iterator.next()
             })
@@ -190,6 +192,7 @@ final class LocationSourceSelectorTests: XCTestCase {
         await rig.waitHandled()
         // A handover would register its timer from its own task: give it time to show.
         await rig.settle()
+        // Negative assertion: under load it can miss a late-armed handover (a false pass), never fail falsely.
         XCTAssertEqual(rig.clock.sleeperCount, 0)
         XCTAssertEqual(rig.phone.calls, ["start"])
         rig.assertNeverBothRunning()
@@ -337,6 +340,7 @@ final class LocationSourceSelectorTests: XCTestCase {
         await rig.waitHandled()
         // A handover would register its timer from its own task: give it time to show.
         await rig.settle()
+        // Negative assertion: under load it can miss a late-armed handover (a false pass), never fail falsely.
         XCTAssertEqual(rig.clock.sleeperCount, 0)
         XCTAssertEqual(rig.phone.calls, ["start"])
     }

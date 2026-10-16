@@ -468,7 +468,9 @@ final class IntegrationScenarioTests: IntegrationTestCase {
         let mesh = await makeMesh(delivery: delivery)
         let (a, b) = (mesh.a, mesh.b)
         let model = IntegrationQueueModel(capacity: 4, drainMs: 1_000)
-        a.queueModel = model
+        // The Session meters writes only once it knows a free count; prime it so a loaded pump
+        // cannot let the first texts through unmetered (decisions.md FR1).
+        await a.primeQueueModel(model)
 
         var sentList: [OutboundMessage] = []
         for i in 0..<30 { sentList.append(try await a.send("paced \(i)")) }
