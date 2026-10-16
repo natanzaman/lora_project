@@ -1,0 +1,40 @@
+# Brief: Phase 4c-3 (receipt default, one-pattern timer fix, N71)
+
+Worktree: `/Users/natanzamanzadeh/lora_project/.claude/worktrees/lora-4c3-receipt-default-timers` (branch `lora-4c3-receipt-default-timers`, cut from main 4177a7e). Work and run everything there. Build folder: `.build-impl-1` (pass `--build-path .build-impl-1` to `swift build` / `swift test`). Never commit; never touch `spec/`, `decisions.md`, `plan.md`, `Package.swift`, `proto/`, `Sources/MeshProto/`.
+
+Read first: this brief; `spec/PROTOCOL.md` section 11 (the **Receipts.** paragraph only, already updated for item A by the orchestrator); `decisions.md` entries **T2**, **N71**, **P4-18**.
+
+## A. Receipt `want_ack` default on (S3, P4-18)
+
+- `Sources/MeshKit/Delivery/DeliveryTypes.swift`: `receiptWantAck` defaults to `true`. Rewrite its doc comment: the spec 11 reference default since 0.3.0 (P4-18); `false` is the pre-0.3.0 behaviour and the fallback if a busy channel shows receipt airtime trouble (festival load UNTESTED). Move it out of the "experiment knobs" group comment or adjust that comment so it no longer says the knobs default to "today's behaviour" for this one.
+- meshctl (`Sources/meshctl/CLIArguments.swift`): `--receipt-want-ack` alone can no longer change anything. Make `CLIReceiptKnobs.wantAck` a `Bool?`; keep `--receipt-want-ack` (sets true explicitly) and add `--receipt-no-want-ack` (sets false; both together is a usage error, like the other conflicting-flag errors in that file). Update the help text near the `--receipt-want-ack` usage line and any meshctl docs line in `Sources/meshctl/` that describes the flag.
+- `Sources/MeshKit/AppSupport/ReceiptKnobs.swift`: no logic change (`-ReceiptWantAck 0` already turns it off); fix doc comments only if they say the default is off.
+- Tests: update tests that assume receipts go out with `wantAck == false` by default; add one test that a default `DeliveryConfig` engine writes receipts with `wantAck == true`, and CLI parse tests for `--receipt-no-want-ack` and the conflict.
+
+## B. One-pattern timer fix (T2; Natan's go 2026-10-15)
+
+The pattern: fix the absolute deadline in the actor turn that arms the timer, then `clock.sleep(untilMs: deadline)`. A proof already exists (throwaway branch, not to be merged). Its diff, filtered to what you need, is at `.build-orch/sleep-until-proof.diff` (applies cleanly to this tree with `git apply`; it covers `MeshClock.swift`, `DeliveryEngine.park`, the Session backoff via `endOfLink()`, `ManualClock.swift` hooks and `SettableWallClock`). The proof tests are at `.build-orch/SleepUntilProofTests.swift.proof` (copy to `Tests/MeshKitTests/Support/SleepUntilProofTests.swift`). Line numbers below are from an older tree; grep.
+
+1. `Sources/MeshKit/Support/MeshClock.swift`: add `sleep(untilMs:)` as in the proof, AND give it a default implementation in a protocol extension (`sleep(forMs: deadline - nowMs())`, returning at once when ≤ 0) so a consumer's own `MeshClock` conformer still compiles (festy pins this package; additive API only). `SystemClock` may rely on the default or implement it; `ManualClock` and `SettableWallClock` (tests) implement it exactly (ManualClock registers at `deadline`, or returns at once if `deadline <= now`).
+2. Apply the proof's `DeliveryEngine.park` change and the Session backoff change (`endOfLink()` returns the absolute reconnect time, read after `setState(.waitingToReconnect)`; `nextReconnectAtMs`; the supervisor sleeps `untilMs:`). Capturing the deadline inside the backoff Task is proven NOT to work; keep it in `endOfLink()`.
+3. Class A swaps (deadline already absolute; replace `sleep(forMs: deadline - nowMs())` with `sleep(untilMs: deadline)`):
+   - `Session.swift` queue-probe timer (`due - clock.nowMs()`) and the probe answer timer next to it.
+   - `DeliveryEngine.swift` `sendUntilExpiry` timer (`expiresAtMs - clock.nowMs()`).
+   - `NodeConfigExecutor.swift`: the discard cutoff (`max(1, deadline - nowMs())`: decide whether the ≥ 1 ms floor matters and say so in your report; keep the behaviour the same), the waiter expiry, and the hold timer.
+   - `Sources/meshctl/CLISendTextCommand.swift` ack window (`waitAckMs - (nowMs() - sentAtMs)`, i.e. until `sentAtMs + waitAckMs`).
+4. `Session.armUnansweredExpiry`: compute the absolute deadline `oldest.sentAtMs + config.unansweredWriteExpiryMs` in the arming turn and sleep `untilMs:` it in the Task.
+5. Do NOT change the plain relative timers (handshake timeout, heartbeat, slot-wait timeout, LocationSourceSelector, BLETransport, DiagnosticLog, SimulatedNode, BLECentral): "from registration" is their meaning. Do NOT remove the existing test-side waits in `SessionRestartHoldTests` and `DeliveryPersistenceTests` (the proof's soak could not show them redundant).
+6. Tests: the two proof tests (they must fail on the old code and pass on the new; check that by temporarily reverting, as the proof did, and report the failing lines). Add a deterministic proof test for `armUnansweredExpiry` in the same style (clock jump between arming and the Task's first touch does not delay expiry). For the class A sites, add a test per site where the ManualClock hooks make it cheap; list any site you leave without one and why.
+
+## C. N71 (receipts send cancelled by a refusal's hold-off)
+
+`decisions.md` N71: a `Receipts` envelope already waiting inside `sender.send` (for example the second chunk while the node has no free slot) can still be written inside the `10 s x J` hold-off after the first chunk is refused (`res` 32), against spec 11 ("from a refusal until `10 s x J` after it ... the client writes no `Receipts` envelope"). Fix: in `DeliveryEngine.flushChunk`, run `sender.send` in a cancellable child Task (mirror `sendUntilExpiry`: a cancelled send writes nothing and throws `CancellationError`), keep a handle to it, and cancel it in `restore(...)` when the hold-off starts. A cancelled send must leave its entries pending exactly like a send that could not be written (no seal kept, not removed from `pending`, `inFlightReceipts` cleared, `sendsInFlight` balanced), and must NOT set the 5 s `receiptBlockedUntilMs` retry in place of the hold-off (the hold-off already blocks; check the flush loop then flushes everything when the hold-off ends, per spec 11). If the send already wrote the packet when the cancel lands (returns a packet id), treat it as written as today. Regression test: a fake sender that holds the second chunk's `send` until after the first chunk's refusal; assert no second envelope is written before the hold-off ends, its entries are still pending, and both chunks' entries go out together after the hold-off. Use the existing receipt hold-off tests (`grep -rn "holdOff\|receiptsRequeued" Tests/`) as the model.
+
+## Files you may edit or create
+- `Sources/MeshKit/Support/MeshClock.swift`, `Sources/MeshKit/Delivery/DeliveryEngine.swift`, `Sources/MeshKit/Delivery/DeliveryTypes.swift`, `Sources/MeshKit/Session/Session.swift`, `Sources/MeshKit/NodeConfig/NodeConfigExecutor.swift`, `Sources/MeshKit/AppSupport/ReceiptKnobs.swift` (comments only), `Sources/meshctl/CLIArguments.swift`, `Sources/meshctl/CLISendTextCommand.swift` and any other `Sources/meshctl/*.swift` file whose help text names `--receipt-want-ack`.
+- Under `Tests/`: `Tests/MeshKitTests/Support/ManualClock.swift`, `Tests/MeshKitTests/Diagnostics/DiagnosticTestSupport.swift`, new `Tests/MeshKitTests/Support/SleepUntilProofTests.swift`, and the existing test files that need updating or that hold the new tests (name each in your report).
+- Nothing else. If something else needs to change, stop and report it.
+
+## Done when
+- `swift build --build-path .build-impl-1` has zero warnings and `swift test --build-path .build-impl-1` passes (the full suite once; quote the "Executed N tests" line). Then `tools/check.sh --quick` with the suites you touched (see `docs/testing-map.md`).
+- Report: per item (A, B, C) the files changed, the tests added (names), the proof tests' fail-on-old-code lines, any site left without a test and why, and open questions. Do not decide anything a decision covers; report it.

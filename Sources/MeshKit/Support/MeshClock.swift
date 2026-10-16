@@ -7,9 +7,25 @@ public protocol MeshClock: Sendable {
     func nowMs() -> Int64
     /// Suspends for `ms`. Throws `CancellationError` if the task is cancelled.
     func sleep(forMs ms: Int64) async throws
+    /// Suspends until `nowMs()` reaches `deadline`; returns at once if it already has.
+    /// Prefer it over `sleep(forMs: deadline - nowMs())`: a clock move between that read and
+    /// the sleep would land the wake late by the size of the move.
+    func sleep(untilMs deadline: Int64) async throws
 }
 
-/// The real clock.
+public extension MeshClock {
+    /// Default for conformers written before `sleep(untilMs:)` existed (additive API): a relative
+    /// sleep from this read, so a clock move between the read and the sleep still lands late, but
+    /// only by the microseconds of this call on a real clock. Clocks that tests move implement it.
+    func sleep(untilMs deadline: Int64) async throws {
+        // Compare before subtracting: `deadline - now` overflows for a deadline near `Int64.min`.
+        let now = nowMs()
+        guard deadline > now else { return }
+        try await sleep(forMs: deadline - now)
+    }
+}
+
+/// The real clock (`sleep(untilMs:)` is the protocol default).
 public struct SystemClock: MeshClock {
     public init() {}
 

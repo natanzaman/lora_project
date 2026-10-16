@@ -40,7 +40,7 @@ public actor Session: PacketSender {
     /// `.connected` event believed (anything else is left over from an older link).
     private var connectAttempt = false
     private var linkEnded = false
-    private var nextReconnectDelay: Int64?
+    private var nextReconnectAtMs: Int64?
     private var linkEndWaiter: CheckedContinuation<Void, Never>?
     private var sessionState: SessionState = .stopped
     /// The node-restarting hold (spec 13.4): while it is on, every packet to that node is
@@ -556,9 +556,9 @@ public actor Session: PacketSender {
             guard linkUp else { return }
             log("link down: \(reason ?? "disconnected")")
             note(.linkDown)
-            let delay = endOfLink()
+            let reconnectAt = endOfLink()
             linkEnded = true
-            nextReconnectDelay = delay
+            nextReconnectAtMs = reconnectAt
             linkEndWaiter?.resume()
             linkEndWaiter = nil
         case .state(.connecting):
@@ -582,10 +582,10 @@ public actor Session: PacketSender {
     private func supervise(generation gen: Int) async {
         while generation == gen {
             linkEnded = false
-            nextReconnectDelay = nil
+            nextReconnectAtMs = nil
             setState(.connecting)
             connectAttempt = true
-            var delay: Int64?
+            var reconnectAt: Int64?
             do {
                 try await transport.connect()
                 guard generation == gen else { return }
@@ -595,22 +595,22 @@ public actor Session: PacketSender {
                     }
                 }
                 guard generation == gen else { return }
-                delay = nextReconnectDelay
+                reconnectAt = nextReconnectAtMs
             } catch {
                 guard generation == gen else { return }
                 log("connect failed: \(Self.describe(error))")
                 note(.connectFailed, error: error)
                 connectAttempt = false
-                delay = endOfLink()
+                reconnectAt = endOfLink()
             }
             connectAttempt = false
-            guard let delay else {
+            guard let reconnectAt else {
                 // `autoReconnect` is off: the session already read `.stopped`.
                 running = false
                 supervisor = nil
                 return
             }
-            let sleeper = Task { [clock] in try await clock.sleep(forMs: delay) }
+            let sleeper = Task { [clock] in try await clock.sleep(untilMs: reconnectAt) }
             backoffTask = sleeper
             let slept = await sleeper.result
             guard generation == gen else { return }
@@ -619,8 +619,10 @@ public actor Session: PacketSender {
         }
     }
 
-    /// Cleans up after a drop or failed connect. Returns the backoff to wait, or
-    /// nil when `autoReconnect` is off (the session is then `.stopped`).
+    /// Cleans up after a drop or failed connect. Returns when to reconnect (absolute clock ms,
+    /// read in the same actor turn as `.waitingToReconnect`, so whoever sees that state and moves
+    /// the clock by the backoff wakes the timer), or nil when `autoReconnect` is off (the session
+    /// is then `.stopped`).
     private func endOfLink() -> Int64? {
         resetLinkState()
         linkUp = false
@@ -633,7 +635,7 @@ public actor Session: PacketSender {
         // State first: PacketSender must read `.unavailable` before any `.linkLost`.
         setState(.waitingToReconnect(attempt: failureCount))
         failPending(.linkLost)
-        return config.reconnectDelayMs(attempt: failureCount, random: random())
+        return clock.nowMs() + config.reconnectDelayMs(attempt: failureCount, random: random())
     }
 
     /// Forgets everything tied to the current link or handshake. Leaves `linkUp`
@@ -870,7 +872,7 @@ public actor Session: PacketSender {
         probeTimerToken += 1
         let token = probeTimerToken
         probeTimer = Task { [weak self, clock] in
-            do { try await clock.sleep(forMs: due - clock.nowMs()) } catch { return }
+            do { try await clock.sleep(untilMs: due) } catch { return }
             await self?.queueProbeDue(token: token)
         }
     }
@@ -906,7 +908,7 @@ public actor Session: PacketSender {
         probeAwaitingAnswer = serial
         let due = clock.nowMs() + config.unansweredWriteExpiryMs
         probeAnswerTimer = Task { [weak self, clock] in
-            do { try await clock.sleep(forMs: due - clock.nowMs()) } catch { return }
+            do { try await clock.sleep(untilMs: due) } catch { return }
             await self?.queueProbeUnanswered(serial: serial)
         }
         let line = "queue probe at free \(freeSlots ?? 0) with \(slotWaiters.count) sender(s) waiting"
@@ -1276,10 +1278,11 @@ public actor Session: PacketSender {
     /// reason need a timer: nothing else would ever re-check them.
     private func armUnansweredExpiry() {
         guard unansweredExpiryTask == nil, !slotWaiters.isEmpty, let oldest = unanswered.first else { return }
-        let delay = max(0, oldest.sentAtMs + config.unansweredWriteExpiryMs - clock.nowMs())
+        // Absolute, fixed in this turn: a clock move before the task first runs cannot delay it.
+        let deadline = oldest.sentAtMs + config.unansweredWriteExpiryMs
         let epoch = linkEpoch
         unansweredExpiryTask = Task { [weak self, clock] in
-            do { try await clock.sleep(forMs: delay) } catch { return }
+            do { try await clock.sleep(untilMs: deadline) } catch { return }
             await self?.unansweredExpiryFired(epoch: epoch)
         }
     }

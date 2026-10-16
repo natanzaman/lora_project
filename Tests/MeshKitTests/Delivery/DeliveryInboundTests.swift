@@ -220,7 +220,7 @@ final class DeliveryReceiptBatchingTests: XCTestCase {
         let sent = await h.sentReceipts()[0]
         XCTAssertEqual(sent.batch.receipts, [Receipt(fromNode: peerB, msgId: textId(1))])
         XCTAssertEqual(sent.batch.sentAtMs, arrivedAt + 3_000)
-        XCTAssertFalse(sent.packet.wantAck)
+        XCTAssertTrue(sent.packet.wantAck, "spec 11 reference default since 0.3.0 (P4-18)")
         XCTAssertEqual(sent.packet.to, MeshKit.broadcastNode)
         XCTAssertEqual(sent.packet.hopLimit, 3)
         XCTAssertEqual(sent.packet.portNum, 256)
@@ -281,7 +281,7 @@ final class DeliveryReceiptBatchingTests: XCTestCase {
         let batches = await h.sentReceipts()
         XCTAssertEqual(batches.map(\.batch.receipts.count), [CrewCipher.maxReceipts, CrewCipher.maxReceipts, 5])
         XCTAssertEqual(batches.flatMap(\.batch.receipts).map(\.msgId), (1...25).map { textId($0) })
-        XCTAssertTrue(batches.allSatisfy { !$0.packet.wantAck })
+        XCTAssertTrue(batches.allSatisfy { $0.packet.wantAck })
         // Fresh nonce per envelope: the msgIds (nonce prefixes) all differ.
         let nonceIds = try await h.sender.sent.map { try h.open($0).msgId }
         XCTAssertEqual(Set(nonceIds).count, 3)
@@ -397,7 +397,7 @@ final class DeliveryReceiptBatchingTests: XCTestCase {
         await h.engine.stop()
     }
 
-    func testReceiptsAreNeverTrackedWithWantAck() async throws {
+    func testReceiptsGoWithWantAckButAreNeverTracked() async throws {
         let h = await readyHarness()
         for n in 1...12 { try await receive(h, n) }
         await h.parked()
@@ -405,7 +405,7 @@ final class DeliveryReceiptBatchingTests: XCTestCase {
         let ok = await eventually { await h.sentReceipts().count == 2 }
         XCTAssertTrue(ok)
         let packets = await h.sender.sent
-        XCTAssertTrue(packets.allSatisfy { $0.wantAck == false })
+        XCTAssertTrue(packets.allSatisfy { $0.wantAck }, "want_ack is the node's retransmission, not a client retry")
         // No outbound record was created for them.
         let outbound = await h.engine.outbound()
         XCTAssertTrue(outbound.isEmpty)

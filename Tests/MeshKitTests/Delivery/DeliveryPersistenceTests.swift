@@ -513,9 +513,10 @@ final class DeliveryLoopbackTests: XCTestCase {
             set { lock.lock(); defer { lock.unlock() }; droppedReceipts = newValue }
         }
 
-        /// True if this packet should be dropped (a lost receipt on the air).
+        /// True if this packet should be dropped (a lost receipt on the air). Receipts are the only
+        /// packets with slot reserve 0 (P4-11); they carry `want_ack` by default too (P4-18).
         func shouldDrop(_ packet: OutgoingPacket) -> Bool {
-            guard !packet.wantAck else { return false }
+            guard packet.slotReserve == 0 else { return false }
             lock.lock(); defer { lock.unlock() }
             if droppedReceipts > 0 { droppedReceipts -= 1; return true }
             return false

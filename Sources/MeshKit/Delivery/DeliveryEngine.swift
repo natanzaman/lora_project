@@ -60,6 +60,9 @@ public actor DeliveryEngine {
     /// stay in `pending` until the write succeeds, so `markRead` must not convert them: the read
     /// would be lost with the envelope that is already on its way (spec 11, Upgrade).
     private var inFlightReceipts: [PendingReceipt] = []
+    /// The `sender.send` task of that envelope: a refusal's hold-off cancels it, so a chunk still
+    /// waiting for a free node slot is not written inside the hold-off (spec 11, N71).
+    private var inFlightReceiptSend: Task<UInt32, Error>?
     /// False while the user has turned read receipts off (memory only; the app sets it at start and
     /// on change). No read entry is queued or sent meanwhile (spec 11, "Read receipts").
     private var sendsReads = true
@@ -923,7 +926,7 @@ public actor DeliveryEngine {
         let send = Task { try await sender.send(packet) }
         inFlightSends[msgId] = send
         let timer = Task {
-            do { try await clock.sleep(forMs: expiresAtMs - clock.nowMs()) } catch { return }
+            do { try await clock.sleep(untilMs: expiresAtMs) } catch { return }
             send.cancel()
         }
         defer {
@@ -1166,6 +1169,9 @@ public actor DeliveryEngine {
             if flushIsDue(now: clock.nowMs()) {
                 guard let me = sealingNodeNum, clock.nowMs() >= receiptBlockedUntilMs else { break }
                 if await flushChunk(myNode: me) { continue }
+                // A refusal during that write started a hold-off (and cancelled it): its end still
+                // flushes everything.
+                guard clock.nowMs() >= receiptHoldOffUntilMs else { break }
                 // The rest follows the usual timers (they are due by now) once the link allows.
                 flushAllAfterHoldOff = false
                 break
@@ -1250,6 +1256,10 @@ public actor DeliveryEngine {
             return false
         }
         guard case .ready(let nodeAfterQuery) = senderState, nodeAfterQuery == myNode else { return false }
+        // A refusal handled while the gate was asked started a hold-off (spec 11): nothing is
+        // sealed or written, and no 5 s block; its end flushes everything. No await from here to
+        // the send handle below, so a later refusal finds it to cancel.
+        guard clock.nowMs() >= receiptHoldOffUntilMs else { return false }
         // Reads may have been turned off while the gate was asked: no await up to the seal below.
         applyReadSwitch()
         let chunk = nextChunk()
@@ -1267,7 +1277,7 @@ public actor DeliveryEngine {
             let payload = try cipher.seal(.receipts(batch), fromNode: myNode)
             // From here until the write returns, `markRead` leaves these entries unconverted.
             inFlightReceipts = chunk
-            let packetId = try await sender.send(receiptsPacket(payload))
+            let packetId = try await sendReceiptsCancellably(receiptsPacket(payload))
             let now = clock.nowMs()
             let seq = recordCarried(chunk)
             emit(.receiptsSent(
@@ -1303,6 +1313,14 @@ public actor DeliveryEngine {
             removePending(chunk)
             await persist()
             return true
+        } catch is CancellationError {
+            // Cancelled by a refusal's hold-off (or the engine stopping): nothing was written and
+            // the entries stay pending. No 5 s retry: the hold-off already blocks, and at its end
+            // everything pending goes at once.
+            inFlightReceipts = []
+            sendsInFlight -= 1
+            if sendsInFlight == 0 { earlyResults.removeAll() }
+            return false
         } catch {
             inFlightReceipts = []
             sendsInFlight -= 1
@@ -1310,6 +1328,19 @@ public actor DeliveryEngine {
             receiptBlockedUntilMs = clock.nowMs() + config.sendErrorRetryDelayMs
             return false
         }
+    }
+
+    /// `sender.send` in a child task that `restore` cancels when a hold-off starts (as
+    /// `sendUntilExpiry` does for texts): a cancelled send writes nothing and throws
+    /// `CancellationError`; one that already wrote returns its packet id as usual.
+    private func sendReceiptsCancellably(_ packet: OutgoingPacket) async throws -> UInt32 {
+        let sender = self.sender
+        let send = Task { try await sender.send(packet) }
+        inFlightReceiptSend = send
+        // Only this send's handle: a flush started by `start()` while `stop()` waited for this one
+        // may have set its own since, and a refusal must still cancel that one.
+        defer { if inFlightReceiptSend == send { inFlightReceiptSend = nil } }
+        return try await withTaskCancellationHandler { try await send.value } onCancel: { send.cancel() }
     }
 
     /// Removes exactly the entries that went out (one per pair and kind): a read entry queued
@@ -1424,6 +1455,8 @@ public actor DeliveryEngine {
         repeats.removeAll { $0.seq == refused.seq }
         receiptHoldOffUntilMs = max(receiptHoldOffUntilMs, now + config.rejectedDelayMs(random: random()))
         flushAllAfterHoldOff = true
+        // A chunk still waiting inside `sender.send` must not be written inside the hold-off.
+        inFlightReceiptSend?.cancel()
         emit(.receiptsRequeued(packetId: refused.packetId, receipts: receipts, reads: reads))
         if receipts + reads > 0 { await persist() }
         flushSignal.signal()
@@ -1496,9 +1529,8 @@ public actor DeliveryEngine {
             group.addTask { await signal.wait() }
             if let deadline {
                 group.addTask {
-                    // Re-read the clock here: the child may start a moment after the check above.
-                    let ms = deadline - clock.nowMs()
-                    if ms > 0 { try? await clock.sleep(forMs: ms) }
+                    // Absolute: a clock move after the check above cannot make the wake late.
+                    try? await clock.sleep(untilMs: deadline)
                 }
             }
             await group.next()

@@ -29,8 +29,27 @@ final class ManualClock: MeshClock, @unchecked Sendable {
     }
 
     func nowMs() -> Int64 {
+        let rank = Self.rank
         lock.lock(); defer { lock.unlock() }
+        fireTouchJump(rank: rank)
         return now
+    }
+
+    /// One-shot jump armed by `jumpAtFirstTouch`.
+    private var touchJump: (rank: Int, ms: Int64)?
+
+    /// One-shot: the first `nowMs()` read or `sleep` call made by a task whose `ManualClock.rank`
+    /// is `rank` first moves time forward by `ms`, waking nobody. It stands for a test's `advance`
+    /// that lands before a timer task (started under that rank) first touches the clock.
+    func jumpAtFirstTouch(byMs ms: Int64, rank: Int) {
+        lock.withLock { touchJump = (rank, ms) }
+    }
+
+    /// Call with the lock held.
+    private func fireTouchJump(rank: Int) {
+        guard let jump = touchJump, jump.rank == rank else { return }
+        touchJump = nil
+        now += jump.ms
     }
 
     /// Number of tasks currently suspended in `sleep`.
@@ -50,6 +69,12 @@ final class ManualClock: MeshClock, @unchecked Sendable {
     func hasSleeper(at deadline: Int64, after registration: Int = 0) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return sleepers.contains { $0.deadline == deadline && $0.id > registration }
+    }
+
+    /// Polls until a task is parked from a `sleep` call made after `registrations` read `registration`.
+    @discardableResult
+    func waitForSleeper(after registration: Int) async -> Bool {
+        await eventually { self.hasSleeper(after: registration) }
     }
 
     /// Whether a task is parked from a `sleep` call made after `registrations` read `registration`.
@@ -105,8 +130,62 @@ final class ManualClock: MeshClock, @unchecked Sendable {
         now = max(now, ms)
     }
 
+    /// One-shot hook run at the start of the next `sleep` call, before it registers: it stands
+    /// for whatever happens between the caller's last clock read and its sleep (a clock move, or
+    /// a test's `advance` that lands first). Set it with `beforeNextSleep(_:)`.
+    private var sleepHook: (@Sendable () async -> Void)?
+
+    /// Runs `hook` once, at the start of the next `sleep(forMs:)` or `sleep(untilMs:)`.
+    func beforeNextSleep(_ hook: @escaping @Sendable () async -> Void) {
+        lock.withLock { sleepHook = hook }
+    }
+
+    /// Jumps left for `jumpBeforeEachSleep`, and their size.
+    private var sleepJumps: (count: Int, ms: Int64)?
+
+    /// The next `count` `sleep` calls each first move time forward by `ms`, waking nobody, before
+    /// they register. Counted under the lock, so sleeps that start together each get one (a chain
+    /// of `beforeNextSleep` hooks would let a concurrent sleep slip between two of them).
+    func jumpBeforeEachSleep(count: Int, byMs ms: Int64) {
+        lock.withLock { sleepJumps = count > 0 ? (count, ms) : nil }
+    }
+
+    private func runSleepHook() async {
+        let rank = Self.rank
+        lock.withLock {
+            fireTouchJump(rank: rank)
+            if let jump = sleepJumps {
+                now += jump.ms
+                sleepJumps = jump.count > 1 ? (jump.count - 1, jump.ms) : nil
+            }
+        }
+        let hook: (@Sendable () async -> Void)? = lock.withLock {
+            defer { sleepHook = nil }
+            return sleepHook
+        }
+        await hook?()
+    }
+
+    /// A sleep that registers nothing returns before the hooks: a one-shot hook or jump is for
+    /// the next sleep that actually waits.
     func sleep(forMs ms: Int64) async throws {
         if ms <= 0 { return }
+        await runSleepHook()
+        // Relative: the deadline is `now + ms` with `now` read when the sleeper registers.
+        try await register { now in now + ms }
+    }
+
+    func sleep(untilMs deadline: Int64) async throws {
+        // Read without firing `jumpAtFirstTouch`: an already-due sleep is not a touch.
+        if deadline <= lock.withLock({ now }) { return }
+        await runSleepHook()
+        // Absolute: registered at exactly `deadline`, or no wait when it is already due.
+        try await register { now in deadline > now ? deadline : nil }
+    }
+
+    /// Parks the caller at `deadline(now)`, `now` read under the lock as it registers; a nil
+    /// deadline returns at once.
+    private func register(_ deadline: @escaping (Int64) -> Int64?) async throws {
         let rank = Self.rank
         let id: Int = {
             lock.lock(); defer { lock.unlock() }
@@ -121,7 +200,12 @@ final class ManualClock: MeshClock, @unchecked Sendable {
                     c.resume(throwing: CancellationError())
                     return
                 }
-                sleepers.append(Sleeper(id: id, deadline: now + ms, rank: rank, continuation: c))
+                guard let at = deadline(now) else {
+                    lock.unlock()
+                    c.resume()
+                    return
+                }
+                sleepers.append(Sleeper(id: id, deadline: at, rank: rank, continuation: c))
                 lock.unlock()
             }
         } onCancel: {

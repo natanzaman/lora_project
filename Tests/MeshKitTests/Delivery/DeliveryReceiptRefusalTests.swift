@@ -463,6 +463,143 @@ final class DeliveryReceiptRefusalTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// N71: the second chunk of a flush, still waiting inside `sender.send` for a free node slot
+    /// when the first chunk is refused, is cancelled by the hold-off: nothing is written inside it
+    /// (spec 11), its entries stay pending, and both chunks' entries go out together at its end.
+    func testAChunkWaitingForASlotWhenTheFirstIsRefusedIsNotWrittenInsideTheHoldOff() async throws {
+        try await assertAWaitingChunkIsHeldThroughTheHoldOff(config: DeliveryHarness.quietConfig)
+    }
+
+    /// Exit review M5: the same with a 2 s hold-off, shorter than the 5 s retry block a failed
+    /// write sets. A cancelled send must not set that block, or everything would go out 5 s after
+    /// the cancel instead of at the end of the hold-off.
+    func testAChunkCancelledByAShortHoldOffGoesOutAtItsEndNotAfterTheRetryBlock() async throws {
+        var config = DeliveryHarness.quietConfig
+        config.rejectedRetryDelayMs = 2_000
+        config.jitterFraction = 0
+        XCTAssertLessThan(config.rejectedDelayMs(random: 0.5), config.sendErrorRetryDelayMs)
+        try await assertAWaitingChunkIsHeldThroughTheHoldOff(config: config)
+    }
+
+    private func assertAWaitingChunkIsHeldThroughTheHoldOff(config: DeliveryConfig) async throws {
+        let h = await readyHarness(config: config)
+        await h.sender.setSlotWait(afterWrites: 1)  // the first envelope takes the last free slot
+        for n in 1...12 {
+            try await receive(h, n)
+            await h.advance(1)  // distinct ages, so "oldest first" fixes the order
+        }
+        await h.parked()
+        await h.advance(h.config.receiptDebounceMs)
+        let firstWritten = await eventually { await self.envelopes(h).count == 1 }
+        XCTAssertTrue(firstWritten)
+        let secondWaiting = await eventually { await h.sender.slotWaitCount == 1 }
+        XCTAssertTrue(secondWaiting, "the second chunk is not waiting for a slot")
+        let refused = try unwrapped(await envelopes(h).first)
+        XCTAssertEqual(refused.batch.receipts, (1...10).map(pair))
+
+        await refuse(h, refused.id)
+        let cancelled = await eventually { await h.sender.slotWaitCount == 0 }
+        XCTAssertTrue(cancelled, "the waiting send was not cancelled by the hold-off")
+        let owed = await eventually { await self.pending(h).count == 12 }
+        XCTAssertTrue(owed, "the 10 refused and the 2 unsent entries are not all pending")
+        // The node has room again, but the hold-off still holds.
+        await h.sender.setSlotWait(afterWrites: nil)
+        await h.parked()
+        await h.advance(h.config.rejectedDelayMs(random: 0.5) - 1)
+        await h.settle()
+        let held = await envelopes(h).count
+        XCTAssertEqual(held, 1, "a receipts envelope was written inside the hold-off")
+        let waiting = await pending(h).map(\.msgId)
+        XCTAssertEqual(waiting, (1...12).map(textId), "every entry still pending, oldest first")
+
+        await h.advance(1)
+        let sent = await eventually { await self.envelopes(h).count == 3 }
+        XCTAssertTrue(sent, "not everything went out at the end of the hold-off")
+        let batches = await envelopes(h).dropFirst().map(\.batch.receipts)
+        XCTAssertEqual(batches, [(1...10).map(pair), [pair(11), pair(12)]])
+        let drained = await eventually { await self.pending(h).isEmpty }
+        XCTAssertTrue(drained)
+        await h.engine.stop()
+    }
+
+    /// Exit review F1 (N71 through the gate query): the second chunk's gate query is still pending
+    /// when the first chunk is refused. The engine is free during that query, so the refusal's
+    /// hold-off starts before the chunk is sealed: nothing may be written inside it (spec 11).
+    func testAChunkWhoseGateQueryIsPendingWhenTheFirstIsRefusedIsNotWrittenInsideTheHoldOff() async throws {
+        let h = await readyHarness()
+        await h.sender.holdRefusalQueries(after: 1)  // the first chunk's query is answered, the second waits
+        for n in 1...12 {
+            try await receive(h, n)
+            await h.advance(1)  // distinct ages, so "oldest first" fixes the order
+        }
+        await h.parked()
+        await h.advance(h.config.receiptDebounceMs)
+        let firstWritten = await eventually { await self.envelopes(h).count == 1 }
+        XCTAssertTrue(firstWritten)
+        let queryHeld = await eventually { await h.sender.heldQueryCount == 1 }
+        XCTAssertTrue(queryHeld, "the second chunk's gate query is not pending")
+        let refused = try unwrapped(await envelopes(h).first)
+        XCTAssertEqual(refused.batch.receipts, (1...10).map(pair))
+
+        await refuse(h, refused.id)
+        let owed = await eventually { await self.pending(h).count == 12 }
+        XCTAssertTrue(owed, "the 10 refused and the 2 unsent entries are not all pending")
+        await h.sender.releaseRefusalQueries()
+        await h.settle()
+        await h.parked()
+        let early = await envelopes(h).count
+        XCTAssertEqual(early, 1, "the chunk was sealed and written inside the hold-off")
+        await h.advance(h.config.rejectedDelayMs(random: 0.5) - 1)
+        await h.settle()
+        let held = await envelopes(h).count
+        XCTAssertEqual(held, 1, "a receipts envelope was written inside the hold-off")
+        let waiting = await pending(h).map(\.msgId)
+        XCTAssertEqual(waiting, (1...12).map(textId), "every entry still pending, oldest first")
+
+        await h.advance(1)
+        let sent = await eventually { await self.envelopes(h).count == 3 }
+        XCTAssertTrue(sent, "not everything went out at the end of the hold-off")
+        let batches = await envelopes(h).dropFirst().map(\.batch.receipts)
+        XCTAssertEqual(batches, [(1...10).map(pair), [pair(11), pair(12)]])
+        let drained = await eventually { await self.pending(h).isEmpty }
+        XCTAssertTrue(drained)
+        await h.engine.stop()
+    }
+
+    /// Exit review M1: `start()` while `stop()` still waits for the old flush lets two receipts
+    /// sends overlap. The old one returning must not clear the new one's handle, or a refusal
+    /// could not cancel the new one (N71 again).
+    func testARefusalCancelsTheSendOfAFlushStartedWhileTheOldFlushWasStopping() async throws {
+        let h = await readyHarness()
+        try await receive(h, 1)
+        await h.sender.setHold(true)  // the first envelope is written, then its send waits
+        await h.parked()
+        await h.advance(h.config.receiptDebounceMs)
+        let held = await eventually { await h.sender.heldCount == 1 }
+        XCTAssertTrue(held, "the first send is not held")
+        await h.sender.setSlotWait(afterWrites: 1)  // the next send waits for a slot, unwritten
+
+        let stopping = Task { await h.engine.stop() }
+        // stop() cancelled the old flush (its held send saw it) and now waits for it to end.
+        let stopBegun = await eventually { await h.sender.cancelledHolds == 1 }
+        XCTAssertTrue(stopBegun, "stop() did not cancel the held send")
+        await h.engine.start()
+        let overlapping = await eventually { await h.sender.slotWaitCount == 1 }
+        XCTAssertTrue(overlapping, "the restarted flush's send is not waiting for a slot")
+        await h.sender.setHold(false)  // the old send returns and the old flush ends
+        await stopping.value
+
+        let first = try unwrapped(await envelopes(h).first)
+        XCTAssertEqual(first.batch.receipts, [pair(1)])
+        await refuse(h, first.id)
+        let cancelled = await eventually { await h.sender.slotWaitCount == 0 }
+        XCTAssertTrue(cancelled, "the refusal's hold-off did not cancel the restarted flush's send")
+        let written = await envelopes(h).count
+        XCTAssertEqual(written, 1)
+        await h.sender.setSlotWait(afterWrites: nil)
+        await h.engine.stop()
+    }
+
     func testARestoredReceiptAndThePendingReadOfItsPairGoInOneEnvelope() async throws {
         let h = await readyHarness()
         let receivedAt = h.clock.nowMs()
