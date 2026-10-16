@@ -312,11 +312,14 @@ public struct DeliveryConfig: Sendable, Equatable {
     /// the connection that wrote it (spec 11: at least 15 s).
     public var receiptResultWaitMs: Int64 = 15_000
 
-    // Receipt experiment knobs (P4-9; the bench picks the default, until then today's behaviour)
+    /// `want_ack` on receipts envelopes: the spec 11 reference default since 0.3.0 (P4-18), so the
+    /// node retransmits a receipt no neighbour is heard relaying. `false` is the pre-0.3.0 behaviour
+    /// and the fallback if a busy channel shows receipt airtime trouble (festival load UNTESTED).
+    public var receiptWantAck = true
+
+    // Receipt experiment knobs (P4-9; the 4c bench kept these at today's behaviour)
     /// A uniform 0...this added to each flush due time (the 10 s cap included); 0 is off.
     public var receiptJitterMs: Int64 = 0
-    /// `want_ack` on receipts envelopes (spec 11 reference: false).
-    public var receiptWantAck = false
     /// When set, each receipts envelope's receipt entries go out once more this long after it was
     /// handed to the node, freshly sealed and never tracked or repeated again; dropped if the link is
     /// down or was replaced by then, or if later envelopes already carried all of them. Read entries

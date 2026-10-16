@@ -463,6 +463,50 @@ final class DeliveryReceiptRefusalTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// N71: the second chunk of a flush, still waiting inside `sender.send` for a free node slot
+    /// when the first chunk is refused, is cancelled by the hold-off: nothing is written inside it
+    /// (spec 11), its entries stay pending, and both chunks' entries go out together at its end.
+    func testAChunkWaitingForASlotWhenTheFirstIsRefusedIsNotWrittenInsideTheHoldOff() async throws {
+        let h = await readyHarness()
+        await h.sender.setSlotWait(afterWrites: 1)  // the first envelope takes the last free slot
+        for n in 1...12 {
+            try await receive(h, n)
+            await h.advance(1)  // distinct ages, so "oldest first" fixes the order
+        }
+        await h.parked()
+        await h.advance(h.config.receiptDebounceMs)
+        let firstWritten = await eventually { await self.envelopes(h).count == 1 }
+        XCTAssertTrue(firstWritten)
+        let secondWaiting = await eventually { await h.sender.slotWaitCount == 1 }
+        XCTAssertTrue(secondWaiting, "the second chunk is not waiting for a slot")
+        let refused = try unwrapped(await envelopes(h).first)
+        XCTAssertEqual(refused.batch.receipts, (1...10).map(pair))
+
+        await refuse(h, refused.id)
+        let cancelled = await eventually { await h.sender.slotWaitCount == 0 }
+        XCTAssertTrue(cancelled, "the waiting send was not cancelled by the hold-off")
+        let owed = await eventually { await self.pending(h).count == 12 }
+        XCTAssertTrue(owed, "the 10 refused and the 2 unsent entries are not all pending")
+        // The node has room again, but the hold-off still holds.
+        await h.sender.setSlotWait(afterWrites: nil)
+        await h.parked()
+        await h.advance(h.config.rejectedDelayMs(random: 0.5) - 1)
+        await h.settle()
+        let held = await envelopes(h).count
+        XCTAssertEqual(held, 1, "a receipts envelope was written inside the hold-off")
+        let waiting = await pending(h).map(\.msgId)
+        XCTAssertEqual(waiting, (1...12).map(textId), "every entry still pending, oldest first")
+
+        await h.advance(1)
+        let sent = await eventually { await self.envelopes(h).count == 3 }
+        XCTAssertTrue(sent, "not everything went out at the end of the hold-off")
+        let batches = await envelopes(h).dropFirst().map(\.batch.receipts)
+        XCTAssertEqual(batches, [(1...10).map(pair), [pair(11), pair(12)]])
+        let drained = await eventually { await self.pending(h).isEmpty }
+        XCTAssertTrue(drained)
+        await h.engine.stop()
+    }
+
     func testARestoredReceiptAndThePendingReadOfItsPairGoInOneEnvelope() async throws {
         let h = await readyHarness()
         let receivedAt = h.clock.nowMs()

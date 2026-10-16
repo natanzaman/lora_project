@@ -27,17 +27,18 @@ struct NodesOptions: Equatable {
     var json = false
 }
 
-/// Development-only receipt knobs (P4-9) for the engine a crew-mode command runs. nil/false: the
+/// Development-only receipt knobs (P4-9) for the engine a crew-mode command runs. nil: the
 /// `DeliveryConfig` defaults.
 struct CLIReceiptKnobs: Equatable {
     var jitterMs: Int64?
-    var wantAck = false
+    /// `--receipt-want-ack` (true) or `--receipt-no-want-ack` (false); the default is on (P4-18).
+    var wantAck: Bool?
     var repeatAfterMs: Int64?
     var priority: OutgoingPriority?
 
     func apply(to config: inout DeliveryConfig) {
         if let jitterMs { config.receiptJitterMs = jitterMs }
-        if wantAck { config.receiptWantAck = true }
+        if let wantAck { config.receiptWantAck = wantAck }
         if let repeatAfterMs { config.receiptRepeatAfterMs = repeatAfterMs }
         if let priority { config.receiptPriority = priority }
     }
@@ -489,7 +490,7 @@ enum CLIArguments {
     }
 
     static let receiptKnobValues = ["--receipt-jitter-ms", "--receipt-repeat-after-ms", "--receipt-priority"]
-    static let receiptKnobBools = ["--receipt-want-ack"]
+    static let receiptKnobBools = ["--receipt-want-ack", "--receipt-no-want-ack"]
     static let receiptKnobWarning =
         "warning: --receipt-* flags are development/bench knobs: they change how receipts go on the air and are not the shipped behaviour."
 
@@ -508,8 +509,11 @@ enum CLIArguments {
         knobs.jitterMs = try milliseconds("--receipt-jitter-ms")
         // 0 means off, as in the app (-ReceiptRepeatAfterMs 0): no repeat, not "repeat now".
         if let ms = try milliseconds("--receipt-repeat-after-ms"), ms > 0 { knobs.repeatAfterMs = ms }
-        if parsed.bools.contains("--receipt-want-ack") {
-            knobs.wantAck = true
+        let ackOn = parsed.bools.contains("--receipt-want-ack")
+        let ackOff = parsed.bools.contains("--receipt-no-want-ack")
+        if ackOn, ackOff { throw CLIUsageError("pass --receipt-want-ack or --receipt-no-want-ack, not both") }
+        if ackOn || ackOff {
+            knobs.wantAck = ackOn
             used = true
         }
         if let text = parsed.values["--receipt-priority"] {
@@ -730,11 +734,12 @@ enum CLIUsage {
 
         Crew link options:
           --crew-file PATH|-         Read the crew link (festymesh://join?...) from a file or stdin.
-          --receipt-jitter-ms N | --receipt-want-ack | --receipt-repeat-after-ms N |
-          --receipt-priority default|reliable|high
+          --receipt-jitter-ms N | --receipt-want-ack | --receipt-no-want-ack |
+          --receipt-repeat-after-ms N | --receipt-priority default|reliable|high
                                      Development only (warn; send-text and watch, need --crew-file): the
                                      receipt knobs of DeliveryConfig (jitter before a receipt goes out,
-                                     want_ack on it, one repeat N ms after, the node's transmit priority).
+                                     want_ack on or off (default on), one repeat N ms after, the node's
+                                     transmit priority).
                                      --receipt-repeat-after-ms 0 means no repeat, as in the app.
                                      Unset: the shipped defaults.
           --crew "<festymesh://...>" Development only: the key ends up in ps and shell history (warns).

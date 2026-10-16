@@ -659,7 +659,7 @@ final class CLIEndToEndTests: XCTestCase {
         }
         XCTAssertTrue(receiptSent, "no receipt reached the node")
         let packet = try XCTUnwrap(d.node.packetsReceived.first { $0.decoded.portnum == .privateApp })
-        XCTAssertFalse(packet.wantAck)
+        XCTAssertTrue(packet.wantAck, "receipts go with want_ack by default (P4-18)")
         let opened = try cipher.open(packet.decoded.payload, fromNode: Fixtures.ownNodeNum)
         guard case .receipts(let batch) = opened.body else { return XCTFail("not a receipt: \(opened.body)") }
         XCTAssertEqual(batch.receipts, [Receipt(fromNode: friend, msgId: textMsgId)])

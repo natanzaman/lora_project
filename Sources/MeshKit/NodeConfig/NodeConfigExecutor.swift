@@ -982,7 +982,9 @@ public actor NodeConfigExecutor {
             let session = self.session
             let sender = Task { try await session.send(packet, expectingNode: node, isDiscardReboot: true) }
             let cutoff = Task { [clock] in
-                do { try await clock.sleep(forMs: max(1, deadline - clock.nowMs())) } catch { return }
+                // At `deadline`; one already past still gives the send 1 ms (the floor this timer
+                // always had), so the clock is read again only for that case.
+                do { try await clock.sleep(untilMs: max(deadline, clock.nowMs() + 1)) } catch { return }
                 sender.cancel()
             }
             let sent: Result<UInt32, Error>
@@ -1671,10 +1673,7 @@ public actor NodeConfigExecutor {
         holdTimer = nil
         guard let until else { return }
         let task = Task { [weak self, clock] in
-            let wait = until - clock.nowMs()
-            if wait > 0 {
-                do { try await clock.sleep(forMs: wait) } catch { return }
-            }
+            do { try await clock.sleep(untilMs: until) } catch { return }
             await self?.holdTimerFired(until)
         }
         holdTimer = (until, task)
@@ -1850,7 +1849,7 @@ final class NodeConfigWatcher: @unchecked Sendable {
                     // in between must not push the timeout out.
                     let until = clock.nowMs() + timeoutMs
                     let timer = Task { [weak self, clock] in
-                        do { try await clock.sleep(forMs: until - clock.nowMs()) } catch { return }
+                        do { try await clock.sleep(untilMs: until) } catch { return }
                         self?.expire(waiterId)
                     }
                     waiters[waiterId] = Waiter(check: { check($0) }, continuation: continuation, timer: timer)

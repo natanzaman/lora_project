@@ -25,6 +25,12 @@ actor DeliveryFakeSender: PacketSender {
     private var heldWrites: [CheckedContinuation<Void, Never>] = []
     /// Writes currently suspended by `setHold(true)`.
     private(set) var heldCount = 0
+    /// Once this many packets were written, later sends wait for a free node slot before writing.
+    private var slotWaitAfterWrites: Int?
+    private var slotWaiters: [Int: CheckedContinuation<Void, Error>] = [:]
+    private var nextSlotWaiter = 0
+    /// Sends currently waiting for a slot (`setSlotWait(afterWrites:)`).
+    var slotWaitCount: Int { slotWaiters.count }
 
     init(state: PacketSenderState = .unavailable) {
         self.state = state
@@ -64,6 +70,22 @@ actor DeliveryFakeSender: PacketSender {
         }
     }
 
+    /// Like the session waiting for a free node slot: once `afterWrites` packets were written, a
+    /// send waits before writing anything; a cancelled wait writes nothing and throws
+    /// `CancellationError`. nil frees the slots: the waiting sends write and return.
+    func setSlotWait(afterWrites: Int?) {
+        slotWaitAfterWrites = afterWrites
+        if afterWrites == nil {
+            let waiting = slotWaiters.values
+            slotWaiters = [:]
+            for c in waiting { c.resume() }
+        }
+    }
+
+    private func cancelSlotWait(_ id: Int) {
+        slotWaiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
+    }
+
     func setOnSend(_ handler: (@Sendable (OutgoingPacket) -> Void)?) { onSend = handler }
 
     func emit(_ outcome: PacketOutcome, packetId: UInt32) {
@@ -87,6 +109,18 @@ actor DeliveryFakeSender: PacketSender {
         if let failure = gate ?? failure {
             failedSends += 1
             throw failure
+        }
+        if let after = slotWaitAfterWrites, sent.count >= after {
+            let waiter = nextSlotWaiter
+            nextSlotWaiter += 1
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled { return c.resume(throwing: CancellationError()) }
+                    slotWaiters[waiter] = c
+                }
+            } onCancel: {
+                Task { await self.cancelSlotWait(waiter) }
+            }
         }
         let id = nextId
         nextId += 1

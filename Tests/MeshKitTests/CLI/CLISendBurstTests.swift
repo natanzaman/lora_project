@@ -488,6 +488,41 @@ final class CLISendBurstTests: XCTestCase {
             XCTAssertThrowsError(try CLIArguments.parse(["send-text", "hi", "--crew-file", file] + bad, warnings: &warnings).get(), "\(bad)")
         }
         XCTAssertThrowsError(try CLIArguments.parse(["watch", "--receipt-want-ack"], warnings: &warnings).get())
+        XCTAssertThrowsError(try CLIArguments.parse(["watch", "--receipt-no-want-ack"], warnings: &warnings).get())
+    }
+
+    func testReceiptNoWantAckTurnsTheDefaultOff() throws {
+        var warnings: [String] = []
+        let file = try crewFile()
+        let parsed = try CLIArguments.parse(
+            ["watch", "--crew-file", file, "--receipt-no-want-ack"], warnings: &warnings).get()
+        guard case .watch(let w) = parsed else { return XCTFail("\(parsed)") }
+        XCTAssertEqual(w.receiptKnobs.wantAck, false)
+        XCTAssertFalse(w.receiptKnobs.config.receiptWantAck)
+        XCTAssertEqual(warnings, [CLIArguments.receiptKnobWarning])
+
+        // --receipt-want-ack sets the (already on) default explicitly; absent leaves it unset.
+        let on = try CLIArguments.parse(
+            ["send-text", "hi", "--crew-file", file, "--receipt-want-ack"], warnings: &warnings).get()
+        guard case .sendText(let o) = on else { return XCTFail("\(on)") }
+        XCTAssertEqual(o.receiptKnobs.wantAck, true)
+        XCTAssertTrue(o.receiptKnobs.config.receiptWantAck)
+        let plain = try CLIArguments.parse(["send-text", "hi", "--crew-file", file], warnings: &warnings).get()
+        guard case .sendText(let p) = plain else { return XCTFail("\(plain)") }
+        XCTAssertNil(p.receiptKnobs.wantAck)
+        XCTAssertTrue(p.receiptKnobs.config.receiptWantAck)
+    }
+
+    func testReceiptWantAckAndNoWantAckTogetherAreAUsageError() throws {
+        var warnings: [String] = []
+        let file = try crewFile()
+        for command in [["send-text", "hi"], ["watch"]] {
+            XCTAssertThrowsError(try CLIArguments.parse(
+                command + ["--crew-file", file, "--receipt-want-ack", "--receipt-no-want-ack"], warnings: &warnings).get()
+            ) { error in
+                XCTAssertTrue("\(error)".contains("not both"), "\(error)")
+            }
+        }
     }
 
     // MARK: Phase 4c A2: the packet log tail

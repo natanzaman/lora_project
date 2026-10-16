@@ -169,7 +169,7 @@ enum CLISendTextCommand {
                 if waitAckMs > 0 {
                     // The ack window closes on its own: no event arrives to say so.
                     group.addTask {
-                        do { try await clock.sleep(forMs: waitAckMs - (clock.nowMs() - sentAtMs)) } catch { return }
+                        do { try await clock.sleep(untilMs: sentAtMs + waitAckMs) } catch { return }
                         if box.value.handed { return }
                         // Not handed over yet: the hand-off wait (the race deadline) still rules.
                         while !Task.isCancelled {

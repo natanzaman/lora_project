@@ -52,10 +52,10 @@ final class DeliveryReceiptKnobTests: XCTestCase {
 
     // MARK: Defaults
 
-    func testEveryKnobDefaultsToTodaysBehaviour() {
+    func testEveryKnobDefaultsToTheShippedBehaviour() {
         let config = DeliveryConfig()
         XCTAssertEqual(config.receiptJitterMs, 0)
-        XCTAssertFalse(config.receiptWantAck)
+        XCTAssertTrue(config.receiptWantAck, "spec 11 reference default since 0.3.0 (P4-18)")
         XCTAssertNil(config.receiptRepeatAfterMs)
         XCTAssertNil(config.receiptPriority)
         XCTAssertEqual(config.receiptResultWaitMs, 15_000)
@@ -64,7 +64,7 @@ final class DeliveryReceiptKnobTests: XCTestCase {
         XCTAssertNil(OutgoingPacket(payload: Data()).priority)
     }
 
-    func testByDefaultAReceiptGoesWithoutWantAckOrPriorityAndOnTheThreeSecondDebounce() async throws {
+    func testByDefaultAReceiptGoesWithWantAckWithoutPriorityAndOnTheThreeSecondDebounce() async throws {
         let h = await readyHarness()
         try await receive(h, 1)
         await h.parked()
@@ -76,7 +76,7 @@ final class DeliveryReceiptKnobTests: XCTestCase {
         let sent = await eventually { await self.envelopes(h).count == 1 }
         XCTAssertTrue(sent)
         let packet = try unwrapped(await envelopes(h).first?.packet)
-        XCTAssertFalse(packet.wantAck)
+        XCTAssertTrue(packet.wantAck, "a default DeliveryConfig writes receipts with want_ack (P4-18)")
         XCTAssertNil(packet.priority)
         XCTAssertEqual(packet.slotReserve, 0)
         await h.advance(120_000)

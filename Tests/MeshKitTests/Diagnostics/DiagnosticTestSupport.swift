@@ -74,6 +74,7 @@ final class SettableWallClock: MeshClock, @unchecked Sendable {
     func nowMs() -> Int64 { lock.withLock { ms } }
     func set(_ new: Int64) { lock.withLock { ms = new } }
     func sleep(forMs ms: Int64) async throws { try await Task.sleep(nanoseconds: UInt64(max(0, ms)) * 1_000_000) }
+    func sleep(untilMs deadline: Int64) async throws { try await sleep(forMs: deadline - nowMs()) }
 }
 
 /// An in-memory store whose `append` and `replace` wait for `release()` once `holdWrites()` was called.
