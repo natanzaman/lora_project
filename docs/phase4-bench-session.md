@@ -187,3 +187,175 @@ Things the festy app and the MeshKit integration need to know or carry over, fro
 - B1 is a hypothesis from log timing; the code path is not read yet.
 - `packet.rejected.32` meaning (queue full) is UNVERIFIED.
 - F1(b) phone-side delivered times; F2, F3, F8, F13, F4 not run yet.
+
+## 4c bench (R1 to R5)
+
+Plan: `docs/briefs/phase4c-plan.md` section 6. Build: main `36fb0ee` (code as `efedf11`): meshctl rebuilt into `.build-orch/debug/meshctl` at 18:0x, app built Debug into `.build-xcode` and installed on Jewsy 18:18:20 (over the old a857d77 app; crew and pairing kept). Raw output and scripts: `~/lora_hw_private/phase4c/` (`run-tx.sh` per run: fresh state dir, `--no-resume`, `--log-packets`, `nodes --json` before and after, delivery snapshots every 60 s; started by the user from the Terminal tab with `nohup`). Node A `cefe` on battery next to Jewsy (101 % at the start), node B `5e95` on USB to the Mac. Knobs on the phone by `devicectl device process launch ... -- -Receipt…` (the `--` is needed, or devicectl takes `-R…` as its own option); the app prints the active knobs only to the console, so the phone log does not record them.
+
+**Conditions differ from 4b:** evening, channel utilization 14 to 21 % on A and 11 to 14 % on B (4b: 20 to 60 %), B's NodeDB holds only A and B. Results below are for a quieter channel than the one B12 was measured on. Correction (chat 2): A's own `nodeStats` in the phone log (about one per 1 to 2 min) read 12 to 33 % during R1 (median 23.7 %) and 10 to 31 % during arm (b) (median 20.9 %); B's NodeDB copy of A's value, used above, is sampled only twice and lags. Per-arm figures below use the phone's `nodeStats` for A.
+
+Decisions (user, 2026-10-15): R1 also serves as R2 arm (a) (both baseline, 12 texts one per 60 s, phone locked); every R2 arm runs with the phone locked; jitter arm `-ReceiptJitterMs 9000` (0 to 9 s on top of the 3 s debounce).
+
+### R1 diagnosis = R2 arm (a), baseline (18:58:22 to 19:10:23)
+
+`run-tx.sh r1 12 60 600`; phone launched 18:18:20 with no knobs, locked next to A. Join: `tools/field_report.py --meshctl r1/send.jsonl --meshctl-packets r1/packets.jsonl` on the phone log pulled 19:12 (`jewsy-r1/`).
+
+| # | B queued | heard after (s) | delivered after (s) | attempts |
+| --- | --- | --- | --- | --- |
+| 1 | 18:58:23 | 2.2 | 12.2 | 1 |
+| 2 | 18:59:27 | 17.3 | 34.5 | 2 |
+| 3 | 19:00:27 | 84.1 | 87.9 | 3 |
+| 4 | 19:01:27 | 5.0 | 8.6 | 1 |
+| 5 | 19:02:27 | 14.1 | 43.1 | 2 |
+| 6 | 19:03:27 | 38.4 | 39.4 | 2 |
+| 7 | 19:04:27 | 6.4 | 11.0 | 1 |
+| 8 | 19:05:27 | 8.3 | 14.0 | 1 |
+| 9 | 19:06:27 | 7.1 | 9.7 | 1 |
+| 10 | 19:07:27 | 7.3 | 25.7 | 2 |
+| 11 | 19:08:25 | 4.3 | 5.5 | 1 |
+| 12 | 19:09:27 | 6.3 | 14.2 | 1 |
+
+- **B: 12 of 12 delivered**, 7 on attempt 1 (first receipt), 8 within 30 s; 18 attempts in all. Median heard 7.1 s, median delivered 14.0 s, max 87.9 s.
+- **Receipt join: phone sent 14 envelopes (14 receipt entries, 0 reads, 0 repeats); B heard 14, applied 14, never heard 0.** No envelope heard and not applied, so no B-side bug (plan's stop rule not triggered). No receipt envelope was lost on the air in this run.
+- Phone: 14 crew-port packets from B logged (hops 0: 12, 1: 2) for B's 18 attempts, so about 4 text transmissions B to A did not reach the phone (count from the phone's link-quality lines; not traced per attempt). The 5 retried texts point at lost text copies, or a receipt that came after B's retry was due, not at lost receipts. TX queue lowest 11 free, no `packet.failed`, no refusals, no probes. A: channel utilization 15.4 % before, 21.0 % after; B 14.0 % / 11.3 %.
+- **Reading for B12:** at 15 to 21 % utilization the receipt leg lost 0 of 14 (4b F2b at 20 to 60 %: about 2 of 3 lost). The loss looks load-dependent; this bench cannot reproduce 4b's load, so the arm comparison below measures a quiet channel.
+
+### R2 arm (b), jitter 0 to 9 s (19:12:57 to 19:24:57)
+
+`run-tx.sh r2b 12 60 600`; phone relaunched 19:12:33 with `-ReceiptJitterMs 9000`, locked next to A. Phone log pulled 19:31:10 (`jewsy-r2b/`), join with `--since 2026-10-15T19:12:30 --until 2026-10-15T19:26:00` (output `r2b/field_report.txt`).
+
+| # | B queued | heard after (s) | delivered after (s) | attempts at delivery |
+| --- | --- | --- | --- | --- |
+| 1 | 19:12:57 | 5.9 | 15.8 | 1 |
+| 2 | 19:14:01 | 5.3 | 6.8 | 1 |
+| 3 | 19:15:01 | 5.7 | 16.8 | 1 |
+| 4 | 19:16:01 | 4.7 | 11.8 | 1 |
+| 5 | 19:17:01 | 2.6 | 29.8 | 2 |
+| 6 | 19:18:01 | 71.8 | 80.6 | 3 |
+| 7 | 19:18:59 | 21.5 | 27.7 | 2 |
+| 8 | 19:19:57 | 78.7 | 186.7 | 4 |
+| 9 | 19:21:01 | 4.7 | 9.1 | 1 |
+| 10 | 19:22:01 | 3.5 | 32.3 | 2 |
+| 11 | 19:23:01 | 20.4 | 24.2 | 2 |
+| 12 | 19:24:01 | 15.2 | 19.6 | 1 |
+
+- **B: 12 of 12 delivered**, 6 on attempt 1, 9 within 30 s. B heard 13 crew-port packets from A and applied 13 receipt entries. A's channel utilization 21.0 % before and after (the NodeDB value did not change, so it may be stale); B 9.0 % to 19.1 %.
+- **Receipt join: phone sent 15 envelopes (15 receipt entries, 0 reads, 0 repeats); B heard 13, applied 13, never heard 2.** No envelope heard and not applied. 2 of 15 lost on the air (arm (a): 0 of 14).
+- **Knob took effect:** first receipts left the phone 4.5 to 9.4 s after the text arrived (median 6.8 s over the 12 first receipts; arm (a): 3.0 to 3.2 s, the bare debounce). Re-receipts for B's retries left 23 to 108 s after the first copy, as expected.
+- Phone: 15 crew-port packets from B (hops 0: 13, 1: 2) for B's 21 attempts, so about 6 B-to-A text copies did not reach the phone; with 2 receipts lost, most of the 6 retried texts were text-leg losses, not receipt losses. TX queue lowest 13 free, no `packet.failed`, no refusals, no probes. A's channel utilization (phone `nodeStats`) 10 to 31 %, median 20.9 %.
+- Versus arm (a): first-receipt 6/12 vs 7/12, within 30 s 9/12 vs 8/12, receipts lost 2/15 vs 0/14. No clear difference at this load (one run each); jitter shows no gain here.
+
+### R2 arm (c), want_ack on receipts
+
+Phone relaunched 19:31:25 with `-ReceiptWantAck 1` (after pulling `jewsy-r2b`), locked next to A.
+
+- **First attempt `r2c` (19:33:54) cut short:** it was started from the chat's `!` shell instead of the Terminal tab, and that shell killed the job about 10 min in (last writes 19:43:31; no `send exit` or `done` line, no snapshots, no `nodes-after`). Partial, not used for the pick: 10 queued, 8 delivered, 5 on attempt 1, 7 within 30 s, 2 still pending at the kill (text 5 at attempt 5, text 9 at attempt 3). Rerun as `r2c2` from the Terminal tab, same phone launch.
+- **No Routing result for any want_ack receipt (open, traced in the r2c3 join):** in the partial `r2c` window the 9 receipt envelopes logged only `packet.handed_to_node`; none got `packet.heard_on_mesh` (the Routing ACK the firmware sends on an overheard rebroadcast) or `packet.failed.5` (its MAX_RETRANSMIT NAK), and no `unknown_routing_result` note came either (`docs/briefs/phase4c-firmware-notes.md` Q3 says one of the two always reaches the phone). Receipt delay was the bare debounce, 3.1 to 3.2 s. The phone's own texts did get `heard_on_mesh` on 2026-10-14 (27 times), so the outcome path works.
+- **Knob check, 2026-10-16 08:41:** relaunch with `devicectl ... --console ... -- -ReceiptWantAck 1`, console to `console-r2c2.txt`, only the knob line read: `receipt knobs: wantAck=true`, no ignored-argument warning. Detaching the console ended the app; relaunched 08:41:41 the same way without `--console`. So the launch argument reaches `DeliveryConfig`.
+- **Second attempt `r2c2` (08:43:22) stopped by me at 08:44 with the user's OK:** again started from the chat's `!` shell. Rerun as `r2c3` from the Terminal tab (`run_in_terminal`, 08:46:44), phone locked next to A, morning channel (2026-10-16).
+
+#### `r2c3`, want_ack, 2026-10-16 08:46:44 to 08:58:45 (morning channel)
+
+`run-tx.sh r2c3 12 60 600 "R2c wantack"` from the Terminal tab; phone launched 08:41:41 with `-ReceiptWantAck 1`, locked next to A. Phone log pulled 09:08:11 (`jewsy-r2c3/`), join `--since 2026-10-16T08:46:30 --until 2026-10-16T09:00:00` (output `r2c3/field_report.txt`).
+
+- **B: 12 of 12 delivered, 12 on attempt 1, 12 within 30 s** (heard 2.8 to 6.2 s, delivered 5.5 to 10.1 s, median about 6.6 s). 12 attempts in all.
+- **Receipt join: phone sent 12 envelopes, B heard 12, applied 12, never heard 0.** Receipt delay 3.1 to 5.7 s (median 3.3 s).
+- **want_ack took effect this time:** every receipt logged `packet.handed_to_node` then `packet.heard_on_mesh` (12 of 12 Routing ACKs). So last night's partial `r2c` window (0 of 9 Routing results with the same launch command) remains unexplained; it is excluded from the pick.
+- TX queue lowest 14 free, no `packet.failed`, no refusals, no probes. A's channel utilization (phone `nodeStats`) 7.3 to 18.4 %, median 11.4 % (last night's arms: medians 20.9 to 23.7 %). B 1.9 % before, 15.7 % after. A battery 75 %.
+- Not comparable with last night's (a) and (b) on load; the fresh morning baseline decides.
+
+### R2 arm (d), repeat after 8 s, 2026-10-16 09:11:09 to 09:23:10 (morning channel; chat 3)
+
+`run-tx.sh r2d 12 60 600 "R2d repeat"` from the Terminal tab; phone launched 09:08:11 with `-ReceiptRepeatAfterMs 8000`, locked next to A. Phone log pulled 09:24:45 (`jewsy-r2d/`), join `--since 2026-10-16T09:10:50 --until 2026-10-16T09:24:00` (output `r2d/field_report.txt`).
+
+- **B: 12 of 12 delivered, 12 on attempt 1, 12 within 30 s** (heard 2.5 to 13.1 s, median 3.7 s; delivered 5.9 to 16.6 s, median 11.5 s). 12 attempts in all.
+- **Receipt join: phone sent 24 envelopes (12 first, 12 `isRepeat`), B heard 23, applied 23, never heard 1** (the repeat for text 12; its first receipt had already delivered it). **Knob took effect:** each repeat left 8.1 to 8.6 s after its first receipt (receipt delay from the text's arrival 3.1 to 3.3 s). Every text was delivered by its first receipt; no repeat was needed in this run.
+- Per-text trace (B's clock vs the phone's): the phone handed each first receipt to A 4.3 to 6.1 s after B queued the text, but B heard it 7.5 to 16.6 s after queueing, so A held the first receipt 1.4 to 12 s before it went on the air. Repeats reached B about 1 s after the phone handed them over. Likely A's radio scheduling (its rebroadcast of B's text and the channel-access backoff come first); firmware behaviour, not a MeshKit bug. This is why delivered times run higher than in (c) despite the same first-attempt rate.
+- TX queue lowest 13 free, no `packet.failed`, no refusals, no probes. A's channel utilization (phone `nodeStats`) 9.2 to 21.3 %, median 13.7 %. A battery 74 % to 73 %.
+- Airtime: 12 text sends + 24 receipt envelopes = 36 transmissions (c: 24). A's `airUtilTx` (rolling 1 h) 2.32 to 2.92 % over the run (c: 2.78 to 2.73 %; a: 2.21 to 3.03 %; b: 3.10 to 3.89 %); the rolling hour also carries the previous arm's traffic, so the transmission count is the cleaner comparison.
+
+### R2 arm (a) again, fresh morning baseline `r2a2`, 2026-10-16 09:33:15 to 09:45:16
+
+`run-tx.sh r2a2 12 60 600 "R2a baseline"` from the Terminal tab; phone launched 09:24:47 with no knobs, locked next to A. Phone log pulled 09:51:07 (`jewsy-r2a2/`), join `--since 2026-10-16T09:33:00 --until 2026-10-16T09:46:00` (output `r2a2/field_report.txt`).
+
+- **B: 12 of 12 delivered, 12 on attempt 1, 12 within 30 s** (heard 2.9 to 22.4 s; delivered 5.6 to 23.4 s, median about 9.8 s). 12 attempts.
+- **Receipt join: phone sent 12 envelopes, B heard 12, applied 12, never heard 0.** Receipt delay 3.1 to 3.2 s (bare debounce); outcomes `packet.handed_to_node` only, as expected without want_ack.
+- TX queue lowest 12 free, no `packet.failed`, no refusals, no probes. A's channel utilization (phone `nodeStats`) 8.5 to 25.0 %, median 21.4 % (busier than (c)'s 11.4 %). `airUtilTx` 2.68 to 3.17 %. 24 transmissions.
+
+### R2 pick (user, 2026-10-16 about 10:00): arm (c), want_ack
+
+| arm | when | A util median | attempt 1 | within 30 s | receipts heard / sent | transmissions |
+| --- | --- | --- | --- | --- | --- | --- |
+| (a) `r1` | 10-15 evening | 23.7 % | 7/12 | 8/12 | 14/14 | 32 |
+| (b) jitter `r2b` | 10-15 evening | 20.9 % | 6/12 | 9/12 | 13/15 | 36 |
+| (c) want_ack `r2c3` | 10-16 morning | 11.4 % | 12/12 | 12/12 | 12/12 | 24 |
+| (d) repeat 8 s `r2d` | 10-16 morning | 13.7 % | 12/12 | 12/12 | 23/24 | 36 |
+| (a) `r2a2` | 10-16 morning | 21.4 % | 12/12 | 12/12 | 12/12 | 24 |
+
+- The morning arms tie on first-receipt rate (12/12); (a2) and (c) tie on airtime (24); (d) costs 12 extra envelopes. The rule leaves (a2) vs (c) to the user. Picked (c): the only arm with a radio-level recovery for a lost receipt (the firmware resends a broadcast up to 3 times when it hears no rebroadcast), at no extra airtime when nothing is lost, and every receipt gets a Routing outcome in the phone log.
+- **Quiet channel caveat:** every morning arm ran at 11 to 21 % on A; none reached 4b's 20 to 60 % where about 2 of 3 receipts were lost. At festival load the trade is open: in a dense mesh some neighbour nearly always rebroadcasts, so the implicit ACK confirms only that the receipt left A's neighbourhood; on a congested channel the resends add airtime when it is scarcest and bypass the app's airtime governor (firmware-side). Bounded (3 resends of one batched envelope). UNVERIFIED under load; a busy-channel test is a separate initiative.
+- Phone relaunched 09:51:22 with `-ReceiptWantAck 1`. The console knob check at 09:51:08 failed (devicectl: device locked), so the knob is confirmed from the R3 phone log's Routing outcomes instead.
+
+### R3(a) F1 rerun, want_ack, 2026-10-16 10:07:52 to 10:34:13
+
+`run-r3a.sh --receipt-want-ack` from the Terminal tab (phone relaunched 09:51:22 with `-ReceiptWantAck 1`, locked; want_ack confirmed by `heard_on_mesh` on the first receipt in a 10:08:26 pull). The launch died at about 10:16 after the three n=1 runs, while sleeping before n4r1 (its Terminal tab had gone; no Mac sleep or shutdown in `pmset -g log`; cause unknown). Remainder started 10:18:12 as `run-r3a-rest.sh` (n = 4, 8; same schedule) under `perl -MPOSIX -e 'fork and exit; setsid(); exec @ARGV'`, so it no longer depends on the tab; R3b to R5 start the same way. Also: B's port `/dev/cu.usbmodem11301` was missing for an instant at 10:14:51 (`nodes-before` of n1r3 failed with "No such file"); back within a minute, n1r3's send was unaffected. Phone log pulled 10:35:01 (`jewsy-r3a/`); join in `r3a-field_report.txt` plus a per-envelope join across the nine `packets.jsonl`.
+
+| N | runs | delivered | within 30 s | attempt 1 | delivered after (s) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 3 | 3/3 | 3/3 | 3/3 | 6.1 to 7.5 |
+| 4 | 3 | 12/12 | 12/12 | 11/12 | 6.2 to 21.6 |
+| 8 | 3 | 24/24 | 24/24 | 23/24 | 4.7 to 17.0 |
+
+- **F1 pass:** 4 of 4 within 30 s in 3 of 3 runs. 8-text runs: longest receipt hold 19.1 s (first-copy delay of the oldest entry), A's TX queue lowest 7 of 16 free, 0 refusals, 0 probes, so no hold over 30 s with a free slot and no refused receipt lost. (4b's F1(a) at 50 to 60 % load failed every 4- and 8-text run.)
+- Phone: 39 texts received once each, 20 receipt envelopes (41 entries: 39 plus re-receipts for B's 2 retried copies), A's channel utilization 6.3 to 45.9 %, median 24.8 %.
+- **want_ack under bursts (observation, not a MeshKit bug):** 12 envelopes got `heard_on_mesh` (4.3 to 44 s after sending), **8 got `packet.failed.5`** (33 to 41 s), all in the 4- and 8-text runs. Of the 8, B had heard and applied 6 (so A's 3 resends each were wasted airtime, about 18 transmissions) and never heard 2 (10:18:44 and 10:27:35; B's text retries recovered both within 30 s). Likely cause: B, busy sending a text every 2 s, does not rebroadcast the receipt in time, so A hears no implicit ACK. `DeliveryEngine` treats a receipt envelope's outcome as log-only, so no wrong state follows. Bears on the pick: under bursty load want_ack costs up to 3 extra transmissions per envelope whether or not the receipt arrived.
+
+### R3(b) phone bursts, want_ack on B (`watch --receipt-want-ack`), 2026-10-16 (partial; chat 3)
+
+`run-r3b-watch.sh 15 --receipt-want-ack` (detached, 11:05:37 to 11:21:37), then `run-r3b2-watch.sh 12 --receipt-want-ack` (copy writing to `r3b2/`, 11:31:08 to 11:43:08). Jewsy unlocked in the chat, plugged in. Phone log pulled 11:31:48 (`jewsy-r3b/`); per-text states from the phone's `outbound` lines.
+
+- Burst 1 (11:19:58 to 11:20:07): **4 of 4 delivered, 6.0 to 10.5 s**. Burst 3 (11:31:17 to 11:31:32): **4 of 4 delivered, 6.5 to 12.9 s**. User saw two ticks on both.
+- Burst 2 (11:26:26 to 11:26:35) went out while no `watch` ran on B (the first watch had ended 11:21:37; my gap): `heardOnMesh` 2.7 to 15.4 s, no receipt (one tick). Not a clean run; it doubles as a check that the phone's retries deliver once B listens again (open).
+- Burst 4 (11:33:02 to 11:33:09, chat 4; `r3b2` ended 11:43:56, phone log pulled 11:45 as `jewsy-r3b2/`): **4 of 4 delivered, 6.2 to 10.9 s**, all on attempt 1. B received the 4 texts 0.9 to 1.8 s after the phone queued them and sent 2 receipt envelopes (3 + 1 entries) with want_ack.
+- **R3b verdict: PASS.** Bursts 1, 3 and 4 (B listening): 12 of 12 delivered within 13 s, all on attempt 1, so 4 of 4 within 30 s in 3 of 3 runs. A's channel utilization (phone `nodeStats`) 10.3 to 41.3 %, median 23.0 % over 11:19 to 11:45.
+- **Burst 2 after B listened again:** the phone had tried each text 4 times (+0, about +20, +60, +150 s) while no watch ran, all `heardOnMesh` (A rebroadcast, no receipt). Text 4 got a 5th attempt at 11:33:55 (+440 s): B received it at 11:33:56 and the phone shows it **delivered** at 11:34:07 (+452 s). Texts 1 to 3 ended `failed` with `delivery.no_receipt` at attempt 4, at 11:34:45, 11:35:04 and 11:35:32, the times their 5th attempts were due. Reading: the airtime governor had raised the level (A's smoothed utilization above 25 %; samples 35.7 to 41.3 % around 11:29 to 11:34), and the raised level caps a text at 4 attempts (`AirtimePolicy.raisedMaxAttempts`, decision B13), so records that had used 4 attempts got their verdict instead of a 5th try; text 4's 5th try came just before the raise. B never received texts 1 to 3, so this is not a B5 case (B5 is about texts the receiver logged). As designed, not a MeshKit bug. Gap: the phone log does not record airtime level changes, so the raise time is inferred, not seen.
+
+Decision (user, 2026-10-16 about 11:46): keep want_ack for R4 and R5 despite R3a's `failed.5` resends ("1 yes keep want_ack"); the burst cost is recorded for 4c-3's default decision.
+
+### R4 F2 rerun, want_ack, phone locked (chat 4)
+
+`run-tx.sh r4 12 300 600 "R4 locked" --receipt-want-ack`, started detached 11:47:37 (perl `setsid`, from Terminal tab c1); phone launch 09:51:22 with `-ReceiptWantAck 1` kept, Jewsy locked next to A from about 11:46.
+Run 11:47:37 to 12:43:38 (`send exit 0`); phone log pulled 12:45 with the phone still locked (`jewsy-r4/`), `rdelay.py` over 11:47 to 12:44.
+
+- **B: 12 of 12 delivered, all on attempt 1**, 5.7 to 10.2 s after queueing (median about 7 s). B logged 12 `receiptsReceived` and heard 12 crew-port packets from A.
+- **Phone, locked:** the app went to `background` at 11:47:21 (Natan locked the phone) and logged no other scene change until the pull. It received each of the 12 texts once and sent 12 receipt envelopes, one entry each, 3.1 to 3.3 s after the text arrived (the bare debounce). Every envelope logged `packet.handed_to_node` then `packet.heard_on_mesh`: 12 of 12 Routing ACKs, 0 `failed.5`, 0 repeats.
+- TX queue lowest 13 free, no `packet.failed`, no refusals, no probes. A's channel utilization (phone `nodeStats`) 4.0 to 27.0 %, median 13.6 %. 24 transmissions (12 texts + 12 receipts).
+- **F2 verdict: PASS** (12 of 12 delivered on B; each received and receipted while the phone was locked). In 4b's F2 (cut short after 8 texts) 2 texts ended `failed: no receipt` although the phone had receipted them. This run had a quieter channel.
+
+### R5 B10 repeat, force-quit, 2026-10-16 12:51 to 13:03 (chat 4)
+
+Natan force-quit the app (said "12:51"; the phone log's last `scenePhase` before the launch is `background` at 12:51:33.47, taken as the kill). `run-r5.sh` started detached at 12:52:03 (its t0), so B's texts went out at 12:53:03, 12:55:03 and 12:58:04: kill +1.5, +3.5 and +6.5 min. Relaunch by `devicectl ... --terminate-existing ... -- -ReceiptWantAck 1` at 13:02:19 (phone unlocked); the app logged `appLaunch` 13:02:37.83 (kill +11.1 min). Phone log pulled 13:04 (`jewsy-r5/`).
+
+| text | B sent | B attempts before relaunch | phone received | phone receipt (envelope) | on B |
+| --- | --- | --- | --- | --- | --- |
+| +1.5 min | 12:53:03 | 3 (all `heardOnMesh`) | 13:02:43.3 | 13:02:47.7 (2 entries, with +3.5), `heard_on_mesh` 13:02:53 | receipt heard 13:02:50 by the `r5-t6` process |
+| +3.5 min | 12:55:04 | 3 | 13:02:44.1 | same envelope | same |
+| +6.5 min | 12:58:04 | 4, 5th at 13:02:55 | 13:02:59.2 | 13:03:02.5 (1 entry), `heard_on_mesh` 13:03:07 | **delivered 13:03:03.5, attempt 5** |
+
+- After the relaunch: `ready` 13:02:42.7 (4.9 s after `appLaunch`); the node handed over the two texts it had held, 0.6 and 1.4 s after `ready`, each once (hops 0); the third came on B's 5th attempt. The first envelope out was 5 read markers (the app was in the foreground on an unlocked phone). Every envelope got `packet.heard_on_mesh` (want_ack).
+- **B10 verdict: PASS, 3 of 3 texts reached the phone after the relaunch and were receipted; none lost.** The first two were held by node A through the 11-minute force-quit. Procedure gap: `run-r5.sh` gives the +1 and +3 runs only 90 and 150 s of wait, so their meshctl processes had exited (`not delivered within 90s/150s (state: heardOnMesh)`) before the relaunch, and the receipt for them was heard by the still-running `r5-t6` process (`receiptsReceived` 2 entries at 13:02:50), which does not own those records. So "delivered" for those two is shown on the air, not in a sender's state. A real sender (the app, or one long `watch`) would mark them delivered. Fix for a future run: one sender process for all three texts, or every wait past the relaunch.
+- B10 is now "a text lost once in three force-quit runs" (4b: the first run lost one, its 12:07 repeat lost none; R5: 0 of 3 lost). Cause still unknown, so the festy hand-over line 5 stands.
+
+### 4c bench verdicts (plan section 6 pass criteria; chat 4, 2026-10-16 13:10)
+
+| criterion | verdict | evidence |
+| --- | --- | --- |
+| F1 | **PASS** | R3a: 4 of 4 within 30 s in 3 of 3 runs (N=8 24/24; longest receipt hold 19.1 s, A's queue lowest 7 free, 0 refused). R3b: phone bursts 4 of 4 within 13 s in 3 of 3 runs. A's utilization median 24.8 % (R3a), 23.0 % (R3b), peaks 41 to 46 %. |
+| F2 | **PASS** | R4: 12 of 12 delivered on B, all attempt 1; each received and receipted on the locked phone. A median 13.6 %. |
+| B5 | **PASS** | No `failed` state in any B `send.jsonl` (R1 to R5). The phone's 3 `delivery.no_receipt` (R3b burst 2) were texts B never received. |
+| B1 | **not exercised** | The phone's TX queue never reached `free 0` (lowest 7, R3a), so the probe was never due; 0 probe notes. Stays covered by the 4c tests only. |
+| B10 | **PASS (one run)** | R5: 3 of 3 texts sent during the force-quit delivered after the relaunch. |
+| R2 pick | (c) want_ack | user, about 10:00; kept for R4 and R5 (user, about 11:46). |
+
+- Caveat for every verdict: the channel ran at 4 to 46 % on A (medians 11 to 25 %), quieter than 4b's 20 to 60 %. want_ack's burst cost (R3a: 8 of 20 envelopes `failed.5`, 6 of them wasted resends) and its behaviour under festival load stay open for 4c-3's default decision and a separate busy-channel test.
+- No B15+ findings: nothing seen in R1 to R5 is a MeshKit bug. Diagnostic gaps only: the phone log does not record airtime level changes (R3b burst 2), and `run-r5.sh` lets the +1 and +3 senders exit before the relaunch (R5).
