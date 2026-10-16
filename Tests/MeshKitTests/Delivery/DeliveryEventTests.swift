@@ -667,13 +667,6 @@ final class DeliveryEventTests: XCTestCase {
     }
 }
 
-extension DeliveryHarness {
-    /// A peer's sealed event envelope under the harness crew key.
-    static func sealEvent(_ event: EventMessage, from node: UInt32, msgId: UInt64) throws -> Data {
-        try CrewCipher(crewKey: testKey).seal(.event(event), fromNode: node, nonce: DeliveryNonces.nonce(forMsgId: msgId))
-    }
-}
-
 /// A store whose saves wait on a gate until `release()`; loads answer at once.
 actor GatedDeliveryStore: DeliveryStore {
     private(set) var snapshot: DeliverySnapshot?

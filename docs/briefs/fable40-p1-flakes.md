@@ -1,0 +1,19 @@
+# Brief: fix two flaky tests found in the Phase 1 gate (test-only)
+
+Written by the Phase 1 orchestrator, 2026-10-15. Natan asked for these two to be confirmed and fixed on the Phase 1 branch. Worktree: `/Users/natanzamanzadeh/lora_project/.claude/worktrees/lora-fable40-p1-additive-c40994`. Build folder: `.build-impl-1` (`swift test --build-path .build-impl-1 ...`). Do not commit. Read `CLAUDE.md` only for conventions.
+
+## The two failures (final Phase 1 gate, 3 `swift test` passes; both pass when run alone)
+1. `DeliveryReceiptChecklistTests.testP21ABatchTheClientRefusesKeepsItsEntriesAndWritesNothing` (pass 1): `DeliveryTestSupport.swift:251: XCTAssertTrue failed - no task parked on the clock`. `parked()` calls `clock.waitForSleepers(1)`, which gives up after ~2 s of real time. Only that one assertion failed, so the rest of the test passed. It does not say which of the four `h.parked()` calls in the test failed.
+2. `CLIEndToEndTests.testCrewSendReachesDelivered` (pass 3), line 288: `missing handedToNode in [..] msg 0xa1cab353b751651b queued / [..] queued (attempt 1) / queued 0x.. on channel 0 / [..] delivered (attempt 1) to !22220002`. The send went `queued` straight to `delivered` 17 ms later; no `handedToNode` line. The test's own comment already says the receipt can beat the routing ack, so `heardOnMesh` may be skipped; the same may hold for `handedToNode` (the fake peer answers the packet at once).
+
+## Do
+1. Reproduce each under CPU load: start 6 to 8 `yes > /dev/null &` background processes, run `swift test --build-path .build-impl-1 --filter '<Class>/<test>'` in a loop (at least 40 runs each, stop the loop at the first failure to look at it, keep the load going), then `pkill yes` when done (check with `pgrep yes`). Record the failure rate before the fix. If a test does not fail in 100 loaded runs, say so and explain what you did read instead.
+2. Root-cause each from the code: read the test, `DeliveryTestSupport.swift`, `Support/ManualClock.swift`, and only the engine/CLI code the cause requires (read-only). For test 1, make `parked()` report the caller's line (`file: StaticString = #filePath, line: UInt = #line` passed to `XCTAssertTrue`) so the failing call is identifiable, then find which one it is and why no task is sleeping on the clock at that moment. For test 2, find out whether skipping `handedToNode` when the receipt arrives first is the engine's intended behaviour (look at where `handedToNode` is emitted and whether any other test or `spec/PROTOCOL.md` section 11 says it is always emitted before `delivered`); report what you found.
+3. Fix in the tests only: make the wait deterministic (wait on an observable condition, not a settle count), or loosen the assertion to what the behaviour guarantees (test 2: if the skip is legitimate, assert `queued` and `delivered (attempt 1) to !22220002` and that `handedToNode`, when present, comes before `delivered`; keep the comment honest). Keep each change as small as possible: both files sit in directories that Phase 4c-3 also edits, so avoid reformatting or moving code.
+4. Rerun the loop after the fix: at least 100 loaded runs per test with 0 failures. Then run each test file's whole class once unloaded (`--filter DeliveryReceiptChecklistTests`, `--filter CLIEndToEndTests`).
+
+## Files you may edit
+`Tests/MeshKitTests/Delivery/DeliveryReceiptChecklistTests.swift`, `Tests/MeshKitTests/Delivery/DeliveryTestSupport.swift` (the `parked()` signature and, only if the cause is in a shared helper, that helper), `Tests/MeshKitTests/CLI/CLIEndToEndTests.swift`. Nothing else. If the cause is in production code (`Sources/`), do not change it: report the evidence and stop.
+
+## Report
+Per test: failure rate before and after (runs and failures, load used), root cause with file:line evidence, the diff summary, and any open question (for example if the engine behaviour looks like a bug). Say which command lines you ran. Do not run `tools/check.sh`.

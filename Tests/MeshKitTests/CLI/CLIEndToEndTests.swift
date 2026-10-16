@@ -283,9 +283,13 @@ final class CLIEndToEndTests: XCTestCase {
         XCTAssertEqual(r.status, 0, r.stderr)
         XCTAssertFalse(r.stderr.contains("warning"), r.stderr)
         XCTAssertTrue(r.stdout.contains("queued"), r.stdout)
-        // The receipt can beat the routing ack, so heardOnMesh may be skipped.
-        for step in ["handedToNode", "delivered (attempt 1) to !22220002"] {
-            XCTAssertTrue(r.stdout.contains(step), "missing \(step) in \(r.stdout)")
+        // The receipt arrives on the inbound stream, the node's results on the sender's: either can
+        // win, so handedToNode and heardOnMesh may be skipped (a state never goes back); handedToNode
+        // is only ever shown before delivered.
+        let delivered = r.stdout.range(of: "delivered (attempt 1) to !22220002")
+        XCTAssertNotNil(delivered, "missing delivered in \(r.stdout)")
+        if let handed = r.stdout.range(of: "handedToNode"), let delivered {
+            XCTAssertLessThan(handed.lowerBound, delivered.lowerBound, r.stdout)
         }
         // Each transition is a timestamped line.
         let transitions = r.stdout.split(separator: "\n").filter { $0.hasPrefix("[") }

@@ -323,4 +323,46 @@ final class AppStateTests: XCTestCase {
         let loaded = try await store.load()
         XCTAssertEqual(loaded?.crewName, "keep")
     }
+
+    /// A file as the shipped app wrote it (sorted keys, no newer fields) still loads from disk.
+    func testAStateFileOnDiskFromTheShippedAppLoads() async throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"crewName":"Crew","incoming":[],"locationPreference":"node","version":1}"#.utf8).write(to: url)
+        let loaded = try await FileAppStateStore(url: url).load()
+        XCTAssertEqual(loaded?.crewName, "Crew")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path), ["state.json"])
+    }
+
+    func testACorruptFileIsQuarantinedOwnerOnlyUnderTheClockTime() async throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("garbage".utf8).write(to: url)
+        chmod(url.path, 0o644)
+        let loaded = try await FileAppStateStore(url: url, clock: ManualClock(startMs: 42)).load()
+        XCTAssertNil(loaded)
+        let aside = url.deletingLastPathComponent().appendingPathComponent("state.json.corrupt-42")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path), ["state.json.corrupt-42"])
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: aside.path)[.posixPermissions] as? Int, 0o600)
+    }
+
+    /// `save` re-reads the stored version: a newer build that wrote the file after `load` is not overwritten.
+    func testSaveRechecksTheVersionAfterALoad() async throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = FileAppStateStore(url: url)
+        try await store.save(AppState(crewName: "C"))
+        let loaded = try await store.load()
+        XCTAssertEqual(loaded?.crewName, "C")
+        let newer = Data(#"{"version":3}"#.utf8)
+        try newer.write(to: url)
+        do {
+            try await store.save(AppState(crewName: "D"))
+            XCTFail("expected newerVersion")
+        } catch { XCTAssertEqual(error as? AppStateError, .newerVersion(3)) }
+        XCTAssertEqual(try Data(contentsOf: url), newer)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path), ["state.json"])
+    }
 }

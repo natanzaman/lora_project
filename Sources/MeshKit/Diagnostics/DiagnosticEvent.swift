@@ -99,6 +99,12 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     case outbound(msgId: DiagnosticMsgId, bytes: Int, state: DeliveryState, attempt: Int, failure: DiagnosticCode?)
     /// `hops` is absent in older log lines.
     case incomingText(from: NodeTag, msgId: DiagnosticMsgId, bytes: Int, isReply: Bool, hops: Int?)
+    /// An outbound event (spec 5, type 4) changed state: its id, `EventKind` number and delivery state.
+    /// Never its `ref`, code or ETA, which are the app's text. Source: `DeliveryUpdate.outboundEvent`.
+    case outboundEvent(msgId: DiagnosticMsgId, kind: Int, state: DeliveryState, attempt: Int, failure: DiagnosticCode?)
+    /// An event from another member: who, its id and `EventKind` number, never its `ref`. Source:
+    /// `DeliveryUpdate.incomingEvent`.
+    case incomingEvent(from: NodeTag, msgId: DiagnosticMsgId, kind: Int, hops: Int?)
     /// The node's transmit queue: free slots of `maxLen`; `lowest` is the lowest `free` seen since the previous line.
     case txQueue(free: Int, maxLen: Int, lowest: Int?)
     /// A receipts envelope handed to the sender (`sent`) or accepted from `node` (`received`): counts of
@@ -190,7 +196,7 @@ extension DiagnosticKind {
             return .link
         case .pairingStarted, .pairingFailed:
             return .pairing
-        case .outbound, .incomingText, .receiptsEnvelope, .receiptsRequeued, .rosterAnnounce, .droppedEnvelope,
+        case .outbound, .incomingText, .outboundEvent, .incomingEvent, .receiptsEnvelope, .receiptsRequeued, .rosterAnnounce, .droppedEnvelope,
             .memberHeard, .packetResult, .txQueue:
             return .delivery
         case .positionReceived, .positionAccuracy:
@@ -217,7 +223,8 @@ extension DiagnosticKind {
     ///         (`linkDown`: `Session` notes it only while the link was up and the app had not
     ///         called `stop()`; inside an `ExpectedRestartWindow` the mapper turns it into the
     ///         info kind `expectedNodeRestart`, and the connect and handshake failures into the
-    ///         warning kind `sessionNoteDuringRestart`), a failed text (`outbound` in state `failed`),
+    ///         warning kind `sessionNoteDuringRestart`), a failed text (`outbound` in state `failed`), a failed event other than
+    ///         superseded (`outboundEvent` in state `failed`),
     ///         a failed pairing or setup stage (a stage that fails records its error `setupResult`,
     ///         which opens a snapshot even inside the window), a storage failure, a guard failure, and the app's own `error`.
     /// warning something odd that the app copes with: a node still reconnecting, a node
@@ -231,6 +238,10 @@ extension DiagnosticKind {
             return .error
         case .outbound(_, _, let state, _, _):
             return state == .failed ? .error : .info
+        case .outboundEvent(_, _, let state, _, let failure):
+            // Only `superseded` (a newer status replaced it) is a normal end; any other failure is an error.
+            guard state == .failed else { return .info }
+            return failure == DiagnosticCode("delivery.superseded") ? .warning : .error
         case .setupResult(_, let ok, _, _):
             return ok ? .info : .error
         case .sessionNote(let code, _, _):
@@ -263,7 +274,7 @@ extension DiagnosticKind {
             return DiagnosticKind.packetOutcomeIsInfo(outcome) ? .info : .warning
         // info
         case .appLaunch, .scenePhase, .logsShared, .logsDeleted, .manualSnapshot, .handshakeComplete,
-            .nodesReloaded, .senderAvailability, .pairingStarted, .incomingText, .receiptsEnvelope, .receiptsRequeued,
+            .nodesReloaded, .senderAvailability, .pairingStarted, .incomingText, .incomingEvent, .receiptsEnvelope, .receiptsRequeued,
             .rosterAnnounce, .memberHeard, .positionReceived, .setupStarted, .guardRemoved, .executorStatus,
             .setupSkipped, .expectedNodeRestart, .leftCrew, .sosStarted, .sosSent, .sosCancelled, .nodeStats, .packetHeard,
             .txQueue, .phoneBattery, .positionAccuracy:

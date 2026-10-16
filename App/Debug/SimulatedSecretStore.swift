@@ -8,11 +8,11 @@ import Security
 /// `errSecMissingEntitlement` from the Simulator's Keychain). The fallback lasts for the process
 /// only and is never used by a real run.
 actor SimulatedSecretStore: SecretStore {
-    private let keychain: KeychainSecretStore
+    private let keychain: SystemKeychainSecretStore
     private let memory = InMemorySecretStore()
     private var useMemory = false
 
-    init(keychain: KeychainSecretStore) {
+    init(keychain: SystemKeychainSecretStore) {
         self.keychain = keychain
     }
 
@@ -38,7 +38,7 @@ actor SimulatedSecretStore: SecretStore {
     }
 
     private func fallBack(_ error: Error) throws {
-        guard let failure = error as? KeychainSecretStore.KeychainError, failure.status == errSecMissingEntitlement else {
+        guard let failure = error as? SystemKeychainSecretStore.KeychainError, failure.status == errSecMissingEntitlement else {
             throw error
         }
         useMemory = true

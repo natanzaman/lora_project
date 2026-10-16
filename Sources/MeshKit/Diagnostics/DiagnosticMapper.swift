@@ -99,9 +99,12 @@ public enum DiagnosticMapper {
                 packetId: packetId, receiptIds: msgIds(receipts), readIds: msgIds(reads), isRepeat: nil)]
         case .receiptsRequeued(let packetId, let receipts, let reads):
             return [.receiptsRequeued(packetId: packetId, receipts: receipts, reads: reads)]
-        case .outboundEvent, .incomingEvent:
-            // No diagnostic kinds for events yet (Phase 6 compile fix only).
-            return []
+        case .outboundEvent(let message):
+            return outboundEventKind(message, previous: previous).map { [$0] } ?? []
+        case .incomingEvent(let event):
+            return [.incomingEvent(
+                from: NodeTag(event.fromNode), msgId: DiagnosticMsgId(event.msgId),
+                kind: Int(event.event.kind.rawValue), hops: event.hopsAway)]
         }
     }
 
@@ -118,6 +121,19 @@ public enum DiagnosticMapper {
         }
         return .outbound(
             msgId: DiagnosticMsgId(message.msgId), bytes: message.text.utf8.count, state: message.state,
+            attempt: message.attempts, failure: message.failure.map(code(for:)))
+    }
+
+    /// The kind for an outbound event record, or nil when state, attempt and failure are unchanged.
+    /// Carries the `EventKind` number only; the `ref`, code and ETA are the app's text and stay out.
+    public static func outboundEventKind(_ message: OutboundMessage, previous: OutboundMessage?) -> DiagnosticKind? {
+        guard let event = message.event else { return nil }
+        if let previous, previous.state == message.state, previous.attempts == message.attempts,
+            previous.failure == message.failure {
+            return nil
+        }
+        return .outboundEvent(
+            msgId: DiagnosticMsgId(message.msgId), kind: Int(event.kind.rawValue), state: message.state,
             attempt: message.attempts, failure: message.failure.map(code(for:)))
     }
 
@@ -200,8 +216,12 @@ public struct DiagnosticOutboundTracker: Sendable {
     }
 
     public mutating func kinds(for update: DeliveryUpdate, memberCount: Int? = nil) -> [DiagnosticKind] {
-        guard case .outbound(let message) = update else {
-            return DiagnosticMapper.kinds(for: update, memberCount: memberCount)
+        let message: OutboundMessage
+        let isEvent: Bool
+        switch update {
+        case .outbound(let m): (message, isEvent) = (m, false)
+        case .outboundEvent(let m): (message, isEvent) = (m, true)
+        default: return DiagnosticMapper.kinds(for: update, memberCount: memberCount)
         }
         let now = Seen(state: message.state, attempts: message.attempts, failure: message.failure)
         if seen[message.msgId] == now { return [] }
@@ -210,6 +230,9 @@ public struct DiagnosticOutboundTracker: Sendable {
             if order.count > capacity { seen[order.removeFirst()] = nil }
         }
         seen[message.msgId] = now
-        return DiagnosticMapper.outboundKind(message, previous: nil).map { [$0] } ?? []
+        let kind = isEvent
+            ? DiagnosticMapper.outboundEventKind(message, previous: nil)
+            : DiagnosticMapper.outboundKind(message, previous: nil)
+        return kind.map { [$0] } ?? []
     }
 }

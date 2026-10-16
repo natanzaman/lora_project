@@ -1,7 +1,7 @@
 import Foundation
 
-/// Where the app keeps secrets (the crew invite, node PINs). The app supplies a Keychain-backed
-/// store; MeshKit ships only the in-memory one. Accounts are plain names, never secrets.
+/// Where the app keeps secrets (the crew invite, node PINs). `SystemKeychainSecretStore` is the Keychain-backed
+/// store; `InMemorySecretStore` is for tests and previews. Accounts are plain names, never secrets.
 public protocol SecretStore: Sendable {
     func get(_ account: String) async throws -> Data?
     func set(_ data: Data, for account: String) async throws

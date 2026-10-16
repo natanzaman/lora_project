@@ -245,6 +245,7 @@ final class DeliveryReadReceiptTests: XCTestCase {
         await h.settle()
         let kept = await h.store.snapshot()?.pendingReceipts
         XCTAssertEqual(kept?.count, 1, "29:59.999 is kept")
+        await h.parked(at: t1 + maxAge)  // the flush loop must be sleeping on text 2's deadline, or this advance is lost
         await h.advance(1)  // 30 min exactly: dropped, inclusive (spec 11, Receipts)
         let gone = await waitPendingEmpty(h)
         XCTAssertTrue(gone, "a read entry is dropped 30 min after it was queued, like a receipt")
@@ -821,6 +822,7 @@ final class DeliveryReadReceiptTests: XCTestCase {
         XCTAssertEqual(m.replyTo, ref)
         let wrote = await h.waitSent(1)
         XCTAssertTrue(wrote)
+        await h.parked()  // the retry timer is set once the write returns
         await h.advance(25_000)  // the first retry is due after 20 s
         let retried = await h.waitSent(2)
         XCTAssertTrue(retried)

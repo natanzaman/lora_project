@@ -1,0 +1,17 @@
+# Brief: Phase 1 exit review (fable-40)
+
+Reviewer: `meshkit-code-reviewer`, Opus, effort high. Read each named file once, then report. Do not edit. Build folder `.build-review`.
+
+## Scope
+The staged Phase 1 diff against `efedf11`, minus generated and vendored paths:
+`git diff --cached efedf11 -- . ':!spec/vectors' ':!Sources/MeshProto' ':!proto/meshtastic' ':!tools/vectors'` (the vector generator split, `tools/vectors/`, is covered by a byte-identical check: skip it except for obvious problems). Plan and batch specs: `docs/briefs/fable40-plan.md` section 3; per-batch briefs `docs/briefs/fable40-p1-{A,B,C,D}.md`. Decisions in `decisions.md` are not to be re-litigated.
+
+## What changed (batches)
+- A: new `AppSupport/AtomicJSONFile.swift` (atomic 0600 write, quarantine, prune); `FileAppStateStore` and `FileNodeMarkStore` moved onto it. DATA-LOSS class: check that version policies are unchanged (AppState never overwrites or quarantines a newer-version file; NodeMarks fail closed on newer, quarantine other mismatches, "quarantined file but no file" = corrupt), that quarantine names and pruning are compatible with files already on disk, that an unreadable-but-present file (locked device) is never treated as missing or overwritten, temp-file cleanup on failure, concurrency of two writers, and that the one intended change (NodeMarks quarantined copy now 0600) is the only behaviour change.
+- B: new `AppSupport/SystemKeychainSecretStore.swift` with a `KeychainAPI` seam; the demo (`App/Model/AppServices.swift`, `App/Debug/SimulatedSecretStore.swift`) switched, `App/Platform/KeychainSecretStore.swift` deleted. SECRETS class: queries must equal the deleted file's (see `git show efedf11:App/Platform/KeychainSecretStore.swift`) so stored invites stay readable; no secret or account value in errors/logs.
+- C: `FailureExplainer.explain(_:appExplanation:crewSetupAdvice:)` hook; `RosterAnnouncePolicy.onReadyIfNeeded`; `DiagnosticKind.outboundEvent/.incomingEvent` with mapper, format, dedupe, leak test; `tools/field_report.py` `APP_KINDS`. Check: defaults identical to old wording; `ref` text never reaches a log line (including via `DiagnosticOutboundTracker` or the event's failure path); every exhaustive switch over `DiagnosticKind`/`DeliveryUpdate` handled (use `docs/briefs/checklist-enum-cases.md` greps). Orchestrator-accepted judgement calls to challenge if wrong: a failed outbound event logs at `.warning` (not `.error` like a failed text) because `.superseded` is a normal end.
+- D: `DeliveryHarness.sealEvent` moved to `Tests/MeshKitTests/Delivery/DeliveryEventTestSupport.swift`.
+- F/G: protos vendored (plain files; `proto/meshtastic/VERSION`), `.gitmodules` removed; docs (`docs/festy-integration.md`, `docs/briefs/checklist-enum-cases.md`, `CLAUDE.md` line, `plan.md`/`decisions.md` doc lines). Check the doc claims against the code (festy-integration lines about `positions()` staleness, `requireCrew` without an engine, `.memberHeard`, simulated node nil returns, `AtomicJSONFile` API names, `onReadyIfNeeded`).
+
+## Severity scale and format
+As in your agent file. Also list separately: anything in the diff that touches a Phase 4 file (`DeliveryTypes/DeliveryEngine/PacketSender`, `Session*.swift`, `SimulatedNode+Firmware.swift`, `AirtimePolicy.swift`, `meshctl/CLI*`, `App/Model/{LaunchOptions,MeshRuntime*}.swift`, `Transport/BLE/*`, `spec/PROTOCOL.md`, `spec/vectors`).

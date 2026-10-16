@@ -26,6 +26,8 @@ extension DiagnosticKind {
         case .pairingFailed: return "pairing_failed"
         case .outbound: return "outbound"
         case .incomingText: return "incoming_text"
+        case .outboundEvent: return "outbound_event"
+        case .incomingEvent: return "incoming_event"
         case .txQueue: return "tx_queue"
         case .receiptsEnvelope: return "receipts_envelope"
         case .receiptsRequeued: return "receipts_requeued"
@@ -109,6 +111,13 @@ extension DiagnosticKind {
                 ("from", from.value), ("id", id.description), ("bytes", String(bytes)), ("reply", String(isReply)),
                 hops.map { ("hops", String($0)) },
             ]
+        case .outboundEvent(let id, let kind, let state, let attempt, let failure):
+            out = [
+                ("id", id.description), ("kind", String(kind)), ("state", state.rawValue),
+                ("attempt", String(attempt)), failure.map { ("failure", $0.rawValue) },
+            ]
+        case .incomingEvent(let from, let id, let kind, let hops):
+            out = [("from", from.value), ("id", id.description), ("kind", String(kind)), hops.map { ("hops", String($0)) }]
         case .receiptsEnvelope(let direction, let node, let receipts, let reads, let packet, let ids, let readIds, let isRepeat):
             // An empty or absent list is left out: the counts already say so.
             func list(_ ids: [DiagnosticMsgId]?) -> String? {
