@@ -96,22 +96,76 @@ final class SimulatedCrewAttachTests: XCTestCase {
     }
 
     /// The cause of the stuck "Reading the node's settings" card: the app used to stop the session and
-    /// build a new one on the same transport. The stopped session's pump still reads the one event
-    /// stream, so the new session loses events (its `.connected` among them) and never handshakes.
-    /// This is why the app attaches a crew to the live session, and gives each pairing its own link.
-    func testASecondSessionOnTheSameMockTransportDoesNotHandshake() async throws {
+    /// build a new one on the same transport. A rebuilt session needs its own transport: a transport's
+    /// event stream has one reader at a time and a session's reader lives as long as the session
+    /// (`Session.swift`: "The only reader of transport.events"), so after `stop()` the old reader
+    /// still takes events and a second session on the transport races it for `.connected` and the
+    /// handshake replies. Which one wins is the scheduler's choice, so the race itself is not
+    /// asserted; these two tests pin its two stable halves. This is why the app attaches a crew to
+    /// the live session, and gives each pairing its own link.
+    func testAStoppedSessionKeepsItsReaderAndTheNodeHandsOutOneTransport() async throws {
         let rig = await SimRig.make(.factory)
         await rig.startAndWaitReady()
-        await rig.session.stop()
+        XCTAssertTrue(rig.node.makeTransport() === rig.transport, "a rebuilt session would get the same transport")
+        XCTAssertEqual(rig.transport.connectCount, 1)
+        XCTAssertEqual(rig.node.wantConfigNonces.count, 1)
 
-        let second = Session(
-            transport: rig.node.makeTransport(), clock: rig.clock, config: SessionConfig(heartbeatIntervalMs: 0))
+        await rig.session.stop()
+        guard case .stopped = await rig.session.state() else { return XCTFail("not stopped") }
+        // The reader is for the session's lifetime: a restart handshakes again through it.
+        await rig.startAndWaitReady()
+        XCTAssertEqual(rig.transport.connectCount, 2)
+        XCTAssertEqual(rig.node.wantConfigNonces.count, 2)
+        await rig.stop()
+    }
+
+    /// The other half: while the first session's reader is away from the stream (parked inside an
+    /// event it is handling: a `rebooted` makes it handshake again, and the gate holds that write),
+    /// a second session on the same transport gets every event and handshakes.
+    func testASecondSessionHandshakesWhileTheFirstReaderIsAwayFromTheStream() async throws {
+        let clock = ManualClock()
+        let node = SimulatedNode(scenario: .factory, clock: clock)
+        node.setFriends([])
+        let transport = node.makeTransport()
+        let gate = SendGate()
+        let first = Session(
+            transport: GatedTransport(inner: transport, gate: gate), clock: clock,
+            config: SessionConfig(heartbeatIntervalMs: 0))
+        await first.start()
+        let firstReady = await eventually {
+            if case .ready = await first.state() { return true } else { return false }
+        }
+        XCTAssertTrue(firstReady)
+        XCTAssertEqual(node.wantConfigNonces.count, 1)
+
+        // The first reader takes `rebooted`, starts a handshake and awaits its want_config write,
+        // which the gate holds: from here until `releaseAll` it reads nothing.
+        gate.hold { toRadio in
+            if case .wantConfigID? = toRadio.payloadVariant { return true } else { return false }
+        }
+        var rebooted = FromRadio()
+        rebooted.rebooted = true
+        transport.emit(rebooted)
+        let parked = await eventually { gate.heldCount == 1 }
+        XCTAssertTrue(parked, "the first session's handshake write was not held")
+
+        // The link drops under it; a second session takes the transport and gets every event.
+        await transport.disconnect()
+        let second = Session(transport: node.makeTransport(), clock: clock, config: SessionConfig(heartbeatIntervalMs: 0))
+        let log = SessionCollector(await second.sessionEvents())
         await second.start()
         let ready = await eventually {
             if case .ready = await second.state() { return true } else { return false }
         }
-        XCTAssertFalse(ready, "if this ever passes, the rebuild workaround in the app can go")
+        let state = await second.state()
+        XCTAssertTrue(
+            ready,
+            "second session never handshaked; state \(state), handshakes \(node.wantConfigNonces.count), log \(log.logs)")
+        XCTAssertEqual(node.wantConfigNonces.count, 2)
+
         await second.stop()
-        rig.node.stop()
+        gate.releaseAll()
+        await first.stop()
+        node.stop()
     }
 }

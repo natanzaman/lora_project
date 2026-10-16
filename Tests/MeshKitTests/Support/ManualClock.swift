@@ -45,6 +45,31 @@ final class ManualClock: MeshClock, @unchecked Sendable {
         return sleepers.map(\.deadline).min()
     }
 
+    /// Whether a task is parked with exactly this deadline, from a `sleep` call made after
+    /// `registrations` read `after`.
+    func hasSleeper(at deadline: Int64, after registration: Int = 0) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return sleepers.contains { $0.deadline == deadline && $0.id > registration }
+    }
+
+    /// Whether a task is parked from a `sleep` call made after `registrations` read `registration`.
+    func hasSleeper(after registration: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return sleepers.contains { $0.id > registration }
+    }
+
+    /// Polls until a task is parked with exactly `deadline`. For a timer armed in a task of its
+    /// own, which registers a moment after the state that announces it: an `advance` before then
+    /// wakes nothing, and the timer later parks against the moved clock.
+    ///
+    /// Pass `after` (`registrations` read before the poke that makes a loop re-park) when the
+    /// old park has the same deadline: until the new one registers, the loop is still running and
+    /// may be between reading the clock and calling `sleep`, so an `advance` then makes it late.
+    @discardableResult
+    func waitForSleeper(at deadline: Int64, after registration: Int = 0) async -> Bool {
+        await eventually { self.hasSleeper(at: deadline, after: registration) }
+    }
+
     /// Total `sleep` calls so far; it changes whenever a task re-parks.
     var registrations: Int {
         lock.lock(); defer { lock.unlock() }

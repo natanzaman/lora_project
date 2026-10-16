@@ -198,10 +198,11 @@ final class DeliveryReceiptChecklistTests: XCTestCase {
             if let gate = refusal.gate { await h.sender.setGate(gate) }
             if let failure = refusal.failure { await h.sender.setFailure(failure) }
             await h.engine.handleInbound(try textPacket(h, 1))
-            await h.parked()
+            await h.parked(at: h.clock.nowMs() + 3_000)
             await h.advance(3_000)
             for _ in 0..<3 {
-                await h.parked()
+                // Refused: tried again 5 s later (an exact park, so each advance lands on it).
+                await h.parked(at: h.clock.nowMs() + 5_000)
                 await h.advance(5_000)
                 await h.settle()
             }
@@ -212,7 +213,7 @@ final class DeliveryReceiptChecklistTests: XCTestCase {
             XCTAssertEqual(kept.map(\.read), [false], refusal.name)
             await h.sender.setGate(nil)
             await h.sender.setFailure(nil)
-            await h.parked()
+            await h.parked(at: h.clock.nowMs() + 5_000)
             await h.advance(5_000)
             let went = await eventually { await self.envelopes(h).count == 1 }
             XCTAssertTrue(went, refusal.name)

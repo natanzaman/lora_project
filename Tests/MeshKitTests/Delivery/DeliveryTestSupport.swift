@@ -252,6 +252,15 @@ final class DeliveryHarness: @unchecked Sendable {
         await settle()
     }
 
+    /// Waits until a loop is parked with exactly `deadline`, from a `sleep` made after
+    /// `clock.registrations` read `after`. Stronger than `parked()`, which a stale park about to be
+    /// cancelled can satisfy: a loop still running may be between reading the clock and parking,
+    /// and an `advance` then registers its timer late.
+    func parked(at deadline: Int64, after mark: Int = 0, file: StaticString = #filePath, line: UInt = #line) async {
+        let ok = await clock.waitForSleeper(at: deadline, after: mark)
+        XCTAssertTrue(ok, "no task parked at now + \(deadline - clock.nowMs()) ms", file: file, line: line)
+    }
+
     func advance(_ ms: Int64) async {
         await clock.advance(byMs: ms)
     }

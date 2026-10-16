@@ -70,11 +70,12 @@ final class DeliveryReceiptEventsTests: XCTestCase {
         let collector = await h.collect()
         await h.sender.setFailure(.transportFailed("gatt"))
         await h.engine.handleInbound(try h.textPacket(from: peerB, text: "a", id: id(1)))
-        await h.parked()
+        await h.parked(at: h.clock.nowMs() + 3_000)
         await h.advance(3_000)
         let tried = await eventually { await h.sender.failedSends >= 1 }
         XCTAssertTrue(tried)
         await h.sender.setFailure(.payloadTooLarge)
+        await h.parked(at: h.clock.nowMs() + h.config.sendErrorRetryDelayMs)
         await h.advance(h.config.sendErrorRetryDelayMs)
         let large = await eventually { await h.sender.failedSends >= 2 }
         XCTAssertTrue(large)

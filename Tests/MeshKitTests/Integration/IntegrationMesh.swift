@@ -321,6 +321,8 @@ final class IntegrationEndpoint: @unchecked Sendable {
     private var _engine: DeliveryEngine?
     private var _store: DeliveryStore
     private var _queueModel: IntegrationQueueModel?
+    private var _queueStatusHold = 0
+    private var _heldQueueStatus: [MockTransport.Reply] = []
     private var _injected = 0
     private var _handled = 0
     private var updatesTask: Task<Void, Never>?
@@ -389,6 +391,54 @@ final class IntegrationEndpoint: @unchecked Sendable {
     var queueModel: IntegrationQueueModel? {
         get { lock.lock(); defer { lock.unlock() }; return _queueModel }
         set { lock.lock(); defer { lock.unlock() }; _queueModel = newValue }
+    }
+
+    /// Installs `model` and waits until the session has handled a full-queue QueueStatus for it, so
+    /// the session knows the free count before the first write. Without it the Session sends
+    /// unmetered (`freeSlots == nil`) and a loaded pump can let four texts through (peak 4).
+    /// Waits for the handled `.queueStatus` session event, not for time.
+    func primeQueueModel(
+        _ model: IntegrationQueueModel, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        queueModel = model
+        let capacity = model.capacity
+        let events = IntegrationCollector(await session.sessionEvents())
+        defer { events.cancel() }
+        let before = events.items.count
+        transport.emit(Fixtures.queueStatus(
+            res: 0, free: UInt32(capacity), maxlen: UInt32(capacity), meshPacketId: 0))
+        let handled = await eventually {
+            events.items.dropFirst(before).contains {
+                if case .queueStatus(let free, let maxlen) = $0 { return free == capacity && maxlen == capacity }
+                return false
+            }
+        }
+        XCTAssertTrue(handled, "\(name): the session never handled the priming QueueStatus", file: file, line: line)
+    }
+
+    /// Test hook (`IntegrationSessionRaceTests`): the QueueStatus replies of the next `count` phone packets are
+    /// withheld and released, in order, with the last of them. It stands for the session's pump
+    /// not having handled any of those replies before the next write (seen under load).
+    var queueStatusHoldCount: Int {
+        get { lock.withLock { _queueStatusHold } }
+        set { lock.withLock { _queueStatusHold = newValue } }
+    }
+
+    /// What goes out now for a phone packet's `replies` under `queueStatusHoldCount`.
+    fileprivate func applyQueueStatusHold(_ replies: [MockTransport.Reply]) -> [MockTransport.Reply] {
+        lock.withLock {
+            guard _queueStatusHold > 0 else { return replies }
+            _queueStatusHold -= 1
+            let isStatus: (MockTransport.Reply) -> Bool = {
+                guard case .fromRadio(let m) = $0, case .queueStatus? = m.payloadVariant else { return false }
+                return true
+            }
+            _heldQueueStatus += replies.filter(isStatus)
+            let rest = replies.filter { !isStatus($0) }
+            guard _queueStatusHold == 0 else { return rest }
+            defer { _heldQueueStatus.removeAll() }
+            return _heldQueueStatus + rest
+        }
     }
 
     /// Wires the engine and the packet forwarding; call before `session.start()`.
@@ -656,7 +706,7 @@ final class IntegrationMesh: @unchecked Sendable {
             if needsDrain { scheduleDrain(endpoint, model) }
         }
         carry(packet, from: index)
-        return out
+        return endpoint.applyQueueStatusHold(out)
     }
 
     private static func rewriteQueueStatus(_ replies: [MockTransport.Reply], free: UInt32, maxlen: UInt32) -> [MockTransport.Reply] {

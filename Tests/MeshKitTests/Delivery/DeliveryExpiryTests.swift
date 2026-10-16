@@ -43,11 +43,18 @@ final class DeliveryExpiryTests: XCTestCase {
         let age = age ?? day12
         let clock = h.clock
         await h.settle()
-        // One sleeper at a time, with time to re-park in between: `advance` over a polling loop can
-        // leave a sleeper registered against a clock that moved while its task was starting.
+        // One sleeper at a time, and the woken loop parked again before the next: `advance` over a
+        // polling loop can leave a sleeper registered against a clock that moved while its task was
+        // starting. (A fixed number of yields was not enough under load.)
         let target = start + age - 1
-        while clock.wakeNext(upTo: target) {
-            for _ in 0..<100 { await Task.yield() }
+        let first = await clock.waitForSleepers(1)
+        XCTAssertTrue(first, "the loop never parked")
+        while true {
+            let mark = clock.registrations
+            guard clock.wakeNext(upTo: target) else { break }
+            let reparked = await eventually { clock.hasSleeper(after: mark) }
+            XCTAssertTrue(reparked, "the woken loop did not park again (now \(clock.nowMs() - start - age))")
+            if !reparked { break }
         }
         clock.jump(toMs: target)
         let parked = await eventually {

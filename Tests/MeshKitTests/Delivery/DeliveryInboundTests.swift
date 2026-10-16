@@ -224,9 +224,9 @@ final class DeliveryReceiptBatchingTests: XCTestCase {
         XCTAssertEqual(sent.packet.to, MeshKit.broadcastNode)
         XCTAssertEqual(sent.packet.hopLimit, 3)
         XCTAssertEqual(sent.packet.portNum, 256)
-        // Sent: no longer pending.
-        let snap = await h.store.snapshot()
-        XCTAssertEqual(snap?.pendingReceipts.count, 0)
+        // Sent: no longer pending (the store is saved after the write returns).
+        let cleared = await eventually { await h.store.snapshot()?.pendingReceipts.count == 0 }
+        XCTAssertTrue(cleared, "still pending after the write")
         await h.engine.stop()
     }
 

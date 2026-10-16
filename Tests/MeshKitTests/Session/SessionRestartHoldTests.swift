@@ -100,10 +100,15 @@ final class SessionRestartHoldTests: XCTestCase {
     func testATimedHoldEndsWhenTheSessionLeavesReadyButAnUntimedOneStays() async throws {
         let rig = await SessionRig.make()
         await rig.startAndWaitReady()
+        // The backoff sleeps in a task of its own, armed just after `.waitingToReconnect` is set:
+        // wait for its timer before moving the clock, or the advance wakes nothing.
+        let backoff = SessionRig.quietConfig.reconnectDelayMs(attempt: 1, random: 0.5)
         await rig.session.holdSends(node: rig.ownNum, untilMs: rig.clock.nowMs() + 60_000)
         rig.transport.simulateDrop(reason: "restart")
         let ended = await eventually { await rig.session.activeSendHold() == nil }
         XCTAssertTrue(ended, "a timed hold ends with the next link loss")
+        await rig.waitState(.waitingToReconnect(attempt: 1))
+        await sessionAssertTrue(await rig.clock.waitForSleeper(at: rig.clock.nowMs() + backoff), "no backoff timer")
         await rig.advance(30_000)
         await rig.waitReady()
         _ = try await rig.session.send(text())
@@ -111,6 +116,7 @@ final class SessionRestartHoldTests: XCTestCase {
         await rig.session.holdSends(node: rig.ownNum)
         rig.transport.simulateDrop(reason: "restart")
         await rig.waitState(.waitingToReconnect(attempt: 1))
+        await sessionAssertTrue(await rig.clock.waitForSleeper(at: rig.clock.nowMs() + backoff), "no backoff timer")
         await rig.advance(30_000)
         await rig.waitReady()
         let untimed = await rig.session.activeSendHold()

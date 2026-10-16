@@ -11,7 +11,8 @@ final class CLIProcess: @unchecked Sendable {
     private let lock = NSLock()
     private var outBuffer = Data()
     private var errBuffer = Data()
-    private var finished = false
+    /// Left by each pipe reader at end of file, so `drain` knows every byte is in the buffers.
+    private let readers = DispatchGroup()
     private var started = false
 
     static func binaryURL() -> URL {
@@ -42,14 +43,6 @@ final class CLIProcess: @unchecked Sendable {
         process.standardError = errPipe
         let inPipe = stdin.map { _ in Pipe() }
         process.standardInput = inPipe ?? FileHandle.nullDevice
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            self?.append(data, toErr: false)
-        }
-        errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            self?.append(data, toErr: true)
-        }
         if let inPipe, let stdin {
             // Written before launch (small inputs fit the pipe buffer): a child that exits
             // without reading can then never SIGPIPE the test process.
@@ -58,6 +51,24 @@ final class CLIProcess: @unchecked Sendable {
         }
         try process.run()
         started = true
+        read(outPipe.fileHandleForReading, toErr: false)
+        read(errPipe.fileHandleForReading, toErr: true)
+    }
+
+    /// One blocking reader thread per pipe, to end of file. Not `readabilityHandler`: a handler
+    /// that had already taken bytes could append them after `drain` returned, so a test that read
+    /// the output right after the exit sometimes saw it empty (seen under load).
+    private func read(_ handle: FileHandle, toErr: Bool) {
+        readers.enter()
+        let readers = self.readers
+        Thread.detachNewThread { [weak self] in
+            while true {
+                let data = handle.availableData
+                if data.isEmpty { break }
+                self?.append(data, toErr: toErr)
+            }
+            readers.leave()
+        }
     }
 
     deinit { kill() }
@@ -81,7 +92,7 @@ final class CLIProcess: @unchecked Sendable {
         while Date() < deadline {
             if stdout.contains(text) { return true }
             if !process.isRunning {
-                try? await Task.sleep(nanoseconds: 50_000_000)
+                drain()
                 return stdout.contains(text)
             }
             try? await Task.sleep(nanoseconds: 10_000_000)
@@ -116,16 +127,12 @@ final class CLIProcess: @unchecked Sendable {
         drain()
     }
 
+    /// Waits until both readers reached end of file (the exited child closed its ends); bounded so a
+    /// pipe held open by something else cannot hang the test.
     private func drain() {
-        lock.lock()
-        let already = finished
-        finished = true
-        lock.unlock()
-        guard !already else { return }
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        if let rest = try? outPipe.fileHandleForReading.readToEnd() { append(rest, toErr: false) }
-        if let rest = try? errPipe.fileHandleForReading.readToEnd() { append(rest, toErr: true) }
+        if readers.wait(timeout: .now() + 10) == .timedOut {
+            XCTFail("meshctl output pipes still open 10 s after exit: the output read so far may be partial")
+        }
     }
 }
 
