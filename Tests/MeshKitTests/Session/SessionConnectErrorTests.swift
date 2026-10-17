@@ -88,6 +88,9 @@ final class SessionConnectErrorTests: XCTestCase {
         XCTAssertEqual(kept as? TestConnectError, .boom)
 
         transport.failWith = nil
+        // The reconnect sleep is registered after `.waitingToReconnect` is published; advancing
+        // before it parks would skip it and the session would never retry.
+        await sessionAssertTrue(await clock.waitForSleepers(1))
         await clock.advance(byMs: 600_000)
         await sessionWaitFor { if case .ready = await session.state() { return true } else { return false } }
         let cleared = await session.lastConnectError()
