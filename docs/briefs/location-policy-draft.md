@@ -20,7 +20,7 @@ Facts the rules rest on:
        ▲                                                           │
        └──────────────── any of A–G false (at once) ───────────────┘
           the last radio position stays on the map, marked "aging",
-          until the phone's first fix (at most 15 min, rule 15)
+          until the phone's first fix; after 15 min it reads "last seen <time>" (rule 15)
 
   A  setting on (rule 1)       E  radio's own fix ≤ 5 min old (rules 4, 10)
   B  radio paired              F  radio fix accuracy ≤ 60 m (rule 6)
@@ -48,14 +48,14 @@ The policy is checked on every input change and every 15 s (rule 11). The two GP
 | 12 | Map during a switch | Starts or stops the phone's GPS; the last shared position stays, unmarked | Clears `latest()` on every switch: blank until the new source's first fix | Keep the last fix, marked "aging", until the new source's first fix | Accuracy: the map never goes blank |
 | 13 | Both GPS sources at once | Never | Never | Never | Battery |
 | 14 | *new:* phone location permission denied, or location off | Not handled | Not handled | Radio allowed even with arrow/finder open (G is skipped); A–F still apply | Accuracy: otherwise someone with a working radio but no phone permission has no "my location" at all |
-| 15 | *new:* how long "aging" may show | No marker | No marker | Hide the aged radio position after 15 min | Accuracy: if the phone never gets a fix (rule 14, indoors), an old position would stay on the map forever. 15 min matches festy's oldest-stamp limit (rule 10) |
+| 15 | *new:* old positions (mine and every crew member's) | No marker | No marker | Never hide an old position. After 15 min, label it plainly: "last seen <time>". A richer style can come later (Natan, 2026-10-17) | Clarity: people stay findable from their last position, and nobody mistakes it for a live one. 15 min matches festy's oldest-stamp limit (rule 10). Crew members' markers are drawn by festy's map, so that part is festy's change |
 | 16 | *new:* lag while moving | Not handled | Not handled | Accept it; no rule. Shorten the radio's 120 s fix interval only if the phone tests show a problem | A "fresh" radio fix can be up to 120 s old: about 170 m behind at walking pace (1.4 m/s). Rule 8 already gives the phone's GPS where it matters; a shorter interval costs radio battery |
 
 ## To add (in the rules above)
 
 1. **Rule 1, on/off setting as a policy input.** Why: festy's flag is the reason it uses the phone today, and the shared policy must keep that switch.
 2. **Rule 14, phone permission denied.** Why: no "my location" at all otherwise, even with a working radio.
-3. **Rule 15, aging limit of 15 min.** Why: without it a stale position can stay on the map forever.
+3. **Rule 15, old positions stay, labelled "last seen <time>" after 15 min.** Why: an old position is still useful for finding someone, but must not look live.
 4. **Rule 16, lag while moving: accepted, measured on phones.** Why: a known cost of the radio's GPS, so it's a decision, not a surprise.
 
 ## To remove or improve
