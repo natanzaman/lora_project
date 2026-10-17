@@ -118,12 +118,12 @@ final class DiagnosticLeakTests: XCTestCase {
         ])
         // Events: the mapper keeps the id, the kind number and the state, never the `ref`.
         let eventRef = "\(marker):secret-place"
-        log.record(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(OutboundMessage(
-            msgId: 0xE1, text: "", sentAtMs: 1, state: .heardOnMesh, attempts: 1,
-            event: EventMessage(sentAtMs: 1, kind: .going, ref: eventRef)))))
-        log.record(DiagnosticMapper.kinds(for: DeliveryUpdate.incomingEvent(IncomingEvent(
+        log.record(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(OutboundMessage(
+            msgId: 0xE1, payload: .event(EventMessage(sentAtMs: 1, kind: .going, ref: eventRef)), sentAtMs: 1,
+            state: .heardOnMesh, attempts: 1)))))
+        log.record(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.incomingEvent(IncomingEvent(
             fromNode: alexNum, msgId: 0xE2, event: EventMessage(sentAtMs: 1, kind: .here, ref: eventRef),
-            sentAtMs: 1, receivedAtMs: 2, hopsAway: 1))))
+            sentAtMs: 1, receivedAtMs: 2, hopsAway: 1)))))
         log.record(.appLaunch(appVersion: DiagnosticVersion("1.0"), build: DiagnosticVersion("1"), os: DiagnosticVersion("17.5")))
         await rig.stop()
 
@@ -200,7 +200,7 @@ final class DiagnosticLeakTests: XCTestCase {
         let logLines = rig.events.logs.joined(separator: "\n")
         XCTAssertFalse(logLines.isEmpty)
         XCTAssertTrue(rig.events.items.contains { if case .position(let p) = $0 { return abs(p.lat - 41.31415926) < 1e-6 } else { return false } })
-        XCTAssertTrue(updates.items.contains { if case .incomingText(let t) = $0 { return t.text.contains(marker) } else { return false } })
+        XCTAssertTrue(updates.items.contains { if case .record(.incomingText(let t)) = $0 { return t.text.contains(marker) } else { return false } })
     }
 
     func testAFirmwareLogRecordLeavesOnlyItsCode() throws {

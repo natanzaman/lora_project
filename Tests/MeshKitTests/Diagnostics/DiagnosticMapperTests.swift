@@ -14,7 +14,7 @@ final class DiagnosticMapperTests: XCTestCase {
     func testEveryDeliveryStateMapsToAnOutboundKindWithTheTextSizeOnly() throws {
         for state in [DeliveryState.queued, .handedToNode, .heardOnMesh, .delivered, .failed] {
             let failure: DeliveryFailure? = state == .failed ? .noReceipt : nil
-            let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.outbound(outbound(state, failure: failure, text: "h\u{e9}llo")))
+            let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(outbound(state, failure: failure, text: "h\u{e9}llo"))))
             XCTAssertEqual(kinds, [.outbound(
                 msgId: DiagnosticMsgId(0x0123_4567_89AB_CDEF), bytes: 6, state: state, attempt: 1,
                 failure: failure.map { DiagnosticMapper.code(for: $0) })], "\(state)")
@@ -27,15 +27,15 @@ final class DiagnosticMapperTests: XCTestCase {
         var after = before
         after.deliveredTo = [1, 2]            // a receipt from one more member: not a state change
         after.updatedAtMs = 99
-        XCTAssertTrue(DiagnosticMapper.kinds(for: DeliveryUpdate.outbound(after), previous: before).isEmpty)
+        XCTAssertTrue(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(after)), previous: before).isEmpty)
         after.attempts = 2
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outbound(after), previous: before).count, 1)
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(after)), previous: before).count, 1)
         after.attempts = 1
         after.state = .heardOnMesh
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outbound(after), previous: before).count, 1)
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(after)), previous: before).count, 1)
         after.state = .handedToNode
         after.failure = .expired
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outbound(after), previous: before).count, 1)
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(after)), previous: before).count, 1)
     }
 
     // MARK: Events (fable-40 #29)
@@ -45,14 +45,14 @@ final class DiagnosticMapperTests: XCTestCase {
         ref: String? = "zzrefq7x3:secret-place"
     ) -> OutboundMessage {
         OutboundMessage(
-            msgId: 0x0123_4567_89AB_CDEF, text: "", sentAtMs: 1, state: state, attempts: attempts, failure: failure,
-            event: EventMessage(sentAtMs: 1, kind: kind, ref: ref, code: 7, etaMin: 15))
+            msgId: 0x0123_4567_89AB_CDEF, payload: .event(EventMessage(sentAtMs: 1, kind: kind, ref: ref, code: 7, etaMin: 15)),
+            sentAtMs: 1, state: state, attempts: attempts, failure: failure)
     }
 
     func testEveryDeliveryStateOfAnEventMapsToAnOutboundEventKindWithNoRef() throws {
         for state in [DeliveryState.queued, .handedToNode, .heardOnMesh, .delivered, .failed] {
             let failure: DeliveryFailure? = state == .failed ? .superseded : nil
-            let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(eventRecord(state, failure: failure, kind: .checkedIn)))
+            let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(eventRecord(state, failure: failure, kind: .checkedIn))))
             XCTAssertEqual(kinds, [.outboundEvent(
                 msgId: DiagnosticMsgId(0x0123_4567_89AB_CDEF), kind: Int(EventKind.checkedIn.rawValue), state: state,
                 attempt: 1, failure: failure.map { DiagnosticMapper.code(for: $0) })], "\(state)")
@@ -67,22 +67,22 @@ final class DiagnosticMapperTests: XCTestCase {
         var after = before
         after.deliveredTo = [1, 2]            // a receipt from one more member: not a state change
         after.updatedAtMs = 99
-        XCTAssertTrue(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(after), previous: before).isEmpty)
+        XCTAssertTrue(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(after)), previous: before).isEmpty)
         after.attempts = 2
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(after), previous: before).count, 1)
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(after)), previous: before).count, 1)
         after.attempts = 1
         after.state = .heardOnMesh
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(after), previous: before).count, 1)
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(after)), previous: before).count, 1)
         after.state = .handedToNode
         after.failure = .superseded
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.outboundEvent(after), previous: before).count, 1)
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(after)), previous: before).count, 1)
     }
 
     func testAnIncomingEventMapsToItsSenderIdKindAndHopsOnly() throws {
         let incoming = IncomingEvent(
             fromNode: 0x51A0_1001, msgId: 0xAB, event: EventMessage(sentAtMs: 5, kind: .here, ref: "zzrefq7x3:secret-place"),
             sentAtMs: 5, receivedAtMs: 6, hopsAway: 2)
-        let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.incomingEvent(incoming))
+        let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.record(.incomingEvent(incoming)))
         XCTAssertEqual(kinds, [.incomingEvent(
             from: NodeTag(0x51A0_1001), msgId: DiagnosticMsgId(0xAB), kind: Int(EventKind.here.rawValue), hops: 2)])
         XCTAssertEqual(kinds.first?.level, .info)
@@ -93,51 +93,51 @@ final class DiagnosticMapperTests: XCTestCase {
     func testTheTrackerEmitsAnOutboundEventOnlyWhenItChanges() {
         var tracker = DiagnosticOutboundTracker()
         let queued = eventRecord(.queued, attempts: 0)
-        XCTAssertEqual(tracker.kinds(for: .outboundEvent(queued)).count, 1)
-        XCTAssertTrue(tracker.kinds(for: .outboundEvent(queued)).isEmpty)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(queued))).count, 1)
+        XCTAssertTrue(tracker.kinds(for: .record(.outbound(queued))).isEmpty)
         var receipted = queued
         receipted.recipients = [RecipientStatus(node: 1)]
-        XCTAssertTrue(tracker.kinds(for: .outboundEvent(receipted)).isEmpty)
-        XCTAssertEqual(tracker.kinds(for: .outboundEvent(eventRecord(.handedToNode))).count, 1)
-        XCTAssertEqual(tracker.kinds(for: .outboundEvent(eventRecord(.failed, failure: .superseded))).count, 1)
+        XCTAssertTrue(tracker.kinds(for: .record(.outbound(receipted))).isEmpty)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(eventRecord(.handedToNode)))).count, 1)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(eventRecord(.failed, failure: .superseded)))).count, 1)
     }
 
     func testTheTrackerEmitsOnlyChangesAndKeepsNoText() {
         var tracker = DiagnosticOutboundTracker(capacity: 2)
         let queued = outbound(.queued, attempts: 0)
-        XCTAssertEqual(tracker.kinds(for: .outbound(queued)).count, 1)
-        XCTAssertTrue(tracker.kinds(for: .outbound(queued)).isEmpty)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(queued))).count, 1)
+        XCTAssertTrue(tracker.kinds(for: .record(.outbound(queued))).isEmpty)
         var receipted = queued
         receipted.recipients = [RecipientStatus(node: 1)]
-        XCTAssertTrue(tracker.kinds(for: .outbound(receipted)).isEmpty)
-        XCTAssertEqual(tracker.kinds(for: .outbound(outbound(.handedToNode))).count, 1)
-        XCTAssertEqual(tracker.kinds(for: .outbound(outbound(.failed, failure: .noReceipt))).count, 1)
+        XCTAssertTrue(tracker.kinds(for: .record(.outbound(receipted))).isEmpty)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(outbound(.handedToNode)))).count, 1)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(outbound(.failed, failure: .noReceipt)))).count, 1)
         // The record that failed later gets a receipt and is delivered: another change.
-        XCTAssertEqual(tracker.kinds(for: .outbound(outbound(.delivered))).count, 1)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(outbound(.delivered)))).count, 1)
         // The capacity is bounded: an old id is forgotten and reported again.
         var other = queued
         other.msgId = 2
         var third = queued
         third.msgId = 3
-        XCTAssertEqual(tracker.kinds(for: .outbound(other)).count, 1)
-        XCTAssertEqual(tracker.kinds(for: .outbound(third)).count, 1)
-        XCTAssertEqual(tracker.kinds(for: .outbound(queued)).count, 1)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(other))).count, 1)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(third))).count, 1)
+        XCTAssertEqual(tracker.kinds(for: .record(.outbound(queued))).count, 1)
     }
 
     func testAnIncomingTextIsItsSenderTagIdSizeAndWhetherItIsAReply() {
         let text = IncomingText(fromNode: 0x51A0_1001, msgId: 7, text: "caf\u{e9} \u{1F600}", sentAtMs: 1, receivedAtMs: 2,
                                 replyTo: Receipt(fromNode: 5, msgId: 6))
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.incomingText(text)), [
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.incomingText(text))), [
             .incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(7), bytes: 10, isReply: true, hops: nil)])
         var plain = text
         plain.replyTo = nil
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.incomingText(plain)), [
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.incomingText(plain))), [
             .incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(7), bytes: 10, isReply: false, hops: nil)])
     }
 
     func testAnIncomingTextCarriesTheHopsItArrivedWith() {
         let text = IncomingText(fromNode: 0x51A0_1001, msgId: 7, text: "hi", sentAtMs: 1, receivedAtMs: 2, hopsAway: 2)
-        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.incomingText(text)), [
+        XCTAssertEqual(DiagnosticMapper.kinds(for: DeliveryUpdate.record(.incomingText(text))), [
             .incomingText(from: NodeTag(0x1001), msgId: DiagnosticMsgId(7), bytes: 2, isReply: false, hops: 2)])
     }
 

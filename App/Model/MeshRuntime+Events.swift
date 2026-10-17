@@ -279,7 +279,7 @@ extension MeshRuntime {
         // A roster announce carries one member, not a count, so no member count is passed.
         log.record(outboundTracker.kinds(for: update))
         switch update {
-        case .outbound(let message):
+        case .record(.outbound(let message)) where !message.isEvent:
             outbound[message.msgId] = message
             if outbound.count > 400 {
                 // Keep the newest; the engine prunes its own table the same way.
@@ -287,7 +287,7 @@ extension MeshRuntime {
                 outbound = Dictionary(keep.map { ($0.msgId, $0) }, uniquingKeysWith: { a, _ in a })
             }
             rebuildConversation()
-        case .incomingText(let text):
+        case .record(.incomingText(let text)):
             if appState.record(text) {
                 persistState()
                 rebuildConversation()
@@ -301,7 +301,7 @@ extension MeshRuntime {
             }
         case .roster, .dropped, .receiptsSent, .receiptsReceived, .receiptsRequeued:
             break
-        case .outboundEvent, .incomingEvent:
+        case .record(.outbound), .record(.incomingEvent):
             // The demo app sends and shows no events (festy does).
             break
         }

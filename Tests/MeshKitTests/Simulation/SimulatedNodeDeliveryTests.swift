@@ -119,7 +119,7 @@ final class SimulatedNodeDeliveryTests: XCTestCase {
         for packet in rig.received.items { await engine.handleInbound(packet) }
 
         let texts = updates.items.compactMap { update -> IncomingText? in
-            if case .incomingText(let t) = update { return t } else { return nil }
+            if case .record(.incomingText(let t)) = update { return t } else { return nil }
         }
         XCTAssertEqual(texts.count, 1, "the second copy is a duplicate")
         XCTAssertEqual(texts.first?.text, "see you at camp")
@@ -225,9 +225,9 @@ final class SimulatedNodeDeliveryTests: XCTestCase {
         await rig.received.wait { $0.contains { $0.portNum == MeshKit.privateAppPort } }
         for packet in rig.received.items { await engine.handleInbound(packet) }
         // The collector receives updates on its own task: wait for the text before reading.
-        await updates.wait { $0.contains { if case .incomingText = $0 { return true } else { return false } } }
+        await updates.wait { $0.contains { if case .record(.incomingText) = $0 { return true } else { return false } } }
         let texts = updates.items.compactMap { update -> IncomingText? in
-            if case .incomingText(let t) = update { return t } else { return nil }
+            if case .record(.incomingText(let t)) = update { return t } else { return nil }
         }
         XCTAssertEqual(texts.first?.replyTo, ref)
         await engine.stop()
@@ -245,11 +245,11 @@ final class SimulatedNodeDeliveryTests: XCTestCase {
         let pump = pump(rig, into: engine)
         let first = try await engine.send(text: "first")
         let answered = await rig.drive {
-            updates.items.contains { if case .incomingText = $0 { return true } else { return false } }
+            updates.items.contains { if case .record(.incomingText) = $0 { return true } else { return false } }
         }
         XCTAssertTrue(answered)
         let texts = updates.items.compactMap { update -> IncomingText? in
-            if case .incomingText(let t) = update { return t } else { return nil }
+            if case .record(.incomingText(let t)) = update { return t } else { return nil }
         }
         XCTAssertEqual(texts.count, 1)
         XCTAssertEqual(texts.first?.text, "Same here")
@@ -260,7 +260,7 @@ final class SimulatedNodeDeliveryTests: XCTestCase {
         _ = try await engine.send(text: "second")
         await sessionWaitFor { rig.node.packets(port: .privateApp).count == 2 }
         await rig.drive(stepMs: 500, maxSteps: 30) { false }  // 15 s of simulated time
-        let count = updates.items.filter { if case .incomingText = $0 { return true } else { return false } }.count
+        let count = updates.items.filter { if case .record(.incomingText) = $0 { return true } else { return false } }.count
         XCTAssertEqual(count, 1)
         pump.cancel()
         await engine.stop()

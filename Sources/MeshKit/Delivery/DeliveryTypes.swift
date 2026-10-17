@@ -58,11 +58,19 @@ public struct RecipientStatus: Sendable, Codable, Equatable {
     }
 }
 
+/// What an outbound record carries: the body it seals as (spec 5: a text, or an event, type 4).
+/// Fixed with the record, so every attempt is the same plaintext under the same nonce.
+public enum MessagePayload: Sendable, Equatable {
+    case text(String)
+    /// The event's own `sentAtMs` is not the one sealed: the record's is (`OutboundMessage.sentAtMs`).
+    case event(EventMessage)
+}
+
 /// One text or event we sent, with its tracked delivery state. Persisted verbatim.
 public struct OutboundMessage: Sendable, Codable, Equatable {
     public var msgId: UInt64
-    /// Empty for an event.
-    public var text: String
+    /// The text or the event; `text`, `event` and `isEvent` read it.
+    public var payload: MessagePayload
     /// Fixed forever: retries re-send the same bytes so receivers dedupe by msgId.
     public var sentAtMs: Int64
     public var state: DeliveryState
@@ -83,9 +91,6 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
     public var handedAtMs: Int64?
     /// The first time it was heard on the mesh. Set once, never cleared.
     public var heardAtMs: Int64?
-    /// Set for an event (spec 5, type 4), nil for a text. Its `sentAtMs` equals the record's;
-    /// the record's is the one sealed (fixed, so retries re-send the same bytes).
-    public var event: EventMessage?
 
     // Persisted internals the engine needs to resume.
     /// The 12-byte envelope nonce; `msgId` is its first 8 bytes.
@@ -95,15 +100,15 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
     public var rejectCount: Int
 
     public init(
-        msgId: UInt64, text: String, sentAtMs: Int64, state: DeliveryState = .queued,
+        msgId: UInt64, payload: MessagePayload, sentAtMs: Int64, state: DeliveryState = .queued,
         attempts: Int = 0, nextAttemptAtMs: Int64? = nil, failure: DeliveryFailure? = nil,
         deliveredTo: [UInt32] = [], updatedAtMs: Int64 = 0,
         nonce: Data = Data(), sealedFromNode: UInt32? = nil, rejectCount: Int = 0,
         replyTo: Receipt? = nil, recipients: [RecipientStatus] = [],
-        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil, event: EventMessage? = nil
+        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil
     ) {
         self.msgId = msgId
-        self.text = text
+        self.payload = payload
         self.sentAtMs = sentAtMs
         self.state = state
         self.attempts = attempts
@@ -118,23 +123,80 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         self.recipients = recipients
         self.handedAtMs = handedAtMs
         self.heardAtMs = heardAtMs
-        self.event = event
     }
 
-    /// True for an event record (`event != nil`).
+    /// A text record (`payload` `.text(text)`).
+    public init(
+        msgId: UInt64, text: String, sentAtMs: Int64, state: DeliveryState = .queued,
+        attempts: Int = 0, nextAttemptAtMs: Int64? = nil, failure: DeliveryFailure? = nil,
+        deliveredTo: [UInt32] = [], updatedAtMs: Int64 = 0,
+        nonce: Data = Data(), sealedFromNode: UInt32? = nil, rejectCount: Int = 0,
+        replyTo: Receipt? = nil, recipients: [RecipientStatus] = [],
+        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil
+    ) {
+        self.init(
+            msgId: msgId, payload: .text(text), sentAtMs: sentAtMs, state: state, attempts: attempts,
+            nextAttemptAtMs: nextAttemptAtMs, failure: failure, deliveredTo: deliveredTo,
+            updatedAtMs: updatedAtMs, nonce: nonce, sealedFromNode: sealedFromNode,
+            rejectCount: rejectCount, replyTo: replyTo, recipients: recipients,
+            handedAtMs: handedAtMs, heardAtMs: heardAtMs)
+    }
+
+    /// The text; empty for an event.
+    public var text: String {
+        if case .text(let text) = payload { return text }
+        return ""
+    }
+
+    /// The event, nil for a text.
+    public var event: EventMessage? {
+        if case .event(let event) = payload { return event }
+        return nil
+    }
+
+    /// True for an event record.
     public var isEvent: Bool { event != nil }
 
     private enum CodingKeys: String, CodingKey {
-        case msgId, text, sentAtMs, state, attempts, nextAttemptAtMs, failure, deliveredTo, updatedAtMs
-        case nonce, sealedFromNode, rejectCount, replyTo, recipients, handedAtMs, heardAtMs, event
+        case msgId, payload, sentAtMs, state, attempts, nextAttemptAtMs, failure, deliveredTo, updatedAtMs
+        case nonce, sealedFromNode, rejectCount, replyTo, recipients, handedAtMs, heardAtMs
+        /// Version 1 to 3 records only (top-level, in place of `payload`).
+        case text, event
     }
 
-    /// Files written before replies, read receipts or events have none of the new keys (and, as
-    /// synthesized Codable did, omit nil optionals): they decode with the defaults.
+    /// The tagged `payload` object (version 4): `{"kind":"text","text":…}` or `{"kind":"event","event":…}`.
+    private enum PayloadKeys: String, CodingKey {
+        case kind, text, event
+    }
+
+    /// Version 4 records carry `payload`; files written before it have a top-level `text` and, for an
+    /// event, `event`. Files written before replies, read receipts or events have none of the newer
+    /// keys (and, as synthesized Codable did, omit nil optionals): they decode with the defaults.
+    /// A record with `payload` and a legacy `event` or non-empty `text` is corrupt.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         msgId = try c.decode(UInt64.self, forKey: .msgId)
-        text = try c.decode(String.self, forKey: .text)
+        if c.contains(.payload) {
+            let legacyText = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+            guard !c.contains(.event), legacyText.isEmpty else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .payload, in: c, debugDescription: "payload together with a legacy text or event")
+            }
+            let p = try c.nestedContainer(keyedBy: PayloadKeys.self, forKey: .payload)
+            switch try p.decode(String.self, forKey: .kind) {
+            case "text" where !p.contains(.event):
+                payload = .text(try p.decode(String.self, forKey: .text))
+            case "event" where !p.contains(.text):
+                payload = .event(try p.decode(EventMessage.self, forKey: .event))
+            default:
+                throw DecodingError.dataCorruptedError(
+                    forKey: .kind, in: p, debugDescription: "unknown or mixed payload kind")
+            }
+        } else {
+            let text = try c.decode(String.self, forKey: .text)
+            // As before version 4: an event record's (empty) text is not kept.
+            payload = try c.decodeIfPresent(EventMessage.self, forKey: .event).map(MessagePayload.event) ?? .text(text)
+        }
         sentAtMs = try c.decode(Int64.self, forKey: .sentAtMs)
         state = try c.decode(DeliveryState.self, forKey: .state)
         attempts = try c.decode(Int.self, forKey: .attempts)
@@ -149,7 +211,37 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         recipients = try c.decodeIfPresent([RecipientStatus].self, forKey: .recipients) ?? []
         handedAtMs = try c.decodeIfPresent(Int64.self, forKey: .handedAtMs)
         heardAtMs = try c.decodeIfPresent(Int64.self, forKey: .heardAtMs)
-        event = try c.decodeIfPresent(EventMessage.self, forKey: .event)
+    }
+
+    /// Writes only the version 4 shape: no top-level `text` or `event`, so a version 3 build fails
+    /// to decode the record (and quarantines the file) instead of resealing it as something else.
+    /// Nil optionals are omitted, as synthesized Codable did.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(msgId, forKey: .msgId)
+        var p = c.nestedContainer(keyedBy: PayloadKeys.self, forKey: .payload)
+        switch payload {
+        case .text(let text):
+            try p.encode("text", forKey: .kind)
+            try p.encode(text, forKey: .text)
+        case .event(let event):
+            try p.encode("event", forKey: .kind)
+            try p.encode(event, forKey: .event)
+        }
+        try c.encode(sentAtMs, forKey: .sentAtMs)
+        try c.encode(state, forKey: .state)
+        try c.encode(attempts, forKey: .attempts)
+        try c.encodeIfPresent(nextAttemptAtMs, forKey: .nextAttemptAtMs)
+        try c.encodeIfPresent(failure, forKey: .failure)
+        try c.encode(deliveredTo, forKey: .deliveredTo)
+        try c.encode(updatedAtMs, forKey: .updatedAtMs)
+        try c.encode(nonce, forKey: .nonce)
+        try c.encodeIfPresent(sealedFromNode, forKey: .sealedFromNode)
+        try c.encode(rejectCount, forKey: .rejectCount)
+        try c.encodeIfPresent(replyTo, forKey: .replyTo)
+        try c.encode(recipients, forKey: .recipients)
+        try c.encodeIfPresent(handedAtMs, forKey: .handedAtMs)
+        try c.encodeIfPresent(heardAtMs, forKey: .heardAtMs)
     }
 }
 
@@ -212,16 +304,23 @@ public enum AnnounceResult: Sendable, Equatable {
     case gated(PacketSendError)
     /// `uid` or `displayName` is outside the spec 5 limits.
     case invalid(EnvelopeError)
+    /// The calling task was cancelled before or while the sender wrote it: nothing was sent, not a
+    /// link problem.
+    case cancelled
 }
 
-public enum DeliveryUpdate: Sendable, Equatable {
-    /// Any change to an outbound text record.
+/// A message record a `DeliveryUpdate.record` carries: ours (text or event) or a member's.
+public enum DeliveryRecord: Sendable, Equatable {
+    /// Any change to one of our outbound records, text or event (by `payload`).
     case outbound(OutboundMessage)
-    /// Any change to an outbound event record (`event != nil`).
-    case outboundEvent(OutboundMessage)
     case incomingText(IncomingText)
     /// A new event from another member; a receipt for it is queued like for a text.
     case incomingEvent(IncomingEvent)
+}
+
+public enum DeliveryUpdate: Sendable, Equatable {
+    /// A new incoming text or event, or any change to an outbound record.
+    case record(DeliveryRecord)
     /// New valid roster announce; the app owns the roster, we only surface it.
     case roster(fromNode: UInt32, RosterAnnounce)
     /// An inbound envelope was rejected. `reason` is an `EnvelopeError` or

@@ -216,11 +216,11 @@ actor DeliveryCollector {
     func stop() { task?.cancel() }
 
     var outboundStates: [DeliveryState] {
-        items.compactMap { if case .outbound(let m) = $0 { return m.state } else { return nil } }
+        items.compactMap { if case .record(.outbound(let m)) = $0, !m.isEvent { return m.state } else { return nil } }
     }
 
     var texts: [IncomingText] {
-        items.compactMap { if case .incomingText(let t) = $0 { return t } else { return nil } }
+        items.compactMap { if case .record(.incomingText(let t)) = $0 { return t } else { return nil } }
     }
 
     var dropReasons: [String] {
@@ -233,7 +233,7 @@ actor DeliveryCollector {
     }
 
     var outboundCount: Int {
-        items.filter { if case .outbound = $0 { return true } else { return false } }.count
+        items.filter { if case .record(.outbound(let m)) = $0, !m.isEvent { return true } else { return false } }.count
     }
 }
 

@@ -4,7 +4,7 @@ import Foundation
 /// numbers, coordinates and message text are dropped: a mapper reads a field only to count it,
 /// measure it or turn it into a tag or a code, and never copies one into a kind.
 ///
-/// Stateless on purpose. `DeliveryUpdate.outbound` repeats a record on every change (a receipt
+/// Stateless on purpose. `DeliveryRecord.outbound` repeats a record on every change (a receipt
 /// from one more member changes it too), so the caller passes the previous record and gets
 /// `nil` back when state, attempt and failure are the same; `DiagnosticOutboundTracker` is the
 /// ready-made caller.
@@ -71,18 +71,14 @@ public enum DiagnosticMapper {
     // MARK: Delivery
 
     /// Kinds for a delivery update. `previous` is the last record seen for the same `msgId`
-    /// (nil if none): an `.outbound` whose state, attempt and failure equal it gives nothing.
+    /// (nil if none): an outbound record whose state, attempt and failure equal it gives nothing.
     /// `memberCount` is the roster size the caller holds, for `.roster`.
     public static func kinds(
         for update: DeliveryUpdate, previous: OutboundMessage? = nil, memberCount: Int? = nil
     ) -> [DiagnosticKind] {
         switch update {
-        case .outbound(let message):
-            return outboundKind(message, previous: previous).map { [$0] } ?? []
-        case .incomingText(let text):
-            return [.incomingText(
-                from: NodeTag(text.fromNode), msgId: DiagnosticMsgId(text.msgId), bytes: text.text.utf8.count,
-                isReply: text.replyTo != nil, hops: text.hopsAway)]
+        case .record(let record):
+            return kinds(for: record, previous: previous)
         case .roster(let fromNode, _):
             return [.rosterAnnounce(from: NodeTag(fromNode), memberCount: memberCount)]
         case .dropped(let fromNode, let reason):
@@ -99,8 +95,24 @@ public enum DiagnosticMapper {
                 packetId: packetId, receiptIds: msgIds(receipts), readIds: msgIds(reads), isRepeat: nil)]
         case .receiptsRequeued(let packetId, let receipts, let reads):
             return [.receiptsRequeued(packetId: packetId, receipts: receipts, reads: reads)]
-        case .outboundEvent(let message):
-            return outboundEventKind(message, previous: previous).map { [$0] } ?? []
+        }
+    }
+
+    /// Kinds for a message record: `.outbound` for our text, `.outboundEvent` for our event (by its
+    /// payload), `.incomingText` / `.incomingEvent` for a member's. `previous` as for `kinds(for:)`.
+    public static func kinds(for record: DeliveryRecord, previous: OutboundMessage? = nil) -> [DiagnosticKind] {
+        switch record {
+        case .outbound(let message):
+            switch message.payload {
+            case .text:
+                return outboundKind(message, previous: previous).map { [$0] } ?? []
+            case .event:
+                return outboundEventKind(message, previous: previous).map { [$0] } ?? []
+            }
+        case .incomingText(let text):
+            return [.incomingText(
+                from: NodeTag(text.fromNode), msgId: DiagnosticMsgId(text.msgId), bytes: text.text.utf8.count,
+                isReply: text.replyTo != nil, hops: text.hopsAway)]
         case .incomingEvent(let event):
             return [.incomingEvent(
                 from: NodeTag(event.fromNode), msgId: DiagnosticMsgId(event.msgId),
@@ -216,12 +228,13 @@ public struct DiagnosticOutboundTracker: Sendable {
     }
 
     public mutating func kinds(for update: DeliveryUpdate, memberCount: Int? = nil) -> [DiagnosticKind] {
+        // Every other update has no record to compare (no `default:`, so a new case is decided here).
         let message: OutboundMessage
-        let isEvent: Bool
         switch update {
-        case .outbound(let m): (message, isEvent) = (m, false)
-        case .outboundEvent(let m): (message, isEvent) = (m, true)
-        default: return DiagnosticMapper.kinds(for: update, memberCount: memberCount)
+        case .record(.outbound(let m)): message = m
+        case .record(.incomingText), .record(.incomingEvent), .roster, .dropped, .memberHeard, .receiptsSent,
+             .receiptsReceived, .receiptsRequeued:
+            return DiagnosticMapper.kinds(for: update, memberCount: memberCount)
         }
         let now = Seen(state: message.state, attempts: message.attempts, failure: message.failure)
         if seen[message.msgId] == now { return [] }
@@ -230,9 +243,6 @@ public struct DiagnosticOutboundTracker: Sendable {
             if order.count > capacity { seen[order.removeFirst()] = nil }
         }
         seen[message.msgId] = now
-        let kind = isEvent
-            ? DiagnosticMapper.outboundEventKind(message, previous: nil)
-            : DiagnosticMapper.outboundKind(message, previous: nil)
-        return kind.map { [$0] } ?? []
+        return DiagnosticMapper.kinds(for: DeliveryRecord.outbound(message))
     }
 }
