@@ -63,12 +63,19 @@ public final class SimulatedNode: @unchecked Sendable {
         public var longName: String
         public var shortName: String
         public var position: Fix?
+        /// When `position` was taken, ms since epoch; nil = unknown. The handshake dump reports it
+        /// as the friend's `lastHeard` and position time (unknown: "now").
+        public var positionTimeMs: Int64?
 
-        public init(nodeNum: UInt32, longName: String, shortName: String, position: Fix? = nil) {
+        public init(
+            nodeNum: UInt32, longName: String, shortName: String, position: Fix? = nil,
+            positionTimeMs: Int64? = nil
+        ) {
             self.nodeNum = nodeNum
             self.longName = longName
             self.shortName = shortName
             self.position = position
+            self.positionTimeMs = positionTimeMs
         }
     }
 
@@ -296,11 +303,13 @@ public final class SimulatedNode: @unchecked Sendable {
     public func moveFriend(_ friend: UInt32, to lat: Double, _ lng: Double) {
         guard let target = Fix(lat: lat, lng: lng).clamped() else { return }  // NaN: ignored
         let (lat, lng) = (target.lat, target.lng)
+        let now = clock.nowMs()
         let fix = locked { () -> Fix? in
             guard let i = state.friends.firstIndex(where: { $0.nodeNum == friend }) else { return nil }
             let altitude = state.friends[i].position?.altitudeM ?? 10
             let fix = Fix(lat: lat, lng: lng, altitudeM: altitude)
             state.friends[i].position = fix
+            state.friends[i].positionTimeMs = now
             return fix
         }
         guard let fix else { return }

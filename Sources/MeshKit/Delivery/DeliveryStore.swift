@@ -149,15 +149,17 @@ public actor InMemoryDeliveryStore: DeliveryStore {
     }
 }
 
-/// One JSON file, written atomically (temp file then replace).
+/// One JSON file, written atomically through `AtomicJSONFile` (temp file then replace).
 ///
 /// The file holds message texts and the crew's traffic history, so it is owner-only
 /// (0600, in a 0700 directory when the store creates it) and, on iOS, protected
 /// until first unlock. Every write creates a fresh 0600 temp file and renames it
-/// over the old one, so the mode never depends on what was there before.
+/// over the old one, so the mode never depends on what was there before. The temp
+/// file is synced first: accepted replay-window entries must be durable before they
+/// are acted on.
 ///
-/// A file that reads but does not decode (or has another version) is moved to
-/// `<name>.corrupt-<ms>` and treated as empty: the app starts, and the bad file
+/// A file that reads but does not decode (or has another version, newer included) is
+/// moved to `<name>.corrupt-<ms>` and treated as empty: the app starts, and the bad file
 /// stays for diagnosis (the newest `keptCorruptFiles` only). A file that cannot be
 /// read at all (permissions, data protection while locked, I/O error) throws
 /// instead: it may be fine later, and quarantining it would throw the queue and
@@ -166,17 +168,16 @@ public actor FileDeliveryStore: DeliveryStore {
     public static let keptCorruptFiles = 3
 
     public let url: URL
-    private let clock: MeshClock
+    private let file: AtomicJSONFile
 
     public init(url: URL, clock: MeshClock = SystemClock()) {
         self.url = url
-        self.clock = clock
+        self.file = AtomicJSONFile(url: url, clock: clock, keptCorruptFiles: Self.keptCorruptFiles)
     }
 
     public func load() async throws -> DeliverySnapshot? {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else { return nil }
-        let data = try Data(contentsOf: url)
+        // A read error throws as it is, before any quarantine.
+        guard let data = try file.read() else { return nil }
         do {
             let snapshot = try JSONDecoder().decode(DeliverySnapshot.self, from: data)
             guard (1...DeliverySnapshot.currentVersion).contains(snapshot.version) else {
@@ -184,7 +185,7 @@ public actor FileDeliveryStore: DeliveryStore {
             }
             return snapshot
         } catch {
-            moveAside()
+            file.quarantine()
             return nil
         }
     }
@@ -192,97 +193,6 @@ public actor FileDeliveryStore: DeliveryStore {
     public func save(_ snapshot: DeliverySnapshot) async throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(snapshot)
-        let directory = url.deletingLastPathComponent()
-        if !FileManager.default.fileExists(atPath: directory.path) {
-            // The attributes also apply to every intermediate directory created.
-            try FileManager.default.createDirectory(
-                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        }
-        try Self.writeOwnerOnly(data, to: url)
-    }
-
-    /// Temp file created 0600 next to `url`, synced, then renamed over it (atomic replace).
-    private static func writeOwnerOnly(_ data: Data, to url: URL) throws {
-        let temp = url.deletingLastPathComponent()
-            .appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
-        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw posixError() }
-        var isOpen = true
-        do {
-            // The umask can only clear bits; this makes the mode exact.
-            guard fchmod(fd, 0o600) == 0 else { throw posixError() }
-            #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
-            try FileManager.default.setAttributes(
-                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: temp.path)
-            #endif
-            try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-                var offset = 0
-                while offset < raw.count {
-                    let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
-                    if n < 0 {
-                        if errno == EINTR { continue }
-                        throw posixError()
-                    }
-                    offset += n
-                }
-            }
-            // Accepted replay-window entries must be durable before they are acted on.
-            guard fsync(fd) == 0 else { throw posixError() }
-            isOpen = false
-            guard close(fd) == 0 else { throw posixError() }
-            guard rename(temp.path, url.path) == 0 else { throw posixError() }
-        } catch {
-            if isOpen { close(fd) }
-            unlink(temp.path)
-            throw error
-        }
-    }
-
-    private static func posixError() -> Error {
-        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-    }
-
-    private func moveAside() {
-        let fm = FileManager.default
-        let directory = url.deletingLastPathComponent()
-        let base = url.lastPathComponent + ".corrupt-\(clock.nowMs())"
-        var aside = directory.appendingPathComponent(base)
-        var n = 1
-        while fm.fileExists(atPath: aside.path) {
-            aside = directory.appendingPathComponent("\(base)-\(n)")
-            n += 1
-        }
-        do {
-            try fm.moveItem(at: url, to: aside)
-        } catch {
-            // Keep the evidence even if the move fails; losing it beats refusing to start.
-            try? fm.copyItem(at: url, to: aside)
-        }
-        // Whoever wrote the bad file, the copy we keep is owner-only like the live one.
-        chmod(aside.path, 0o600)
-        pruneCorruptFiles()
-    }
-
-    /// Keeps the newest `keptCorruptFiles` quarantined files, so a store that keeps
-    /// getting corrupted cannot fill the disk.
-    private func pruneCorruptFiles() {
-        let fm = FileManager.default
-        let directory = url.deletingLastPathComponent()
-        let prefix = url.lastPathComponent + ".corrupt-"
-        guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return }
-        // `<ms>` or `<ms>-<n>`; anything else is not ours and is left alone.
-        let ours: [(ms: Int64, n: Int, name: String)] = names.compactMap { name in
-            guard name.hasPrefix(prefix) else { return nil }
-            let parts = name.dropFirst(prefix.count).split(separator: "-", omittingEmptySubsequences: false)
-            guard let ms = parts.first.flatMap({ Int64($0) }), parts.count <= 2 else { return nil }
-            let n = parts.count == 2 ? Int(parts[1]) : 0
-            guard let n else { return nil }
-            return (ms, n, name)
-        }
-        let oldestFirst = ours.sorted { ($0.ms, $0.n) < ($1.ms, $1.n) }
-        for old in oldestFirst.dropLast(Self.keptCorruptFiles) {
-            try? fm.removeItem(at: directory.appendingPathComponent(old.name))
-        }
+        try file.write(encoder.encode(snapshot))
     }
 }
