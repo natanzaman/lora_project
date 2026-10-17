@@ -1,6 +1,6 @@
 # Plan: fable-40 Phase 2 (API reshape and host glue, tag `0.4.0`)
 
-Hub: lora hub, session local_257350c5. Written 2026-10-16 against `main` `036dfc8` (tag `0.3.0` on `5e7085d`). Supersedes `fable40-plan.md` section 4. Inputs: `fable40-plan.md` (sections 1, 4 to 6), the post-Phase-4 Fable review `docs/briefs/fable40-post-p4-review-findings.md` (Table 1 = item status with file:line evidence, Table 2 = findings R1 to R15; group briefs cite it instead of retyping). **Status: draft, waiting for Natan's approval. No Phase 2 session starts before it.**
+Hub: lora hub, session local_257350c5. Written 2026-10-16 against `main` `036dfc8` (tag `0.3.0` on `5e7085d`). Supersedes `fable40-plan.md` section 4. Inputs: `fable40-plan.md` (sections 1, 4 to 6), the post-Phase-4 Fable review `docs/briefs/fable40-post-p4-review-findings.md` (Table 1 = item status with file:line evidence, Table 2 = findings R1 to R15; group briefs cite it instead of retyping). **Status: approved by Natan 2026-10-16 (section 6); Wave 1 started.**
 
 ## 1. Start conditions
 
@@ -80,9 +80,10 @@ Not in Phase 2 (unchanged): B14 + FR1, FR2, T1, AL1, N72, N74, busy-channel rece
 - Starts from the hub's current `main`; the session prompt names this file, its group section, the findings file and the report recipient local_257350c5. Session names and branches as above.
 - Tests first for every behaviour change; `tools/check.sh` full gate on the staged tree before commit; exit review triaged per project `CLAUDE.md`; fix re-check (Opus medium) for any data-loss fix.
 - Commits on its branch only, never pushes, never merges. Handoff per project `CLAUDE.md`; one SendMessage to the hub with the handoff path and a 3 to 5 line result.
-- The hub reads the diff and the handoff, reruns the gate on the merge (`git merge --no-ff`), and merges only on Natan's go (or a standing go-ahead, section 6 question 1).
+- The hub reads the diff and the handoff, rebases the branch on current `main` in the group's worktree (`git rebase --rebase-merges main`; for 2D this brings in 2A), reruns the full gate there, then merges with `git merge --no-ff` and reruns the gate on `main`. Standing go-ahead (section 6): no ask per merge. Global git hooks refuse a merge into `main` that is not rebased.
 
-## 6. Questions for Natan (recommendation first)
+## 6. Natan's answers (2026-10-16, word for word)
 
-1. **Standing go-ahead for merges:** the hub merges each group branch into lora `main` (no push) once its gate, its exit review and the hub's gate on the merge pass, and then starts the next wave without asking. Tagging and pushing stay with you. Why: this saves a round trip per group, and every merge is gated twice.
-2. **2B design approval:** you approve the design doc before 2B starts (recommended: it sets festy's 0.4.0 API). Alternative: the hub approves it under the standing go-ahead.
+1. Standing go-ahead for merges (the hub merges each group into lora `main`, no push, after its gate, exit review and the hub's gate on the merge, then starts the next wave without asking): "yes please".
+2. 2B design approval: "give me a brief outline maybe of the simple things and a simple (tiny more informative than brief) of more complicated things, but report what was done/chosen". So the hub sends Natan the design as an outline (one line per simple choice, a few lines per complex one, each saying what was chosen) and waits for his yes before 2B starts.
+3. Pushing: "make sure to rebase on main before pushing to main (always rebase on main before pushing to main, same with merging always. if this isnt enforced ,it should be.)". Pushed lora `310ed8a` and festy `214e9e9` (both fast-forwards of origin). The rule is in the global `CLAUDE.md` Git section, enforced by global git hooks.
