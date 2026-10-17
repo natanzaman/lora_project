@@ -45,15 +45,17 @@ final class DeliveryFileStoreAtomicTests: XCTestCase {
     // MARK: Files from earlier builds
 
     /// What a build at `version` wrote, by hand: version 1 has no `replyTo`, `read` or `readPairs`;
-    /// version 2 adds `replyTo` and read receipts; version 3 (current) also `readPairs`.
+    /// version 2 adds `replyTo` and read receipts; version 3 also `readPairs`; version 4 (current)
+    /// replaces a record's `text` with `payload`.
     private func handWritten(version: Int) -> Data {
         let nonce = DeliveryNonces.nonce(forMsgId: 5).base64EncodedString()
         let reply = version >= 2 ? #","replyTo":{"fromNode":9,"msgId":70}"# : ""
         let read = version >= 2 ? #","read":true,"withReceipt":true"# : ""
         let readPairs = version >= 3 ? #","readPairs":[{"fromNode":9,"msgId":76}]"# : ""
+        let body = version >= 4 ? #""payload":{"kind":"text","text":"kept"}"# : #""text":"kept""#
         return Data("""
             {"version":\(version),
-             "outbound":[{"msgId":5,"text":"kept","sentAtMs":1000,"state":"queued","attempts":2,
+             "outbound":[{"msgId":5,\(body),"sentAtMs":1000,"state":"queued","attempts":2,
                           "nextAttemptAtMs":21000,"deliveredTo":[],"updatedAtMs":1500,"nonce":"\(nonce)",
                           "sealedFromNode":\(DeliveryHarness.me),"rejectCount":0\(reply)}],
              "pendingReceipts":[{"fromNode":9,"msgId":77,"firstArrivedAtMs":10,"lastArrivedAtMs":20\(read)}],
@@ -64,7 +66,7 @@ final class DeliveryFileStoreAtomicTests: XCTestCase {
     }
 
     func testFilesFromEveryKnownVersionLoadWithQueueReceiptsAndWindowIntact() async throws {
-        XCTAssertEqual(DeliverySnapshot.currentVersion, 3, "add the new version's file here")
+        XCTAssertEqual(DeliverySnapshot.currentVersion, 4, "add the new version's file here")
         for version in 1...DeliverySnapshot.currentVersion {
             let dir = try tempDir()
             let url = dir.appendingPathComponent("delivery.json")
