@@ -19,6 +19,8 @@ public struct MeshClientStorage: Sendable {
 }
 
 public struct MeshClientConfig: Sendable, Equatable {
+    /// Every session the client makes. `autoReconnect` is always on, whatever is set here: a failed
+    /// first pairing is told apart by its `.waitingToReconnect`, and a lost link retries on its own.
     public var session: SessionConfig
     public var delivery: DeliveryConfig
 

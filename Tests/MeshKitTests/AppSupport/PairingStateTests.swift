@@ -62,6 +62,11 @@ final class PairingStateTests: XCTestCase {
 
     // MARK: PairingState coding
 
+    /// Both write the same `app-state.json`: a version bump in one must be a bump in the other.
+    func testPairingStateAndAppStateShareOneVersionLine() {
+        XCTAssertEqual(PairingState.currentVersion, AppState.currentVersion)
+    }
+
     func testPairingStateEncodesTheVersionAndOnlyTheKeysItHas() throws {
         XCTAssertEqual(
             String(decoding: try PairingStateFixtures.sortedJSON(PairingState()), as: UTF8.self), #"{"version":1}"#)

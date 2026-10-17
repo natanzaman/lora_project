@@ -103,6 +103,8 @@ extension MeshRuntime {
 
     /// A pairing attempt (or the reconnect to the saved node at launch) did not get a node.
     func handle(pairingFailure failure: MeshPairingFailure) async {
+        // An older attempt's failure (the user picked another node meanwhile) is not this one's.
+        guard failure.nodeID == (pairAttempt ?? appState.pairing.pairedPeripheralId) else { return }
         let firstPairing = pairAttempt == failure.nodeID
         if firstPairing { pairAttempt = nil }
         if failure.nodeNotFound {

@@ -84,11 +84,11 @@ public final class BLENodeDiscovery: NodeDiscovery {
         firstPairing ? BLETransportConfig() : BLETransportConfig(connectTimeoutMs: nil)
     }
 
+    /// A restored link is a reconnect: it waits for the node like one, without the 20 s limit.
     public func restoredTransport(matching id: String) async -> MeshTransport? {
-        guard let restored = await BLETransport.restored(central: central, clock: clock),
-              restored.peripheralID.description == id
-        else { return nil }
-        return restored
+        guard let peripheral = BLEPeripheralID(string: id) else { return nil }
+        return await BLETransport.restored(
+            central: central, matching: peripheral, config: Self.config(firstPairing: false), clock: clock)
     }
 
     public func release(id: String) {}

@@ -66,11 +66,6 @@ extension MeshRuntime {
     /// Stops the engine, removes the invite and the crew's texts from the phone. Saved node PINs stay.
     func leaveCrew() async {
         log.record(.leftCrew)
-        // The crew gate drops what the engine still sends, so the crew's data can go first. Also
-        // turns field-test mode off: the second phone GPS stops with the crew.
-        activeCrewKeyId = nil
-        dropCrewData()
-        resetCrewNodeState()
         // Before the invite goes: the client stops the engine (it saves its queue), then removes the
         // crew's delivery file and clears the crew mirror. The link stays up.
         await client.setCrew(nil)
@@ -81,6 +76,11 @@ extension MeshRuntime {
             logStorage(.secrets, .save, error)
             model.report(error, id: "crew.leave", kind: .error, persistent: false)
         }
+        // The crew's texts go last, once the engine and the invite are gone. Also turns field-test
+        // mode off: the second phone GPS stops with the crew.
+        activeCrewKeyId = nil
+        dropCrewData()
+        resetCrewNodeState()
         invite = nil
         model.removeBanner(id: "crew.keyLost")
         await refreshPinState()

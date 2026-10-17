@@ -23,6 +23,8 @@ public final class SimulatedWorld: NodeDiscovery, @unchecked Sendable {
     }
 
     public let entries: [Entry]
+    /// `entries` without later duplicates of an id: what the scan shows.
+    private let scanned: [Entry]
     private let clock: MeshClock
     private let scanIntervalMs: Int64
     /// One link per entry: a node's `MockTransport` has a single event reader, so every pairing has
@@ -37,10 +39,13 @@ public final class SimulatedWorld: NodeDiscovery, @unchecked Sendable {
         // A zero interval would spin without ever suspending on a clock that returns at once.
         self.scanIntervalMs = max(1, scanIntervalMs)
         var links: [String: SimulatedLink] = [:]
+        var scanned: [Entry] = []
         for entry in entries where links[entry.id] == nil {
             links[entry.id] = SimulatedLink(node: entry.node)
+            scanned.append(entry)
         }
         self.links = links
+        self.scanned = scanned
     }
 
     public func entry(_ id: String) -> Entry? { entries.first { $0.id == id } }
@@ -55,7 +60,7 @@ public final class SimulatedWorld: NodeDiscovery, @unchecked Sendable {
     public func waitUntilReady() async throws {}
 
     public func scan() -> AsyncThrowingStream<DiscoveredNode, Error> {
-        let entries = entries
+        let entries = scanned
         let clock = clock
         let intervalMs = scanIntervalMs
         return AsyncThrowingStream { continuation in

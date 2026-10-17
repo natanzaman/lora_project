@@ -90,6 +90,28 @@ final class SimulatedWorldTests: XCTestCase {
         _ = await consumer.result
     }
 
+    func testADuplicateIdIsScannedOnceAsItsFirstEntry() async throws {
+        let clock = ManualClock()
+        let world = SimulatedWorld(
+            entries: [
+                .init(id: idA, name: "Alpha (sim)", rssi: -52, node: SimulatedNode(clock: clock)),
+                .init(id: idA, name: "Alpha again", rssi: -60, node: SimulatedNode(clock: clock)),
+                .init(id: idB, name: "Bravo (sim)", rssi: -71, node: SimulatedNode(clock: clock)),
+            ],
+            clock: clock)
+        let seen = Seen()
+        let consumer = Task {
+            for try await node in world.scan() { seen.append(node) }
+        }
+        let parked = await clock.waitForSleepers(1)
+        XCTAssertTrue(parked)
+        _ = await eventually { seen.all.count >= 2 }
+        XCTAssertEqual(seen.all.map(\.id), [idA, idB])
+        XCTAssertEqual(seen.all.first?.name, "Alpha (sim)")
+        consumer.cancel()
+        _ = await consumer.result
+    }
+
     func testScanHonoursTheIntervalAndStopsWhenTheConsumerStops() async throws {
         let clock = ManualClock()
         let world = makeWorld(clock: clock, scanIntervalMs: 500)

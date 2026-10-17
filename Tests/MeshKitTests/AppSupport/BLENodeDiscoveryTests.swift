@@ -101,6 +101,34 @@ final class BLENodeDiscoveryTests: XCTestCase {
         XCTAssertEqual(ble.peripheralID, nodeID)
     }
 
+    func testRestoredTransportFindsThePairedIDAnywhereInTheRestoredList() async throws {
+        let central = FakeBLECentral()
+        central.restoredPeripheralIDs = [otherID, nodeID]
+        let discovery = BLENodeDiscovery(central: central, clock: ManualClock())
+        let restored = await discovery.restoredTransport(matching: nodeID.description)
+        let ble = try XCTUnwrap(restored as? BLETransport, "the paired node is not the first restored one")
+        XCTAssertEqual(ble.peripheralID, nodeID)
+    }
+
+    func testARestoredTransportWaitsForTheNodeWithoutATimeout() async throws {
+        let clock = ManualClock()
+        let central = FakeBLECentral()
+        central.restoredPeripheralIDs = [nodeID]
+        central.defaultConnect = .hang
+        let discovery = BLENodeDiscovery(central: central, clock: clock)
+        let restored = await discovery.restoredTransport(matching: nodeID.description)
+        let transport = try XCTUnwrap(restored)
+        let connect = BLEPending { try await transport.connect() }
+        _ = await eventually { central.hangingConnects == 1 }
+        for _ in 0..<6 { await clock.advance(byMs: 600_000) }
+        await settle()
+        XCTAssertFalse(connect.isFinished, "a restored link is a reconnect: it must wait for the node")
+        XCTAssertEqual(central.cancelledConnects, 0)
+
+        await transport.disconnect()
+        await connect.wait()
+    }
+
     func testRestoredTransportIsNilForAnotherID() async {
         let central = FakeBLECentral()
         central.restoredPeripheralIDs = [nodeID]

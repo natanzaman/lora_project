@@ -43,6 +43,16 @@ final class BLETransportRestoreTests: XCTestCase {
         XCTAssertEqual(clock.sleeperCount, 0, "the wait timer must be cancelled")
     }
 
+    func testMatchingFindsTheIDAnywhereInTheRestoredListAndNothingElse() async throws {
+        let central = FakeBLECentral(state: .poweredOn)
+        central.restoredPeripheralIDs = [otherID, restoredID]
+        let found = await BLETransport.restored(central: central, matching: restoredID, clock: ManualClock())
+        XCTAssertEqual(found?.peripheralID, restoredID)
+        let missing = BLEPeripheralID(UUID(uuidString: "0B1E0000-0000-4000-8000-00000000AA03")!)
+        let none = await BLETransport.restored(central: central, matching: missing, clock: ManualClock())
+        XCTAssertNil(none, "another restored node is not the one asked for")
+    }
+
     func testASettledCentralReturnsWithoutWaitingOnTheClock() async throws {
         let clock = ManualClock()
         let central = FakeBLECentral(state: .poweredOff)
