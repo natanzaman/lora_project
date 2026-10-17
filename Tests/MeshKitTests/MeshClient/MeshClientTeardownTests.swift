@@ -251,6 +251,8 @@ final class MeshClientTeardownTests: XCTestCase {
         let log = order.all
         XCTAssertEqual(log.last, "stop returned", "a delivery save landed after stop() returned: \(log)",
                        file: file, line: line)
+        XCTAssertTrue(log.contains("save \(rig.deliveryURL(crew.crewKey.keyId).lastPathComponent)"),
+                      "the engine's late save never happened: \(log)", file: file, line: line)
         XCTAssertEqual(rig.deliveryFileExists(crew), existedAtStop, "the file changed after stop() returned",
                        file: file, line: line)
     }
