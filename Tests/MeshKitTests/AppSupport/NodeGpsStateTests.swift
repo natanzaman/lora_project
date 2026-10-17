@@ -54,7 +54,7 @@ final class NodeGpsStateTests: XCTestCase {
         var zero = Position()
         zero.latitudeI = 0
         zero.longitudeI = 0
-        let position = NodePosition(nodeNum: own, position: zero, receivedAtMs: now)
+        let position = NodePosition(nodeNum: own, position: zero, receivedAtMs: now, origin: .packet)
         XCTAssertNil(position)
         XCTAssertEqual(state(1, position), .onNoFix)
     }
@@ -94,9 +94,9 @@ final class NodeGpsStateTests: XCTestCase {
         p.latitudeI = 100
         p.longitudeI = 100
         p.time = 1_000
-        XCTAssertNil(NodePosition(nodeNum: own, position: p, receivedAtMs: 1)?.gpsTimestampMs)
+        XCTAssertNil(NodePosition(nodeNum: own, position: p, receivedAtMs: 1, origin: .packet)?.gpsTimestampMs)
         p.timestamp = 500
-        XCTAssertEqual(NodePosition(nodeNum: own, position: p, receivedAtMs: 1)?.gpsTimestampMs, 500_000)
+        XCTAssertEqual(NodePosition(nodeNum: own, position: p, receivedAtMs: 1, origin: .packet)?.gpsTimestampMs, 500_000)
     }
 
     func testAnUnsettledNodeIsUnknown() {

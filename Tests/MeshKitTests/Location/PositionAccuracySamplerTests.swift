@@ -85,6 +85,20 @@ final class PositionAccuracySamplerTests: XCTestCase {
         XCTAssertNil(staleReceived.sample(node: node(fix: 0, received: now - 61_000), phone: phone(), nowMs: now))
     }
 
+    func testANodeDBPositionWithoutANodeTimeIsSkipped() {
+        // Its receive time is when the dump arrived, not when the fix was taken (R3).
+        for origin in [PositionOrigin.nodeInfo, .replayed] {
+            var position = node(fix: 0, received: now - 1_000)
+            position.origin = origin
+            var sampler = PositionAccuracySampler()
+            XCTAssertNil(sampler.sample(node: position, phone: phone(), nowMs: now), "\(origin)")
+            position.gpsTimestampMs = now - 2_000
+            let kind = sampler.sample(node: position, phone: phone(), nowMs: now)
+            guard case .positionAccuracy(_, _, _, let age)? = kind else { return XCTFail("no sample for \(origin)") }
+            XCTAssertEqual(age, 2)
+        }
+    }
+
     func testAMissingOrZeroPhoneAccuracyGivesNothing() {
         var sampler = PositionAccuracySampler()
         XCTAssertNil(sampler.sample(node: node(), phone: phone(accuracy: nil), nowMs: now))

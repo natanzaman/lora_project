@@ -54,10 +54,73 @@ final class NodeLocationSourceTests: XCTestCase {
         let h = LocationFeedHolder(me)
         await h.source.start()
         let got = LocationCollector(await h.source.fixes())
-        h.feed.emit(locationPosition(me, fixTimeMs: 0, receivedAtMs: 777))
+        h.feed.emit(locationPosition(me, fixTimeMs: 0, receivedAtMs: 777, origin: .packet))
         let ok = await eventually { got.items.count == 1 }
         XCTAssertTrue(ok)
         XCTAssertEqual(got.items[0].fixTimeMs, 777)
+    }
+
+    func testNodeDBPositionWithoutTimeYieldsNoFix() async {
+        // R3: a NodeDB copy with no node time may be hours old; its receive time is not its age.
+        let h = LocationFeedHolder(me)
+        await h.source.start()
+        let got = LocationCollector(await h.source.fixes())
+        h.feed.emit(locationPosition(me, lat: 1, fixTimeMs: 0, receivedAtMs: 777, origin: .nodeInfo))
+        h.feed.emit(locationPosition(me, lat: 2, fixTimeMs: 0, receivedAtMs: 778, origin: .replayed))
+        h.feed.emit(locationPosition(me, lat: 3, fixTimeMs: 0, receivedAtMs: 779, origin: .packet))  // sentinel
+        let ok = await eventually { got.items.last?.lat == 3 }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(got.items.map(\.lat), [3])
+        XCTAssertEqual(got.items.map(\.fixTimeMs), [779])
+    }
+
+    func testNodeDBPositionWithTimeUsesTheNodeTime() async {
+        let h = LocationFeedHolder(me)
+        await h.source.start()
+        let got = LocationCollector(await h.source.fixes())
+        h.feed.emit(locationPosition(me, lat: 1, fixTimeMs: 1_000, receivedAtMs: 9_999, origin: .nodeInfo))
+        h.feed.emit(locationPosition(me, lat: 2, fixTimeMs: 0, receivedAtMs: 9_999, gpsTimestampMs: 2_000, origin: .replayed))
+        let ok = await eventually { got.items.count == 2 }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(got.items.map(\.fixTimeMs), [1_000, 2_000])
+    }
+
+    func testCoarseAccuracyReachesTheFixUnchanged() async throws {
+        // The selector never reads `accuracyM` (reported); the source only passes the claim on.
+        let h = LocationFeedHolder(me)
+        await h.source.start()
+        let got = LocationCollector(await h.source.fixes())
+        let coarse = locationPosition(me, lat: 1, fixTimeMs: 100, precisionBits: 13)
+        h.feed.emit(coarse)
+        h.feed.emit(locationPosition(me, lat: 2, fixTimeMs: 200, precisionBits: 32))
+        let ok = await eventually { got.items.count == 2 }
+        XCTAssertTrue(ok)
+        let expected = try XCTUnwrap(coarse.coarseAccuracyM)
+        XCTAssertEqual(got.items[0].accuracyM, expected)
+        XCTAssertNil(got.items[1].accuracyM)
+    }
+
+    func testOwnDumpPositionWithoutTimeGivesNoFixButALivePacketDoes() async throws {
+        let rig = await SessionRig.make()
+        rig.node.ownPosition = Fixtures.position(latI: 100_000_000, lngI: 200_000_000, time: 0)
+        let source = NodeLocationSource(
+            positions: { await rig.session.positions() }, myNodeNum: { await rig.session.myNode()?.nodeNum })
+        await source.start()
+        let got = LocationCollector(await source.fixes())
+        await rig.startAndWaitReady()
+        await rig.events.waitForReadyEvent()
+        XCTAssertEqual(rig.positionStream.items.map(\.origin), [.nodeInfo])
+        await rig.advance(1_000)
+        let now = rig.clock.nowMs()
+        rig.emit(rig.node.hear(Fixtures.positionPacket(
+            from: Fixtures.ownNodeNum, id: 51, latI: 300_000_000, lngI: 400_000_000, time: 0)))
+        let ok = await eventually { got.items.contains { $0.lat > 29 } }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(got.items.count, 1)
+        XCTAssertEqual(got.items.first?.lat ?? 0, 30, accuracy: 1e-9)
+        XCTAssertEqual(got.items.first?.fixTimeMs, now)
+        await source.stop()
+        await rig.stop()
     }
 
     func testNewestWinsDropsOlderAndEqual() async {

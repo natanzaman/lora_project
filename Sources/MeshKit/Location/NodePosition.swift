@@ -1,13 +1,25 @@
 import Foundation
 import MeshProto
 
+/// Where a `NodePosition` came from, so a host can tell a stale NodeDB copy from a new fix.
+public enum PositionOrigin: String, Sendable, Codable, Equatable {
+    /// Out of a NodeDB record: the handshake dump (our own node) or a live `NodeInfo` push.
+    /// The node may have held it for a long time.
+    case nodeInfo
+    /// A live `POSITION_APP` packet: new information, received now.
+    case packet
+    /// A NodeDB position re-delivered on subscribe (`Session.positions(replayCurrent: true)`):
+    /// not new information.
+    case replayed
+}
+
 /// One position of a node, from its native `POSITION_APP` packets or its NodeDB
 /// entry. Both our own node (the "my dot" source) and friends' nodes use it.
 public struct NodePosition: Sendable, Equatable, Codable {
     public var nodeNum: UInt32
     public var lat: Double
     public var lng: Double
-    public var altitudeM: Int32?
+    public var altitudeM: Double?
     /// When the node says the fix was taken, ms since epoch. 0 when the node had no time.
     public var fixTimeMs: Int64
     /// Local clock when we learned of it. Use this for "newest wins" when `fixTimeMs` is 0.
@@ -18,11 +30,14 @@ public struct NodePosition: Sendable, Equatable, Codable {
     /// When the GPS solution was taken (`Position.timestamp`), ms since epoch; nil when the node sent
     /// none. `fixTimeMs` may be only the send time.
     public var gpsTimestampMs: Int64?
+    /// Where it came from. A JSON written before 0.4.0 has none and decodes as `.nodeInfo`
+    /// (provenance unknown, so the weaker claim).
+    public var origin: PositionOrigin
 
     public init(
-        nodeNum: UInt32, lat: Double, lng: Double, altitudeM: Int32? = nil,
+        nodeNum: UInt32, lat: Double, lng: Double, altitudeM: Double? = nil,
         fixTimeMs: Int64 = 0, receivedAtMs: Int64 = 0, satsInView: UInt32? = nil,
-        precisionBits: UInt32 = 0, gpsTimestampMs: Int64? = nil
+        precisionBits: UInt32 = 0, gpsTimestampMs: Int64? = nil, origin: PositionOrigin = .packet
     ) {
         self.nodeNum = nodeNum
         self.lat = lat
@@ -33,25 +48,81 @@ public struct NodePosition: Sendable, Equatable, Codable {
         self.satsInView = satsInView
         self.precisionBits = precisionBits
         self.gpsTimestampMs = gpsTimestampMs
+        self.origin = origin
     }
 
     /// The timestamp to order positions by: the node's fix time if it has one.
     public var orderingTimeMs: Int64 { fixTimeMs > 0 ? fixTimeMs : receivedAtMs }
 
+    /// When the fix was taken, as far as we can trust it; nil when we cannot say. A `.packet` position
+    /// is `orderingTimeMs` (its `receivedAtMs` really is "now"). A NodeDB position (`.nodeInfo`,
+    /// `.replayed`) without a node time falls back to `gpsTimestampMs`, never to `receivedAtMs`: the node
+    /// may have held it for hours, and the receive time would pass a stale fix off as fresh.
+    public var trustedFixTimeMs: Int64? {
+        if fixTimeMs > 0 { return fixTimeMs }
+        switch origin {
+        case .packet: return orderingTimeMs
+        case .nodeInfo, .replayed:
+            guard let gps = gpsTimestampMs, gps > 0 else { return nil }
+            return gps
+        }
+    }
+
+    /// Radius in metres of the circle around the reported point that holds the cell a reduced
+    /// `precisionBits` leaves; nil for 0 (unspecified) or 32 and above (full precision, no claim).
+    ///
+    /// The firmware keeps the top `precisionBits` bits of the 1e-7 degree lat/lng integers and reports
+    /// the cell centre, so a cell is `2^(32 - bits) * 1e-7` degrees on each axis; this is half its
+    /// diagonal (111 320 m per degree of latitude, `cos(lat)` for longitude, clamped to 0.01).
+    /// UNVERIFIED against real firmware: read from the Meshtastic docs and proto comments.
+    public var coarseAccuracyM: Double? {
+        Self.coarseAccuracyM(precisionBits: precisionBits, lat: lat)
+    }
+
+    static func coarseAccuracyM(precisionBits: UInt32, lat: Double) -> Double? {
+        guard (1...31).contains(precisionBits) else { return nil }
+        let cellDeg = pow(2, Double(32 - precisionBits)) * 1e-7
+        let metresPerDeg = 111_320.0
+        let latM = cellDeg * metresPerDeg
+        let cosLat = lat.isFinite ? max(0.01, cos(lat * Double.pi / 180)) : 0.01
+        let lngM = cellDeg * metresPerDeg * cosLat
+        return (latM * latM + lngM * lngM).squareRoot() / 2
+    }
+
     /// Nil when the position carries no usable fix (both coordinates absent or zero:
     /// firmware sends 0/0 before its first GPS fix).
-    public init?(nodeNum: UInt32, position p: Position, receivedAtMs: Int64) {
+    public init?(nodeNum: UInt32, position p: Position, receivedAtMs: Int64, origin: PositionOrigin) {
         guard p.latitudeI != 0 || p.longitudeI != 0 else { return nil }
         self.init(
             nodeNum: nodeNum,
             lat: Double(p.latitudeI) * 1e-7,
             lng: Double(p.longitudeI) * 1e-7,
-            altitudeM: p.hasAltitude ? p.altitude : nil,
+            altitudeM: p.hasAltitude ? Double(p.altitude) : nil,
             fixTimeMs: Int64(p.time) * 1000,
             receivedAtMs: receivedAtMs,
             satsInView: p.satsInView > 0 ? p.satsInView : nil,
             precisionBits: p.precisionBits,
-            gpsTimestampMs: p.timestamp > 0 ? Int64(p.timestamp) * 1000 : nil
+            gpsTimestampMs: p.timestamp > 0 ? Int64(p.timestamp) * 1000 : nil,
+            origin: origin
         )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case nodeNum, lat, lng, altitudeM, fixTimeMs, receivedAtMs, satsInView, precisionBits, gpsTimestampMs, origin
+    }
+
+    /// Reads the 0.3.0 shape too (no `origin`, an integer `altitudeM`), which a host may have persisted.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeNum = try c.decode(UInt32.self, forKey: .nodeNum)
+        lat = try c.decode(Double.self, forKey: .lat)
+        lng = try c.decode(Double.self, forKey: .lng)
+        altitudeM = try c.decodeIfPresent(Double.self, forKey: .altitudeM)
+        fixTimeMs = try c.decode(Int64.self, forKey: .fixTimeMs)
+        receivedAtMs = try c.decode(Int64.self, forKey: .receivedAtMs)
+        satsInView = try c.decodeIfPresent(UInt32.self, forKey: .satsInView)
+        precisionBits = try c.decode(UInt32.self, forKey: .precisionBits)
+        gpsTimestampMs = try c.decodeIfPresent(Int64.self, forKey: .gpsTimestampMs)
+        origin = try c.decodeIfPresent(PositionOrigin.self, forKey: .origin) ?? .nodeInfo
     }
 }

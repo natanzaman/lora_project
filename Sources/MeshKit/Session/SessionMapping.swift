@@ -58,9 +58,9 @@ extension MeshUser {
 
 extension MeshNode {
     /// Merges a NodeDB record from the node. Fields the record does not carry keep
-    /// their value. Returns the position it held, if it was a usable fix.
+    /// their value. Returns the position it held, if it was a usable fix, tagged with `origin`.
     @discardableResult
-    mutating func apply(nodeInfo info: NodeInfo, receivedAtMs: Int64) -> NodePosition? {
+    mutating func apply(nodeInfo info: NodeInfo, receivedAtMs: Int64, origin: PositionOrigin) -> NodePosition? {
         if info.hasUser { user = MeshUser(info.user) }
         if info.lastHeard != 0 { lastHeardMs = Int64(info.lastHeard) * 1000 }
         // 0 dB with no last_heard is "never heard", not a measurement.
@@ -69,7 +69,7 @@ extension MeshNode {
         if info.hasDeviceMetrics { apply(deviceMetrics: info.deviceMetrics) }
         var fix: NodePosition?
         if info.hasPosition,
-            let p = NodePosition(nodeNum: info.num, position: info.position, receivedAtMs: receivedAtMs)
+            let p = NodePosition(nodeNum: info.num, position: info.position, receivedAtMs: receivedAtMs, origin: origin)
         {
             position = p
             fix = p

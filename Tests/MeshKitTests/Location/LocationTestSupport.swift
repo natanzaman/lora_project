@@ -183,12 +183,14 @@ final class LocationPositionFeed: @unchecked Sendable {
 }
 
 func locationPosition(
-    _ node: UInt32, lat: Double = 10, lng: Double = 20, alt: Int32? = nil,
-    fixTimeMs: Int64 = 0, receivedAtMs: Int64 = 0
+    _ node: UInt32, lat: Double = 10, lng: Double = 20, alt: Double? = nil,
+    fixTimeMs: Int64 = 0, receivedAtMs: Int64 = 0, precisionBits: UInt32 = 0, gpsTimestampMs: Int64? = nil,
+    origin: PositionOrigin = .packet
 ) -> NodePosition {
     NodePosition(
         nodeNum: node, lat: lat, lng: lng, altitudeM: alt,
-        fixTimeMs: fixTimeMs, receivedAtMs: receivedAtMs
+        fixTimeMs: fixTimeMs, receivedAtMs: receivedAtMs, precisionBits: precisionBits,
+        gpsTimestampMs: gpsTimestampMs, origin: origin
     )
 }
 

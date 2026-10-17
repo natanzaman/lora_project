@@ -54,6 +54,17 @@ final class StatusSummaryTests: XCTestCase {
         XCTAssertEqual(make(me: nil).gpsFix, "no fix")
     }
 
+    func testGPSFixTextShowsNoAgeForATimelessNodeDBPosition() {
+        // The handshake restamps `receivedAtMs`, so a dump copy without a node time would read "fix 0 s ago".
+        for origin in [PositionOrigin.nodeInfo, .replayed] {
+            let dump = NodePosition(nodeNum: 1, lat: 1, lng: 2, fixTimeMs: 0, receivedAtMs: now, satsInView: 3, origin: origin)
+            XCTAssertEqual(make(me: me(position: dump)).gpsFix, "fix, 3 satellites", "\(origin)")
+            let gps = NodePosition(
+                nodeNum: 1, lat: 1, lng: 2, fixTimeMs: 0, receivedAtMs: now, gpsTimestampMs: now - 60_000, origin: origin)
+            XCTAssertEqual(make(me: me(position: gps)).gpsFix, "fix 1 min ago", "\(origin)")
+        }
+    }
+
     func testNumbersAndLastHeard() {
         let s = make(me: me(heard: now - 12_000, hops: 0))
         XCTAssertEqual(s.channelUtilization, "12.3%")

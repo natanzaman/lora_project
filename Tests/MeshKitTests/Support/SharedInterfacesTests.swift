@@ -81,7 +81,7 @@ final class NodePositionTests: XCTestCase {
         p.altitude = 12
         p.time = 1_700_000_000
         p.satsInView = 9
-        let n = try XCTUnwrap(NodePosition(nodeNum: 0xABCD, position: p, receivedAtMs: 5))
+        let n = try XCTUnwrap(NodePosition(nodeNum: 0xABCD, position: p, receivedAtMs: 5, origin: .packet))
         XCTAssertEqual(n.lat, 37.7694, accuracy: 1e-9)
         XCTAssertEqual(n.lng, -122.4862, accuracy: 1e-9)
         XCTAssertEqual(n.altitudeM, 12)
@@ -91,7 +91,7 @@ final class NodePositionTests: XCTestCase {
     }
 
     func testNoFixIsNil() {
-        XCTAssertNil(NodePosition(nodeNum: 1, position: Position(), receivedAtMs: 5))
+        XCTAssertNil(NodePosition(nodeNum: 1, position: Position(), receivedAtMs: 5, origin: .packet))
     }
 
     func testOrderingFallsBackToReceivedTime() {
