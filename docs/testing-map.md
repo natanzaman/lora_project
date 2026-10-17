@@ -15,7 +15,9 @@ Where tests and their helpers live (`Tests/MeshKitTests/`), so an agent can pick
 | Several layers together, soak | `Integration/` | `IntegrationMesh`; the 200-seed sweep is `IntegrationSoakSweepTests` |
 | Demo-app helpers (airtime, app state and secrets, timeline, explanations, status, roster announce timing in `RosterAnnouncePolicyTests`, app receipt knobs in `ReceiptKnobsTests`, raised airtime level in `AirtimeRaisedLevelTests`) | `AppSupport/`, `Delivery/DeliveryAirtimeLimitTests` | none needed; pure or in-memory stores |
 | Phone logs (P3-14: redaction, mapper, recorder, snapshots, retention, leak test; benchmark only with `MESHKIT_BENCH=1`) | `Diagnostics/` | `InMemoryDiagnosticStore` (in `Sources/`), helpers in `Diagnostics/DiagnosticTestSupport.swift` |
-| Simulated node (the app's no-hardware mode) | `Simulation/` | `SimRig` in `Simulation/SimulatedNodeTestSupport.swift` |
+| Simulated node (the app's no-hardware mode); scripted world (`SimulatedWorldTests`) | `Simulation/` | `SimRig` in `Simulation/SimulatedNodeTestSupport.swift` |
+| `MeshClient` (pairing, crew switch, lifecycle; `MeshClientRigTests` pin the hand-wired primitives) | `MeshClient/` | `MeshClientRig` (`RigDiscovery`, `primitives()`, `client()`) in `MeshClient/MeshClientRig.swift` |
+| Pairing state (`PairingStateTests`, fixture in `PairingStateFixtures.swift`), discovery (`BLENodeDiscoveryTests`), restored transport (`BLE/BLETransportRestoreTests`) | `AppSupport/`, `BLE/` | `FakeBLECentral` (settable `restoredPeripheralIDs`), `InMemoryPairingStateStore` |
 | Executor marks and status, position request, peripheral cache | `NodeConfig/NodeConfigMarkStoreTests`, `NodeConfigStatusTests`, `Session/SessionPositionRequestTests`, `BLE/PeripheralCacheTests` | `InMemoryNodeMarkStore`, `FakeBLE` types |
 | Real captures | `Tests/Fixtures/real/`, replayed by `NodeConfig/NodeConfigRealCaptureTests` | redacted; see `Tests/Fixtures/real/README.md` |
 
