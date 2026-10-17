@@ -112,29 +112,6 @@ public struct AppState: Sendable, Codable, Equatable {
             simulated: simulated)
     }
 
-    // Forwarding to `pairing` for callers written before it (removed with the demo port).
-    public var crewName: String? {
-        get { pairing.crewName }
-        set { pairing.crewName = newValue }
-    }
-    public var crewKeyId: UInt32? {
-        get { pairing.crewKeyId }
-        set { pairing.crewKeyId = newValue }
-    }
-    /// A `BLEPeripheralID` string (a per-host id, not the node's address).
-    public var pairedPeripheralId: String? {
-        get { pairing.pairedPeripheralId }
-        set { pairing.pairedPeripheralId = newValue }
-    }
-    public var pairedNodeName: String? {
-        get { pairing.pairedNodeName }
-        set { pairing.pairedNodeName = newValue }
-    }
-    public var pairedNodeNum: UInt32? {
-        get { pairing.pairedNodeNum }
-        set { pairing.pairedNodeNum = newValue }
-    }
-
     /// The state after leaving a crew (or dropping a stale one): no crew name or key id, field-test
     /// mode off, and, with `clearIncoming`, the old crew's texts and member times gone. The node and
     /// the choices stay. `incoming` has a private setter, so the app cannot do this itself.

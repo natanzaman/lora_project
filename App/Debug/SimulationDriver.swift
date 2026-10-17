@@ -94,7 +94,7 @@ final class SimulationDriver {
             secondsOfStory += 5
             tick += 1
             // Small moves, a few metres each.
-            let friend = SimulatedWorld.friends[tick % SimulatedWorld.friends.count]
+            let friend = DemoWorld.friends[tick % DemoWorld.friends.count]
             let base = friend.position ?? .init(lat: 37.7749, lng: -122.4194)
             let dx = Double((tick * 7) % 11 - 5) * 0.00004
             let dy = Double((tick * 5) % 9 - 4) * 0.00004
@@ -122,7 +122,7 @@ final class SimulationDriver {
     /// `heldMs` > 0: the friend sent it that long ago and it only reaches this phone now (a text held
     /// back on the mesh), so the bubble shows the sent time and an "arrived" time.
     private func sendFriendText(_ node: SimulatedNode, heldMs: Int64 = 0) {
-        let friend = SimulatedWorld.friends[friendIndex % SimulatedWorld.friends.count]
+        let friend = DemoWorld.friends[friendIndex % DemoWorld.friends.count]
         friendIndex += 1
         let text = Self.phrases[textIndex % Self.phrases.count]
         textIndex += 1
@@ -159,7 +159,7 @@ final class SimulationDriver {
     /// The F4 setup: direct packets to Ari are answered with `NO_CHANNEL` two seconds later.
     func armRekeyedFriend() -> UInt32? {
         guard let node else { return nil }
-        let friend = SimulatedWorld.friendAri.nodeNum
+        let friend = DemoWorld.friendAri.nodeNum
         node.failDirectPacketsWithNoChannel(for: friend, after: 2_000)
         return friend
     }

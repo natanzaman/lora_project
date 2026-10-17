@@ -57,15 +57,4 @@ struct AppStorage {
     func wipeLogs() {
         try? FileManager.default.removeItem(at: logsDirectory)
     }
-
-    func remove(_ url: URL) {
-        try? FileManager.default.removeItem(at: url)
-        // A moved-aside corrupt copy belongs to the same data.
-        let prefix = url.lastPathComponent + ".corrupt-"
-        if let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) {
-            for name in names where name.hasPrefix(prefix) {
-                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
-            }
-        }
-    }
 }

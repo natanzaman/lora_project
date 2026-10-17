@@ -12,11 +12,11 @@ final class PairingStateTests: XCTestCase {
     func testAppStateDecodesTheFixtureToTodaysValuesAndReencodesItByteIdentical() throws {
         let decoded = try JSONDecoder().decode(AppState.self, from: fixture)
         XCTAssertEqual(decoded, PairingStateFixtures.fullAppState())
-        XCTAssertEqual(decoded.crewName, "Fixture Crew")
-        XCTAssertEqual(decoded.crewKeyId, 3_735_928_559)
-        XCTAssertEqual(decoded.pairedPeripheralId, "00000000-0000-4000-8000-00000000F00D")
-        XCTAssertEqual(decoded.pairedNodeName, "Fake Node")
-        XCTAssertEqual(decoded.pairedNodeNum, 4_027_448_014)
+        XCTAssertEqual(decoded.pairing.crewName, "Fixture Crew")
+        XCTAssertEqual(decoded.pairing.crewKeyId, 3_735_928_559)
+        XCTAssertEqual(decoded.pairing.pairedPeripheralId, "00000000-0000-4000-8000-00000000F00D")
+        XCTAssertEqual(decoded.pairing.pairedNodeName, "Fake Node")
+        XCTAssertEqual(decoded.pairing.pairedNodeNum, 4_027_448_014)
         XCTAssertEqual(decoded.displayName, "Tester")
         XCTAssertEqual(decoded.locationPreference, .phone)
         XCTAssertEqual(decoded.incoming.count, 2)
@@ -48,12 +48,12 @@ final class PairingStateTests: XCTestCase {
         XCTAssertEqual(state, AppState(
             crewName: "C", crewKeyId: 7, pairedPeripheralId: "P", pairedNodeName: "N", pairedNodeNum: 9,
             displayName: "Me", fieldTestMode: true))
-        state.crewName = "D"
-        state.pairedNodeNum = nil
+        state.pairing.crewName = "D"
+        state.pairing.pairedNodeNum = nil
         XCTAssertEqual(state.pairing.crewName, "D")
         XCTAssertNil(state.pairing.pairedNodeNum)
         state.pairing.pairedNodeName = "M"
-        XCTAssertEqual(state.pairedNodeName, "M")
+        XCTAssertEqual(state.pairing.pairedNodeName, "M")
         let left = state.leavingCrew()
         XCTAssertEqual(left.pairing, PairingState(pairedPeripheralId: "P", pairedNodeName: "M"))
         XCTAssertFalse(left.fieldTestMode)

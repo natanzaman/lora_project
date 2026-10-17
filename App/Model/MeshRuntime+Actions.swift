@@ -32,8 +32,8 @@ extension MeshRuntime {
     /// refused while some are unfinished unless the user confirmed leaving.
     private func adopt(_ invite: CrewInvite, confirmLeaving: Bool) async -> CrewActionResult {
         let newKeyId = invite.crewKey.keyId
-        if appState.crewKeyId == newKeyId, self.invite != nil { return .done }
-        let oldKeyId = appState.crewKeyId
+        if appState.pairing.crewKeyId == newKeyId, self.invite != nil { return .done }
+        let oldKeyId = appState.pairing.crewKeyId
         if oldKeyId != nil, oldKeyId != newKeyId {
             let unfinished = outbound.values.filter { !$0.state.isTerminal }.count
             if unfinished > 0, !confirmLeaving { return .needsConfirmation(unfinishedTexts: unfinished) }
@@ -44,35 +44,36 @@ extension MeshRuntime {
             logStorage(.secrets, .save, error)
             return .failed(FailureExplainer.explain(error))
         }
-        // The link stays up (decisions N22): the old crew's engine and guard come off the live
-        // session, and the new crew's go on it below. The engine saves its queue when it stops, so it
-        // stops before the old crew's file is removed.
-        if let ctx = context { await detachCrew(from: ctx) }
-        if let oldKeyId, oldKeyId != newKeyId {
-            storage.remove(storage.deliveryURL(keyId: oldKeyId))
-            outbound = [:]
-            appState = Self.state(appState, crewName: nil, keyId: nil, clearIncoming: true)
-        }
-        appState.crewName = invite.crewName
-        appState.crewKeyId = newKeyId
-        persistState()
         self.invite = invite
+        // From here the pump drops what the old crew's engine and guard still send (crew gate), so
+        // its data can go now, before the new crew's first text can arrive.
+        activeCrewKeyId = newKeyId
+        if let oldKeyId, oldKeyId != newKeyId { dropCrewData() }
+        resetCrewNodeState()
+        // The link stays up (decisions N22): the client takes the old crew's engine and guard off the
+        // live session, removes the old crew's delivery file once the engine has saved, saves the
+        // crew mirror and puts the new crew's engine and guard on.
+        await client.setCrew(invite)
         model.removeBanner(id: "crew.keyLost")
         reconnectOfferedFor = nil
         publishCrew()
         updateFieldTest()
         rebuildConversation()
-        await attachCurrentCrew()
+        await crewSwitched()
         return .done
     }
 
-    /// Stops the engine, removes the invite and every PIN from the Keychain and the crew's texts
-    /// from the phone. Keeps nothing.
+    /// Stops the engine, removes the invite and the crew's texts from the phone. Saved node PINs stay.
     func leaveCrew() async {
         log.record(.leftCrew)
-        let oldKeyId = appState.crewKeyId
-        // Before the files go: stopping the engine saves its queue. The link stays up.
-        if let ctx = context { await detachCrew(from: ctx) }
+        // The crew gate drops what the engine still sends, so the crew's data can go first. Also
+        // turns field-test mode off: the second phone GPS stops with the crew.
+        activeCrewKeyId = nil
+        dropCrewData()
+        resetCrewNodeState()
+        // Before the invite goes: the client stops the engine (it saves its queue), then removes the
+        // crew's delivery file and clears the crew mirror. The link stays up.
+        await client.setCrew(nil)
         do {
             // P3-11: the node keeps its PIN when the app leaves, so the saved PINs stay on the phone.
             try await secrets.removeInvite()
@@ -80,11 +81,7 @@ extension MeshRuntime {
             logStorage(.secrets, .save, error)
             model.report(error, id: "crew.leave", kind: .error, persistent: false)
         }
-        if let oldKeyId { storage.remove(storage.deliveryURL(keyId: oldKeyId)) }
-        outbound = [:]
         invite = nil
-        appState = Self.state(appState, crewName: nil, keyId: nil, clearIncoming: true)
-        persistState()
         model.removeBanner(id: "crew.keyLost")
         await refreshPinState()
         model.generatedPinNotApplied = false
@@ -93,19 +90,9 @@ extension MeshRuntime {
         model.removeBanner(id: "node.notConfigured")
         reconnectOfferedFor = nil
         publishCrew()
-        // `state(...)` cleared field-test mode: the second phone GPS stops with the crew.
         updateFieldTest()
         rebuildConversation()
-        await attachCurrentCrew()
-    }
-
-    /// `AppState.incoming` has a private setter, so clearing it means building the state again
-    /// (`leavingCrew`, which also turns field-test mode off).
-    static func state(_ s: AppState, crewName: String?, keyId: UInt32?, clearIncoming: Bool) -> AppState {
-        var next = s.leavingCrew(clearIncoming: clearIncoming)
-        next.crewName = crewName
-        next.crewKeyId = keyId
-        return next
+        await crewSwitched()
     }
 
     /// The invite string, only for the moment the user asks to see it. Never stored.
@@ -121,7 +108,7 @@ extension MeshRuntime {
     // MARK: PIN
 
     /// The paired node's number, the key of its PIN in the Keychain.
-    private var pinNode: UInt32? { appState.pairedNodeNum }
+    private var pinNode: UInt32? { appState.pairing.pairedNodeNum }
 
     func refreshPinState() async {
         guard let node = pinNode else {
@@ -319,13 +306,14 @@ extension MeshRuntime {
         guard DraftText.isSendable(text) else {
             return .failed(Explanation(title: "Nothing to send", detail: "The message is empty.", advice: ["Type a message first"]))
         }
-        guard let engine = context?.engine else {
+        do {
+            _ = try await client.send(text: text, replyTo: replyTo)
+            return .queued
+        } catch MeshClientError.noCrew {
             let missing = context == nil ? PacketSendError.notReady : PacketSendError.notConfiguredForCrew
             return .failed(FailureExplainer.explain(missing))
-        }
-        do {
-            _ = try await engine.send(text: text, replyTo: replyTo)
-            return .queued
+        } catch MeshClientError.stopped {
+            return .failed(FailureExplainer.explain(PacketSendError.notReady))
         } catch {
             var explanation = FailureExplainer.explain(error)
             if case DeliveryError.invalidText = error {
@@ -341,7 +329,8 @@ extension MeshRuntime {
         guard let received = appState.incoming.first(where: { $0.fromNode == fromNode && $0.msgId == msgId })?.receivedAtMs
         else { return }
         // Without an engine the read could never be sent, so leave the text unread and try again later.
-        guard let engine = context?.engine else { return }
+        guard context != nil, invite != nil else { return }
+        let crew = invite?.crewKey.keyId
         let now = clock.nowMs()
         // `readsInFlight` is set and cleared on the main actor around the await, so a second call
         // for the same row cannot queue twice.
@@ -350,8 +339,9 @@ extension MeshRuntime {
         else { return }
         defer { readsInFlight.remove(ReadKey(node: fromNode, msgId: msgId)) }
         // The engine first: a text it could not take (stopped, store not loaded) stays unread here.
-        guard await engine.markRead(fromNode: fromNode, msgId: msgId, receivedAtMs: received, now: now) else { return }
-        guard context?.engine === engine, appState.markRead(fromNode: fromNode, msgId: msgId, atMs: now) else { return }
+        guard await client.markRead(fromNode: fromNode, msgId: msgId, receivedAtMs: received) else { return }
+        // Another crew meanwhile: this text went with the old crew's data.
+        guard invite?.crewKey.keyId == crew, appState.markRead(fromNode: fromNode, msgId: msgId, atMs: now) else { return }
         persistState()
         rebuildConversation()
     }
@@ -362,7 +352,7 @@ extension MeshRuntime {
         appState.sendReadReceipts = on
         model.sendReadReceipts = on
         persistState()
-        await context?.engine?.setSendsReads(on)
+        await client.setSendsReads(on)
     }
 
     // MARK: Pings
