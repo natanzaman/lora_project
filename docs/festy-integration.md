@@ -176,6 +176,7 @@ Group 2D, store and simulator (no source break for festy):
 
 Cross-cutting 0.4.0 notes:
 - **Replayed packet positions:** a live `.packet` position that `positions(replayCurrent: true)` replays arrives as `.replayed`, whose `trustedFixTimeMs` is nil without a node time, while the copy in `nodes()` still counts as "just now". A host that uses replay for a friends map takes the age from `nodes()` (deferred code fix F40-FR-7, with the 2E location policy).
+- **Known issue (F40-FR-1, pre-existing since 0.3.0, fix planned with 2E):** a node paired in the current launch reconnects after a lost link with the 20 s first-pairing connect bound and a backoff loop instead of a pending CoreBluetooth connect, so in the background it may not reconnect until the app is foregrounded; after a relaunch the same node reconnects by itself.
 - **Not in 0.4.0:** the location selector stays host-built (F40-2B-1, see `currentSession()` above); a host-visible `crewSwitching` error and a `.storageFailed` for a quarantined stored queue are deferred (F40-FR-4, F40-FR-6, in `decisions.md`).
 
 ## UNVERIFIED (software only)
