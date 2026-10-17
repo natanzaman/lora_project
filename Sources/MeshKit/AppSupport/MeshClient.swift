@@ -1,0 +1,667 @@
+import Foundation
+
+/// The phone host's facade: owns one pairing (a `Session` and a `NodeConfigExecutor` per paired
+/// node, plus a `DeliveryEngine` while a crew is set), restores it at launch and saves it. Hosts
+/// (the demo, festy) keep wording, PINs, secrets, airtime policy and location; node setup goes
+/// through `currentExecutor()`.
+///
+/// One client per process, single use: after `stop()` every intent is a no-op or throws
+/// `MeshClientError.stopped`. Intents run one at a time (each waits for the one before), except
+/// `stop()`, which never waits: a stop during the restore wait at launch must not be held up by it,
+/// so every intent re-checks `stopped` after each suspension.
+///
+/// Events: `events()` opens with a snapshot, then forwards every event of the current pairing's
+/// Session, executor, engine and connect guard (each source in its own order) plus the client's
+/// own. Every pairing and every crew attach has a generation; a pump of an older one drops what it
+/// reads, so nothing of an old pairing reaches the host after `unpair`, a failed pairing or a crew
+/// switch.
+public actor MeshClient {
+    /// Everything built for one paired node. Only ever touched on the actor.
+    private final class Context {
+        let generation: Int
+        let nodeID: String
+        let name: String?
+        let session: Session
+        let executor: NodeConfigExecutor
+        /// nil while no crew is set: nothing seals envelopes without it.
+        var engine: DeliveryEngine?
+        /// Bumped by every attach and detach: the crew pumps of an older one drop what they read.
+        var crewGeneration = 0
+        var tasks: [Task<Void, Never>] = []
+        var crewTasks: [Task<Void, Never>] = []
+        var sessionState: SessionState = .stopped
+        /// From `pair` until the first handshake: a failed first connect ends the pairing instead of
+        /// retrying in the background.
+        var firstHandshakePending: Bool
+        var handshakeTimedOut = false
+        /// Since when a link that was up has been down (P3-15); cleared when the node is ready again.
+        var linkDownSinceMs: Int64?
+        var lastReconnectAttempt = 1
+        var myNode: MyNodeSummary?
+        /// Kept from `.nodeUpdated` and `.nodesReloaded`, which the session sends before every
+        /// `.position` (R5): no `session.nodes()` call per position.
+        var nodes: [UInt32: MeshNode] = [:]
+
+        init(
+            generation: Int, nodeID: String, name: String?, session: Session, executor: NodeConfigExecutor,
+            firstHandshakePending: Bool
+        ) {
+            self.generation = generation
+            self.nodeID = nodeID
+            self.name = name
+            self.session = session
+            self.executor = executor
+            self.firstHandshakePending = firstHandshakePending
+        }
+    }
+
+    private let discovery: any NodeDiscovery
+    private let storage: MeshClientStorage
+    private let clock: any MeshClock
+    private let config: MeshClientConfig
+    private let makeSession: @Sendable (MeshTransport) -> Session
+
+    private var started = false
+    private var stopped = false
+    private var pairing = PairingState()
+    /// False when the stored pairing could not be read or is from a newer app: never save over it.
+    private var pairingWritable = true
+    private var crew: CrewInvite?
+    private var crewKeyLost = false
+    /// Applied to every engine this client makes.
+    private var sendsReads = true
+    private var retryLimits = DeliveryRetryLimits()
+
+    private var context: Context?
+    private var nextGeneration = 0
+    private var link: MeshClientLink = .notPaired
+
+    private var subscribers: [Int: AsyncStream<MeshClientEvent>.Continuation] = [:]
+    private var nextSubscriberId = 0
+    private var intentTail: Task<Void, Never>?
+    /// Saves run one after another, so an older pairing can never land after a newer one.
+    private var saveTail: Task<Void, Never>?
+
+    public init(
+        discovery: any NodeDiscovery, storage: MeshClientStorage, clock: any MeshClock = SystemClock(),
+        config: MeshClientConfig = MeshClientConfig()
+    ) {
+        let sessionConfig = config.session
+        self.init(
+            discovery: discovery, storage: storage, clock: clock, config: config,
+            makeSession: { Session(transport: $0, clock: clock, config: sessionConfig) })
+    }
+
+    /// Tests build their sessions themselves (scripted ids and jitter, no heartbeat).
+    init(
+        discovery: any NodeDiscovery, storage: MeshClientStorage, clock: any MeshClock, config: MeshClientConfig,
+        makeSession: @escaping @Sendable (MeshTransport) -> Session
+    ) {
+        self.discovery = discovery
+        self.storage = storage
+        self.clock = clock
+        self.config = config
+        self.makeSession = makeSession
+    }
+
+    // MARK: Lifecycle
+
+    /// Loads the pairing, reconciles it with `crew` (the host's invite from `AppSecrets`), then
+    /// resumes the saved node, if any. Once only.
+    public func start(crew: CrewInvite?) async {
+        await serially { await $0.startNow(crew: crew) }
+    }
+
+    /// Stops the pairing (engine, guard, session) without forgetting it, then finishes every
+    /// `events()` stream. Not restartable.
+    public func stop() async {
+        guard !stopped else { return }
+        stopped = true
+        if let ctx = context {
+            context = nil
+            await stopContext(ctx)
+        }
+        await saveTail?.value
+        setLink(.notPaired)
+        for continuation in subscribers.values { continuation.finish() }
+        subscribers.removeAll()
+    }
+
+    // MARK: Pairing
+
+    /// Pairs with `nodeID`; a current node is unpaired first. Saved only after the first handshake.
+    public func pair(nodeID: String, name: String?) async {
+        await serially { await $0.pairNow(nodeID: nodeID, name: name) }
+    }
+
+    /// Stops the pairing and forgets the node; the crew stays.
+    public func unpair() async {
+        await serially { await $0.unpairNow() }
+    }
+
+    /// Drops the link and connects again on the same Session, for a fresh handshake. Not a new
+    /// Session: a transport has one reader of its events, and the old session's is still on it.
+    public func reconnect() async {
+        await serially { await $0.reconnectNow() }
+    }
+
+    // MARK: Crew
+
+    /// The crew changed (created, joined, left). The link stays up (decisions N22): the old crew's
+    /// engine and guard come off the live session, its delivery file goes once the engine has
+    /// saved, and the new crew's go on. The host asks about unfinished texts before calling this.
+    public func setCrew(_ invite: CrewInvite?) async {
+        await serially { await $0.setCrewNow(invite) }
+    }
+
+    // MARK: Messaging
+
+    /// Throws `MeshClientError.noCrew` without an engine; the engine's errors pass through.
+    public func send(text: String, replyTo: Receipt? = nil) async throws -> OutboundMessage {
+        try await currentEngine().send(text: text, replyTo: replyTo)
+    }
+
+    public func send(
+        event kind: EventKind, ref: String? = nil, code: UInt32? = nil, etaMin: UInt32? = nil, sentAtMs: Int64? = nil
+    ) async throws -> OutboundMessage {
+        try await currentEngine().send(event: kind, ref: ref, code: code, etaMin: etaMin, sentAtMs: sentAtMs)
+    }
+
+    /// `.notReady` without an engine.
+    public func announce(uid: String, displayName: String) async -> AnnounceResult {
+        guard !stopped, let engine = context?.engine else { return .notReady }
+        return await engine.announce(uid: uid, displayName: displayName)
+    }
+
+    /// False without an engine (the host must not mark the text read).
+    public func markRead(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64) async -> Bool {
+        guard !stopped, let engine = context?.engine else { return false }
+        return await engine.markRead(fromNode: fromNode, msgId: msgId, receivedAtMs: receivedAtMs, now: clock.nowMs())
+    }
+
+    /// Kept, and applied to the current engine and every later one.
+    public func setSendsReads(_ on: Bool) async {
+        sendsReads = on
+        await context?.engine?.setSendsReads(on)
+    }
+
+    /// Kept, and applied to the current engine and every later one (the host's governor decides).
+    public func setRetryLimits(_ limits: DeliveryRetryLimits) async {
+        retryLimits = limits
+        await context?.engine?.setRetryLimits(limits)
+    }
+
+    /// Our text records: the engine's, or while there is none the stored queue of the crew the
+    /// pairing names.
+    public func outbound() async -> [OutboundMessage] {
+        if let engine = context?.engine { return await engine.outbound() }
+        return await storedQueue().filter { !$0.isEvent }
+    }
+
+    /// Our event records, from the same place as `outbound()`.
+    public func outboundEvents() async -> [OutboundMessage] {
+        if let engine = context?.engine { return await engine.outboundEvents() }
+        return await storedQueue().filter(\.isEvent)
+    }
+
+    // MARK: Queries
+
+    public func events() async -> AsyncStream<MeshClientEvent> {
+        let (stream, continuation) = AsyncStream<MeshClientEvent>.makeStream(bufferingPolicy: .unbounded)
+        continuation.yield(.snapshot(snapshot()))
+        guard !stopped else {
+            continuation.finish()
+            return stream
+        }
+        let id = nextSubscriberId
+        nextSubscriberId += 1
+        subscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeSubscriber(id) }
+        }
+        return stream
+    }
+
+    public func snapshot() -> MeshClientSnapshot {
+        MeshClientSnapshot(
+            pairing: pairing, link: link, sessionState: context?.sessionState, myNode: context?.myNode,
+            nodes: nodes(), crewKeyLost: crewKeyLost)
+    }
+
+    /// The node table kept from the session's node events, sorted by node number.
+    public func nodes() -> [MeshNode] {
+        (context?.nodes.values).map { $0.sorted { $0.num < $1.num } } ?? []
+    }
+
+    /// nil without a crew.
+    public func crewMatchHolds() async -> Bool? {
+        await context?.session.crewMatchHolds()
+    }
+
+    /// For a `LocationSourceSelector`, pings and `positions(replayCurrent:)`. Never start or stop it.
+    public func currentSession() -> Session? { context?.session }
+
+    /// For check, apply, SOS, extra-channel removal and marks. Never start or stop its guard.
+    public func currentExecutor() -> NodeConfigExecutor? { context?.executor }
+
+    // MARK: Intents
+
+    /// Runs `body` after every intent before it has finished.
+    private func serially(_ body: @escaping @Sendable (MeshClient) async -> Void) async {
+        let previous = intentTail
+        let task = Task { [self] in
+            await previous?.value
+            await body(self)
+        }
+        intentTail = task
+        await task.value
+    }
+
+    private func startNow(crew invite: CrewInvite?) async {
+        guard !stopped, !started else { return }
+        started = true
+        do {
+            if let stored = try await storage.pairing.load() { pairing = stored }
+        } catch {
+            // Unreadable, or written by a newer app: run on an empty pairing and leave the file alone.
+            pairingWritable = false
+            emit(.storageFailed(file: .appState, operation: .load, code: DiagnosticCode(describing: error)))
+        }
+        guard !stopped else { return }
+        reconcileCrew(invite)
+        if let id = pairing.pairedPeripheralId {
+            await resume(id: id)
+        } else {
+            setLink(.notPaired, force: true)
+        }
+    }
+
+    /// The invite is the truth for "which crew"; the pairing only mirrors its name and key id.
+    private func reconcileCrew(_ invite: CrewInvite?) {
+        crew = invite
+        if let invite {
+            let keyId = invite.crewKey.keyId
+            guard pairing.crewKeyId != keyId || pairing.crewName != invite.crewName else { return }
+            // Another crew's texts and queue must not show up under this one.
+            if let stale = CrewSwitch.staleKeyId(stored: pairing.crewKeyId, inviteKeyId: keyId) {
+                removeDeliveryFile(keyId: stale)
+            }
+            pairing.crewName = invite.crewName
+            pairing.crewKeyId = keyId
+            persistPairing()
+        } else if pairing.crewKeyId != nil {
+            // The mirror stays: the host shows which crew's key is gone.
+            crewKeyLost = true
+            emit(.crewKeyLost(crewName: pairing.crewName))
+        }
+    }
+
+    /// After a relaunch by iOS the system may still hold the link: the restored transport adopts it,
+    /// and only for the node we paired. Otherwise a background reconnect.
+    private func resume(id: String) async {
+        setLink(.connecting(firstPairing: false))
+        var transport = await discovery.restoredTransport(matching: id)
+        guard !stopped else {
+            if transport != nil { discovery.release(id: id) }
+            return
+        }
+        if transport == nil {
+            transport = discovery.transport(for: id, crew: crew?.crewKey, firstPairing: false)
+        }
+        guard let transport else {
+            // The pairing stays: the node may come back.
+            emit(.pairingFailed(MeshPairingFailure(
+                nodeID: id, nodeNotFound: true, code: DiagnosticCode("pairing.node_not_found"))))
+            setLink(.notPaired)
+            return
+        }
+        await startContext(nodeID: id, name: pairing.pairedNodeName, transport: transport, firstPairing: false)
+    }
+
+    private func pairNow(nodeID: String, name: String?) async {
+        guard !stopped, started else { return }
+        if context != nil { await unpairNow() }
+        guard !stopped else { return }
+        guard let transport = discovery.transport(for: nodeID, crew: crew?.crewKey, firstPairing: true) else {
+            emit(.pairingFailed(MeshPairingFailure(
+                nodeID: nodeID, nodeNotFound: true, code: DiagnosticCode("pairing.node_not_found"))))
+            setLink(.notPaired)
+            return
+        }
+        await startContext(nodeID: nodeID, name: name, transport: transport, firstPairing: true)
+    }
+
+    private func unpairNow() async {
+        guard !stopped, started else { return }
+        if let ctx = context {
+            context = nil
+            await stopContext(ctx)
+        }
+        var next = pairing
+        next.pairedPeripheralId = nil
+        next.pairedNodeName = nil
+        next.pairedNodeNum = nil
+        if next != pairing {
+            pairing = next
+            persistPairing()
+        }
+        setLink(.notPaired)
+    }
+
+    private func reconnectNow() async {
+        guard !stopped, let ctx = context else { return }
+        await ctx.session.stop()
+        guard context === ctx, !stopped else { return }
+        await ctx.session.start()
+        // A stop or failed pairing meanwhile already stopped it; this start must not outlive that.
+        if context !== ctx { await ctx.session.stop() }
+    }
+
+    private func setCrewNow(_ invite: CrewInvite?) async {
+        guard !stopped, started else { return }
+        let newKeyId = invite?.crewKey.keyId
+        if crew == invite, pairing.crewKeyId == newKeyId, pairing.crewName == invite?.crewName { return }
+        let oldKeyId = pairing.crewKeyId
+        // R1 order: the engine saves its queue when it stops, so it stops before its file goes.
+        if let ctx = context { await detachCrew(ctx) }
+        guard !stopped else { return }
+        if let oldKeyId, oldKeyId != newKeyId { removeDeliveryFile(keyId: oldKeyId) }
+        crew = invite
+        crewKeyLost = false
+        pairing.crewName = invite?.crewName
+        pairing.crewKeyId = newKeyId
+        persistPairing()
+        guard let ctx = context else { return }
+        // The simulated node seals its friends' texts with the new crew from now on.
+        discovery.crewChanged(id: ctx.nodeID, crew: invite?.crewKey)
+        let engine = await attachCrew(ctx)
+        guard context === ctx else { return }
+        await startEngine(engine, ctx)
+    }
+
+    // MARK: Context
+
+    /// Today's `startContext`/`attachCrew`/`startEngine` order: Session, executor; subscribe to
+    /// everything before anything starts (the first state and the handshake must not be missed);
+    /// with a crew the engine, gate, inbound pipe and guard; `session.start()`; `engine.start()`.
+    private func startContext(nodeID: String, name: String?, transport: MeshTransport, firstPairing: Bool) async {
+        guard !stopped else {
+            discovery.release(id: nodeID)
+            return
+        }
+        let session = makeSession(transport)
+        let executor = NodeConfigExecutor(session: session, clock: clock, markStore: storage.marks)
+        nextGeneration += 1
+        let ctx = Context(
+            generation: nextGeneration, nodeID: nodeID, name: name, session: session, executor: executor,
+            firstHandshakePending: firstPairing)
+        context = ctx
+        setLink(.connecting(firstPairing: firstPairing))
+
+        let sessionEvents = await session.sessionEvents()
+        let senderEvents = await session.events()
+        let statuses = await executor.statusChanges()
+        guard context === ctx else { return }
+        let gen = ctx.generation
+        ctx.tasks.append(spawn(sessionEvents) { await $0.sessionEvent($1, generation: gen) })
+        ctx.tasks.append(spawn(senderEvents) { await $0.forward(.sender($1), generation: gen) })
+        ctx.tasks.append(spawn(statuses) { await $0.forward(.nodeConfig($1), generation: gen) })
+
+        let engine = crew == nil ? nil : await attachCrew(ctx)
+        guard context === ctx else { return }
+        await session.start()
+        guard context === ctx else {
+            await session.stop()
+            return
+        }
+        await startEngine(engine, ctx)
+    }
+
+    /// Gives the context the current crew: the engine (with the stored limits and reads choice), the
+    /// gate first (no envelope of this crew may reach a node that is not this crew's, spec 13.5),
+    /// the inbound pipe, the engine's updates and the connect guard. Works before the session starts
+    /// and on a live one. Returns the engine, to start once the session runs.
+    private func attachCrew(_ ctx: Context) async -> DeliveryEngine? {
+        guard let crew, ctx.engine == nil else { return nil }
+        let engine = DeliveryEngine(
+            cipher: CrewCipher(crewKey: crew.crewKey), sender: ctx.session,
+            store: FileDeliveryStore(url: storage.deliveryURL(crew.crewKey.keyId), clock: clock), clock: clock,
+            config: config.delivery)
+        nextGeneration += 1
+        let crewGen = nextGeneration
+        let gen = ctx.generation
+        ctx.engine = engine
+        ctx.crewGeneration = crewGen
+        await engine.setRetryLimits(retryLimits)
+        await engine.setSendsReads(sendsReads)
+        await ctx.session.requireCrew(crew.crewKey)
+        let received = await ctx.session.receivedPackets()
+        let updates = await engine.updates()
+        guard isCurrent(ctx, crewGeneration: crewGen) else { return nil }
+        ctx.crewTasks.append(spawn(received) { await $0.inbound($1, generation: gen, crewGeneration: crewGen) })
+        ctx.crewTasks.append(spawn(updates) {
+            await $0.forward(.delivery($1), generation: gen, crewGeneration: crewGen)
+        })
+        let guardEvents = await ctx.executor.startConnectGuard(crewKey: crew.crewKey)
+        guard isCurrent(ctx, crewGeneration: crewGen) else {
+            // Stopped meanwhile: the guard started after the stop turned it off.
+            await ctx.executor.stopConnectGuard()
+            return nil
+        }
+        ctx.crewTasks.append(spawn(guardEvents) {
+            await $0.forward(.connectGuard($1), generation: gen, crewGeneration: crewGen)
+        })
+        return engine
+    }
+
+    private func startEngine(_ engine: DeliveryEngine?, _ ctx: Context) async {
+        guard let engine else { return }
+        await engine.start()
+        // Stopped or detached meanwhile: that stop may have run before this start.
+        if !(context === ctx && ctx.engine === engine) { await engine.stop() }
+    }
+
+    /// Takes the crew off the context: the engine and the guard stop (the engine saves its queue
+    /// first) and the session stops acting for a crew. The link is not touched.
+    private func detachCrew(_ ctx: Context) async {
+        // Out of the context first: `send` must not reach an engine that is stopping.
+        let engine = ctx.engine
+        ctx.engine = nil
+        nextGeneration += 1
+        ctx.crewGeneration = nextGeneration
+        for task in ctx.crewTasks { task.cancel() }
+        ctx.crewTasks.removeAll()
+        await ctx.executor.stopConnectGuard()
+        await engine?.stop()
+        await ctx.session.requireCrew(nil)
+        discovery.crewChanged(id: ctx.nodeID, crew: nil)
+    }
+
+    /// Call with `ctx` already out of `context`.
+    private func stopContext(_ ctx: Context) async {
+        for task in ctx.tasks + ctx.crewTasks { task.cancel() }
+        ctx.tasks.removeAll()
+        ctx.crewTasks.removeAll()
+        let engine = ctx.engine
+        ctx.engine = nil
+        await ctx.executor.stopConnectGuard()
+        await engine?.stop()
+        await ctx.session.stop()
+        discovery.release(id: ctx.nodeID)
+    }
+
+    /// A first connect that fails ends the pairing attempt with the reason (wrong PIN, a node used
+    /// over USB, out of range); only an established link retries on its own. Nothing was saved.
+    private func failPairing(_ ctx: Context) async {
+        context = nil
+        let error = await ctx.session.lastConnectError()
+        let code: DiagnosticCode
+        if let error {
+            code = DiagnosticCode(describing: error)
+        } else if ctx.handshakeTimedOut {
+            code = DiagnosticCode("pairing.handshake_timeout")
+        } else {
+            code = DiagnosticCode("transport.connect_failed")
+        }
+        await stopContext(ctx)
+        emit(.pairingFailed(MeshPairingFailure(
+            nodeID: ctx.nodeID, error: error, handshakeTimedOut: ctx.handshakeTimedOut, code: code)))
+        setLink(.notPaired)
+    }
+
+    // MARK: Events in
+
+    private func spawn<Element: Sendable>(
+        _ stream: AsyncStream<Element>, _ handle: @escaping @Sendable (MeshClient, Element) async -> Void
+    ) -> Task<Void, Never> {
+        Task.detached { [weak self] in
+            for await element in stream {
+                guard let self else { return }
+                await handle(self, element)
+            }
+        }
+    }
+
+    private func isCurrent(_ ctx: Context, crewGeneration: Int) -> Bool {
+        context === ctx && ctx.crewGeneration == crewGeneration
+    }
+
+    private func current(_ generation: Int, crewGeneration: Int? = nil) -> Context? {
+        guard let ctx = context, ctx.generation == generation else { return nil }
+        if let crewGeneration, ctx.crewGeneration != crewGeneration { return nil }
+        return ctx
+    }
+
+    private func forward(_ event: MeshClientEvent, generation: Int, crewGeneration: Int? = nil) {
+        guard current(generation, crewGeneration: crewGeneration) != nil else { return }
+        emit(event)
+    }
+
+    private func inbound(_ packet: ReceivedPacket, generation: Int, crewGeneration: Int) async {
+        guard let engine = current(generation, crewGeneration: crewGeneration)?.engine else { return }
+        // A switch during this call stops the engine, which then drops the packet (R1).
+        await engine.handleInbound(packet)
+    }
+
+    private func sessionEvent(_ event: SessionEvent, generation: Int) async {
+        guard let ctx = current(generation) else { return }
+        switch event {
+        case .state(let state):
+            ctx.sessionState = state
+            if case .waitingToReconnect(let attempt) = state {
+                if ctx.firstHandshakePending {
+                    emit(.session(event))
+                    await failPairing(ctx)
+                    return
+                }
+                if ctx.linkDownSinceMs == nil { ctx.linkDownSinceMs = clock.nowMs() }
+                ctx.lastReconnectAttempt = max(1, attempt)
+            }
+            if case .ready = state { ctx.linkDownSinceMs = nil }
+            if case .stopped = state { ctx.linkDownSinceMs = nil }
+            emit(.session(event))
+            publishLink(ctx)
+        case .handshakeComplete(let summary):
+            ctx.myNode = summary
+            emit(.session(event))
+            var next = pairing
+            if ctx.firstHandshakePending {
+                ctx.firstHandshakePending = false
+                next.pairedPeripheralId = ctx.nodeID
+                next.pairedNodeName = ctx.name
+            }
+            next.pairedNodeNum = summary.nodeNum
+            if next != pairing {
+                pairing = next
+                persistPairing()
+            }
+        case .nodeUpdated(let node):
+            ctx.nodes[node.num] = node
+            emit(.session(event))
+        case .nodesReloaded(let nodes):
+            ctx.nodes = Dictionary(nodes.map { ($0.num, $0) }, uniquingKeysWith: { _, new in new })
+            emit(.session(event))
+        case .note(let note):
+            if note.code == .handshakeTimeout { ctx.handshakeTimedOut = true }
+            emit(.session(event))
+        case .position, .packet, .queueStatus, .debugText, .log:
+            emit(.session(event))
+        }
+    }
+
+    /// A live context's `.stopped` is a reconnect in progress (or the teardown), not "not paired".
+    private func publishLink(_ ctx: Context) {
+        if case .stopped = ctx.sessionState { return }
+        setLink(MeshClientLink.derive(
+            state: ctx.sessionState, linkDownSinceMs: ctx.linkDownSinceMs, lastAttempt: ctx.lastReconnectAttempt,
+            firstPairing: ctx.firstHandshakePending, myNode: ctx.myNode))
+    }
+
+    // MARK: Events out
+
+    private func emit(_ event: MeshClientEvent) {
+        for continuation in subscribers.values { continuation.yield(event) }
+    }
+
+    private func setLink(_ next: MeshClientLink, force: Bool = false) {
+        guard force || next != link else { return }
+        link = next
+        emit(.link(next))
+    }
+
+    private func removeSubscriber(_ id: Int) {
+        subscribers[id] = nil
+    }
+
+    // MARK: Storage
+
+    private func persistPairing() {
+        let snapshot = pairing
+        emit(.pairingChanged(snapshot))
+        guard pairingWritable else { return }
+        let store = storage.pairing
+        let previous = saveTail
+        saveTail = Task.detached { [weak self] in
+            await previous?.value
+            do {
+                try await store.save(snapshot)
+            } catch {
+                await self?.saveFailed(error)
+            }
+        }
+    }
+
+    private func saveFailed(_ error: Error) {
+        emit(.storageFailed(file: .appState, operation: .save, code: DiagnosticCode(describing: error)))
+    }
+
+    private func currentEngine() throws -> DeliveryEngine {
+        guard !stopped else { throw MeshClientError.stopped }
+        guard let engine = context?.engine else { throw MeshClientError.noCrew }
+        return engine
+    }
+
+    /// The queue the next engine of the pairing's crew will resume, read from its file.
+    private func storedQueue() async -> [OutboundMessage] {
+        guard let keyId = pairing.crewKeyId else { return [] }
+        do {
+            return try await FileDeliveryStore(url: storage.deliveryURL(keyId), clock: clock).load()?.outbound ?? []
+        } catch {
+            emit(.storageFailed(file: .deliveryQueue, operation: .load, code: DiagnosticCode(describing: error)))
+            return []
+        }
+    }
+
+    /// The crew's delivery file and any moved-aside corrupt copy of it (the same data).
+    private func removeDeliveryFile(keyId: UInt32) {
+        let url = storage.deliveryURL(keyId)
+        let manager = FileManager.default
+        try? manager.removeItem(at: url)
+        let directory = url.deletingLastPathComponent()
+        let prefix = url.lastPathComponent + ".corrupt-"
+        guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return }
+        for name in names where name.hasPrefix(prefix) {
+            try? manager.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+}

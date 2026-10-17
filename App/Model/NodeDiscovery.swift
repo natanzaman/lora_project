@@ -109,22 +109,8 @@ final class BLENodeDiscovery: NodeDiscovery, @unchecked Sendable {
     }
 
     func restoredTransport(matching id: String) async -> MeshTransport? {
-        // The restored list is final only once the central reported a state other than `.unknown`.
-        let central = central
-        _ = await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                for await state in central.stateUpdates() where state != .unknown { return true }
-                return false
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                return false
-            }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
-        }
-        guard let restored = BLETransport.restored(central: central),
+        // `restored` waits (up to 5 s) until the central left `.unknown`: only then is the list final.
+        guard let restored = await BLETransport.restored(central: central),
               restored.peripheralID.description == id
         else { return nil }
         return ProbingTransport(restored)
