@@ -134,7 +134,12 @@ final class MeshClientRig: @unchecked Sendable {
     let pairingStore: any PairingStateStore
     let memoryPairing: InMemoryPairingStateStore?
     /// Every engine of `client()` saves through it: arm it to hold a teardown in its engine's save.
-    let deliverySaves = DeliverySaveGate()
+    let deliverySaves = DeliveryStoreGate()
+    /// Every engine of `client()` loads through it: arm it to hold an engine's start in its load.
+    let deliveryLoads = DeliveryStoreGate()
+    /// "save <file name>" for every delivery save of `client()`'s engines, once it returned; a
+    /// test adds its own entries.
+    let deliveryLog = DeliveryOrderLog()
     private let ids = SessionIdSource()
 
     /// `scenario`: the node is configured for crew A by default.
@@ -190,11 +195,15 @@ final class MeshClientRig: @unchecked Sendable {
 
     func client(config: MeshClientConfig = MeshClientConfig()) -> MeshClient {
         let clock = clock
-        let gate = deliverySaves
+        let (saves, loads, log) = (deliverySaves, deliveryLoads, deliveryLog)
         return MeshClient(
             discovery: discovery, storage: storage, clock: clock, config: config,
             makeSession: { [self] in makeSession($0) },
-            makeDeliveryStore: { HeldSaveDeliveryStore(inner: FileDeliveryStore(url: $0, clock: clock), gate: gate) })
+            makeDeliveryStore: {
+                HeldDeliveryStore(
+                    inner: FileDeliveryStore(url: $0, clock: clock), name: $0.lastPathComponent,
+                    loads: loads, saves: saves, log: log)
+            })
     }
 
     // MARK: Primitives
@@ -313,16 +322,23 @@ func readClientEvents(
     return ok
 }
 
-/// Holds delivery saves while armed (until `open()`), and keeps an ordered log: a held save
-/// writes "save finished" once its inner save returned; a test adds its own entries.
-final class DeliverySaveGate: @unchecked Sendable {
+/// Entries in the order they were recorded, from any task.
+final class DeliveryOrderLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+
+    var all: [String] { lock.withLock { entries } }
+
+    func record(_ entry: String) { lock.withLock { entries.append(entry) } }
+}
+
+/// Holds every call that passes it while armed, until `open()`.
+final class DeliveryStoreGate: @unchecked Sendable {
     private let lock = NSLock()
     private var armed = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
-    private var entries: [String] = []
 
     var isHeld: Bool { lock.withLock { !waiters.isEmpty } }
-    var log: [String] { lock.withLock { entries } }
 
     func arm() { lock.withLock { armed = true } }
 
@@ -335,11 +351,9 @@ final class DeliverySaveGate: @unchecked Sendable {
         for waiter in held { waiter.resume() }
     }
 
-    func record(_ entry: String) { lock.withLock { entries.append(entry) } }
-
-    /// Waits while armed; true when it did.
-    func pass() async -> Bool {
-        guard lock.withLock({ armed }) else { return false }
+    /// Waits while armed.
+    func pass() async {
+        guard lock.withLock({ armed }) else { return }
         await withCheckedContinuation { continuation in
             let resumeNow: Bool = lock.withLock {
                 guard armed else { return true }
@@ -348,21 +362,27 @@ final class DeliverySaveGate: @unchecked Sendable {
             }
             if resumeNow { continuation.resume() }
         }
-        return true
     }
 }
 
-/// `inner`, with every save passing `gate` first.
-struct HeldSaveDeliveryStore: DeliveryStore {
+/// `inner`, with every load passing `loads` and every save `saves` first; each save that returned
+/// is logged as "save <name>".
+struct HeldDeliveryStore: DeliveryStore {
     let inner: any DeliveryStore
-    let gate: DeliverySaveGate
+    let name: String
+    let loads: DeliveryStoreGate
+    let saves: DeliveryStoreGate
+    let log: DeliveryOrderLog
 
-    func load() async throws -> DeliverySnapshot? { try await inner.load() }
+    func load() async throws -> DeliverySnapshot? {
+        await loads.pass()
+        return try await inner.load()
+    }
 
     func save(_ snapshot: DeliverySnapshot) async throws {
-        let held = await gate.pass()
-        defer { if held { gate.record("save finished") } }
+        await saves.pass()
         try await inner.save(snapshot)
+        log.record("save \(name)")
     }
 }
 

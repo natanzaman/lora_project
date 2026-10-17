@@ -203,6 +203,7 @@ final class MeshClientTeardownTests: XCTestCase {
         let rig = MeshClientRig()
         let (client, _) = await rig.readyClient(crew: crewA, file: file, line: line)
         let gate = rig.deliverySaves
+        let order = rig.deliveryLog
         gate.arm()
         let running = Task { await intent(client) }
         let held = await eventually { gate.isHeld }
@@ -210,16 +211,63 @@ final class MeshClientTeardownTests: XCTestCase {
 
         let stopping = Task {
             await client.stop()
-            gate.record("stop returned")
+            order.record("stop returned")
         }
         let began = await eventually { await client.stopBegan }
         XCTAssertTrue(began, "stop() never began", file: file, line: line)
         gate.open()
         await stopping.value
         await running.value
-        let log = gate.log
+        let log = order.all
         XCTAssertEqual(log.last, "stop returned", "stop() returned before the engine's save: \(log)", file: file, line: line)
-        XCTAssertTrue(log.contains("save finished"), "\(log)", file: file, line: line)
+        XCTAssertTrue(log.contains("save \(rig.deliveryURL(crewA.crewKey.keyId).lastPathComponent)"), "\(log)",
+                      file: file, line: line)
+    }
+
+    /// Starts `intent`, holds the load of the engine it starts, then `stop()`: the engine's late stop
+    /// (it saves once loaded) runs before `stop()` returns, and `crew`'s file does not change after.
+    private func assertStopWaitsForTheEngineStartOf(
+        _ intent: @escaping @Sendable (MeshClient) async -> Void, client: MeshClient, rig: MeshClientRig,
+        crew: CrewInvite, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let gate = rig.deliveryLoads
+        let order = rig.deliveryLog
+        gate.arm()
+        let running = Task { await intent(client) }
+        let held = await eventually { gate.isHeld }
+        XCTAssertTrue(held, "the engine never reached its load", file: file, line: line)
+
+        let stopping = Task {
+            await client.stop()
+            order.record("stop returned")
+        }
+        let began = await eventually { await client.stopBegan }
+        XCTAssertTrue(began, "stop() never began", file: file, line: line)
+        gate.open()
+        await stopping.value
+        let existedAtStop = rig.deliveryFileExists(crew)
+        await running.value
+        await rig.settle()
+        let log = order.all
+        XCTAssertEqual(log.last, "stop returned", "a delivery save landed after stop() returned: \(log)",
+                       file: file, line: line)
+        XCTAssertEqual(rig.deliveryFileExists(crew), existedAtStop, "the file changed after stop() returned",
+                       file: file, line: line)
+    }
+
+    func testStopWaitsForTheEngineStartOfASetCrew() async {
+        let rig = MeshClientRig()
+        let (client, _) = await rig.readyClient(crew: crewA)
+        let crewB = crewB
+        await assertStopWaitsForTheEngineStartOf({ await $0.setCrew(crewB) }, client: client, rig: rig, crew: crewB)
+    }
+
+    func testStopWaitsForTheEngineStartOfAPair() async {
+        let rig = MeshClientRig()
+        let (client, _) = await rig.startedClient(crew: crewA)
+        let nodeID = nodeID
+        await assertStopWaitsForTheEngineStartOf(
+            { await $0.pair(nodeID: nodeID, name: "Node A") }, client: client, rig: rig, crew: crewA)
     }
 
     func testStopWaitsForTheTeardownOfAnUnpair() async {

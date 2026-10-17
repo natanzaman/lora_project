@@ -10,9 +10,11 @@ import Foundation
 /// `stop()`, which never waits: a stop during the restore wait at launch must not be held up by it,
 /// so every intent re-checks `stopped` after each suspension. A failed first pairing stops its
 /// parts at once and finishes (file check, release, events) as an intent; `stop()` waits for that
-/// finish, and so for the intents queued before it. It also waits for a teardown an intent has
-/// begun (`unpair`, a `pair` that replaces the node, a crew detach), so no engine of this client
-/// still saves its queue after `stop()` returns.
+/// finish, and so for the intents queued before it. It also waits for engine work an intent has
+/// begun (a teardown by `unpair`, a `pair` that replaces the node or a crew detach, and an engine
+/// start, which stops the engine again when a stop came meanwhile), so no engine of this client
+/// still saves its queue after `stop()` returns. A session or connect guard may still be stopping
+/// for a moment then; they hold no delivery data.
 ///
 /// Events: `events()` opens with a snapshot, then forwards every event of the current pairing's
 /// Session, executor, engine and connect guard (each source in its own order) plus the client's
@@ -95,11 +97,12 @@ public actor MeshClient {
     private var intentTail: Task<Void, Never>?
     /// The last failed pairing's teardown, queued as an intent: `stop()` waits for it.
     private var teardownTail: Task<Void, Never>?
-    /// Teardowns an intent is running (`unpairNow`'s `stopContext`, `setCrewNow`'s `detachCrew`),
-    /// each a task that ends when its teardown has: `stop()` waits for them, not for the intent.
-    private var teardowns: [Int: Task<Void, Never>] = [:]
-    private var teardownEnds: [Int: AsyncStream<Void>.Continuation] = [:]
-    private var nextTeardownId = 0
+    /// Engine work an intent is running that can save a delivery queue (`unpairNow`'s `stopContext`,
+    /// `setCrewNow`'s `detachCrew`, `startEngine`), each a task that ends when the work has:
+    /// `stop()` waits for them, not for the intent.
+    private var inFlight: [Int: Task<Void, Never>] = [:]
+    private var inFlightEnds: [Int: AsyncStream<Void>.Continuation] = [:]
+    private var nextInFlightId = 0
     /// Counts crew switches, so a failed pairing's teardown can tell that one ran before it.
     private var crewSwitches = 0
     /// Saves run one after another, so an older pairing can never land after a newer one.
@@ -157,8 +160,8 @@ public actor MeshClient {
             context = nil
             await stopContext(ctx)
         }
-        // An intent's teardown: its engine may still be saving its queue.
-        while let teardown = teardowns.values.first { await teardown.value }
+        // An intent's engine work: an engine may still be saving its queue.
+        while let work = inFlight.values.first { await work.value }
         // A failed pairing is out of `context` but its session may still run until its teardown.
         await teardownTail?.value
         await saveTail?.value
@@ -426,9 +429,9 @@ public actor MeshClient {
             persistPairing()
         }
         if let ctx {
-            let teardown = beginTeardown()
+            let work = beginInFlight()
             await stopContext(ctx)
-            endTeardown(teardown)
+            endInFlight(work)
         }
         guard !stopped else { return }
         setLink(.notPaired)
@@ -452,9 +455,9 @@ public actor MeshClient {
         crewSwitches += 1
         // R1 order: the engine saves its queue when it stops, so it stops before its file goes.
         if let ctx = context {
-            let teardown = beginTeardown()
+            let work = beginInFlight()
             await detachCrew(ctx)
-            endTeardown(teardown)
+            endInFlight(work)
         }
         guard !stopped else { return crewEpoch }
         if let oldKeyId, oldKeyId != newKeyId { removeDeliveryFile(keyId: oldKeyId) }
@@ -474,21 +477,23 @@ public actor MeshClient {
         return epoch
     }
 
-    /// Marks a teardown `stop()` waits for, until `endTeardown`. No suspension in between the two
-    /// but the teardown's own: its first steps stay in the caller's turn.
-    private func beginTeardown() -> Int {
-        let id = nextTeardownId
-        nextTeardownId += 1
+    /// Marks engine work `stop()` waits for, until `endInFlight`. No suspension in between the two
+    /// but the work's own: its first steps stay in the caller's turn. Call it with no suspension
+    /// since a check that `stop()` has not begun (`!stopped`, or `context === ctx`: `stop()` clears
+    /// `context` before its first suspension), so a running `stop()` never misses it.
+    private func beginInFlight() -> Int {
+        let id = nextInFlightId
+        nextInFlightId += 1
         let (done, finish) = AsyncStream<Void>.makeStream()
-        teardownEnds[id] = finish
-        teardowns[id] = Task.detached { for await _ in done {} }
+        inFlightEnds[id] = finish
+        inFlight[id] = Task.detached { for await _ in done {} }
         return id
     }
 
-    private func endTeardown(_ id: Int) {
+    private func endInFlight(_ id: Int) {
         // Out of the list before its task ends: `stop()` never waits on a finished one again.
-        teardowns[id] = nil
-        teardownEnds.removeValue(forKey: id)?.finish()
+        inFlight[id] = nil
+        inFlightEnds.removeValue(forKey: id)?.finish()
     }
 
     // MARK: Context
@@ -569,11 +574,16 @@ public actor MeshClient {
         return engine
     }
 
+    /// Every caller comes here right after a `context === ctx` check, so a `stop()` that has begun
+    /// never misses this work.
     private func startEngine(_ engine: DeliveryEngine?, _ ctx: Context) async {
         guard let engine else { return }
+        let work = beginInFlight()
         await engine.start()
-        // Stopped or detached meanwhile: that stop may have run before this start.
+        // Stopped or detached meanwhile: that stop may have run before this start (and saved nothing
+        // while the store was loading); this one saves.
         if !(context === ctx && ctx.engine === engine) { await engine.stop() }
+        endInFlight(work)
     }
 
     /// Takes the crew off the context: the engine and the guard stop (the engine saves its queue
