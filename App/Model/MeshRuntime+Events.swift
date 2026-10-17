@@ -6,6 +6,156 @@ import UIKit
 // MeshKit streams in, `AppModel` state out.
 
 extension MeshRuntime {
+    // MARK: Client events
+
+    /// One pump over the client's events, read in their order on the main actor.
+    func startEvents() async {
+        guard eventTask == nil else { return }
+        let events = await client.events()
+        eventTask = Task { [weak self] in
+            for await event in events {
+                guard let self, !Task.isCancelled else { return }
+                await self.handle(clientEvent: event)
+            }
+        }
+    }
+
+    func handle(clientEvent event: MeshClientEvent) async {
+        switch event {
+        case .snapshot(let snapshot):
+            // Subscribed before `start`: the launch has loaded everything else the snapshot holds.
+            crewGate.observe(snapshot: snapshot)
+        case .link(let link):
+            await handle(link: link)
+        case .pairingFailed(let failure):
+            await handle(pairingFailure: failure)
+        case .pairingChanged(let pairing, let epoch):
+            // `DemoPairingStore` puts it into `appState` (one writer); here only the crew switch.
+            if let change = crewGate.observe(pairingChanged: pairing, crewEpoch: epoch) {
+                await reachedCrewSwitch(change)
+            }
+        case .crewKeyLost(let crewName):
+            model.setBanner(Banner(
+                id: "crew.keyLost", kind: .error,
+                explanation: Explanation(
+                    title: "Crew key lost",
+                    detail: "This phone no longer has the key for the crew \"\(crewName ?? "")\". It cannot read or send crew messages until you join again.",
+                    advice: ["Ask a crew member to show their invite, then join again"]),
+                actions: [.joinAgain], isPersistent: true))
+        case .storageFailed(let file, let operation, let code):
+            log.record(.storageFailure(file: file, operation: operation, code: code))
+        case .session(let sessionEvent):
+            guard let ctx = await currentContext() else { return }
+            await handle(sessionEvent, ctx)
+        case .sender(let senderEvent):
+            guard let ctx = await currentContext() else { return }
+            handle(senderEvent: senderEvent, ctx)
+        case .delivery(let update, let epoch):
+            // `handle(_:)` does not await: the one check holds for all it writes.
+            guard crewGate.accept(epoch) else { return }
+            handle(update)
+        case .nodeConfig(let status):
+            guard let ctx = await currentContext() else { return }
+            await handle(executorStatus: status, ctx)
+        case .connectGuard(let guardEvent, let epoch):
+            guard crewGate.accept(epoch) else { return }
+            guard let ctx = await currentContext() else { return }
+            await handle(guardEvent: guardEvent, ctx, crewEpoch: epoch)
+        }
+    }
+
+    /// The context of the client's current pairing, made from the session and executor the client
+    /// hands out when the first event of a pairing arrives. `checkSession` (the `.connecting` that
+    /// opens every pairing): a new pairing replaces a context made for an older session.
+    func currentContext(checkSession: Bool = false) async -> RuntimeContext? {
+        if let ctx = context, !checkSession { return ctx }
+        guard let session = await client.currentSession(), let executor = await client.currentExecutor(),
+              await client.currentSession() === session
+        else { return context }
+        if let ctx = context, ctx.session === session { return ctx }
+        let ctx = RuntimeContext(
+            nodeID: pairAttempt ?? appState.pairing.pairedPeripheralId ?? "", session: session, executor: executor,
+            firstHandshakePending: pairAttempt != nil)
+        context = ctx
+        // Each pairing starts at the normal airtime level, as its fresh governor does.
+        await client.setRetryLimits(ctx.retryLimits)
+        // Once the pairing's session exists the location selector is rebuilt on it.
+        Task { await self.restartLocation() }
+        return ctx
+    }
+
+    func handle(link: MeshClientLink) async {
+        switch link {
+        case .notPaired:
+            await dropContext()
+            // A failed pairing keeps its explanation on screen, and the unpair that `pair()` runs
+            // first is not "not paired" to the user.
+            if case .failed = model.link { return }
+            if pairAttempt == nil { model.link = .notPaired }
+        case .connecting:
+            _ = await currentContext(checkSession: true)
+            model.link = .connecting
+        case .handshaking:
+            model.link = .handshaking
+        case .ready:
+            model.link = .ready
+        case .reconnecting(let attempt):
+            model.link = .reconnecting(attempt: attempt)
+        }
+    }
+
+    /// A pairing attempt (or the reconnect to the saved node at launch) did not get a node.
+    func handle(pairingFailure failure: MeshPairingFailure) async {
+        // An older attempt's failure (the user picked another node meanwhile) is not this one's.
+        guard failure.nodeID == (pairAttempt ?? appState.pairing.pairedPeripheralId) else { return }
+        let firstPairing = pairAttempt == failure.nodeID
+        if firstPairing { pairAttempt = nil }
+        if failure.nodeNotFound {
+            if firstPairing {
+                log.record(.pairingFailed(code: failure.code))
+                model.link = .failed(Explanation(
+                    title: "Node not found", detail: "This node is not known to the phone any more.",
+                    advice: ["Scan again and pick it from the list"]))
+                #if DEBUG
+                services.driver?.paired(nodeID: nil)
+                #endif
+            } else {
+                // The client keeps the saved node: it may come back.
+                model.link = .failed(Explanation(
+                    title: "Node not found", detail: "The saved node is not known to this phone any more.",
+                    advice: ["Forget the node and pair again"]))
+            }
+            return
+        }
+        // A first connect that failed ended the attempt (wrong PIN, a node used over USB, out of
+        // range); the client has stopped it and saved nothing.
+        log.record(.pairingFailed(code: failure.code))
+        context = nil
+        linkErrorTask?.cancel()
+        linkErrorTask = nil
+        updateFieldTest()
+        resetNodeDerivedState()
+        model.link = .failed(failureExplanation(failure))
+        #if DEBUG
+        services.driver?.paired(nodeID: nil)
+        #endif
+        await restartLocation()
+        await refreshStatus()
+    }
+
+    /// Why the first connect did not work, in words (decisions F2: a node used over USB refuses
+    /// pairing), from the same facts the client's `code` is picked from.
+    func failureExplanation(_ failure: MeshPairingFailure) -> Explanation {
+        if let error = failure.error { return FailureExplainer.explain(error) }
+        if failure.handshakeTimedOut {
+            return Explanation(
+                title: "The node did not answer",
+                detail: "The node connected but did not send its settings in time.",
+                advice: ["Check the node is switched on and in range", FailureExplainer.pairingAdvice])
+        }
+        return FailureExplainer.explain(TransportError.connectFailed(""))
+    }
+
     // MARK: Session
 
     func handle(_ event: SessionEvent, _ ctx: RuntimeContext) async {
@@ -21,12 +171,8 @@ extension MeshRuntime {
         case .state(let state):
             ctx.sessionState = state
             updateFieldTest()
-            if case .waitingToReconnect = state, ctx.firstHandshakePending {
-                // A first connect that fails ends the pairing attempt with the reason (wrong PIN,
-                // a node used over USB, out of range); only an established link retries on its own.
-                await failPairing(ctx)
-                return
-            }
+            // A first connect that fails ends the attempt: the client's `.pairingFailed` follows.
+            if case .waitingToReconnect = state, ctx.firstHandshakePending { return }
             if case .waitingToReconnect(let attempt) = state {
                 if ctx.linkDownSinceMs == nil { ctx.linkDownSinceMs = clock.nowMs() }
                 ctx.lastReconnectAttempt = max(1, attempt)
@@ -34,39 +180,32 @@ extension MeshRuntime {
             if case .ready = state { ctx.linkDownSinceMs = nil }
             if case .stopped = state { ctx.linkDownSinceMs = nil }
             updateLinkProblem(ctx)
-            publishLink(ctx)
             await refreshStatus()
         case .handshakeComplete(let summary):
             ctx.myNum = summary.nodeNum
             ctx.myNode = summary
-            if ctx.firstHandshakePending {
-                ctx.firstHandshakePending = false
-                appState.pairedPeripheralId = ctx.nodeID
-                appState.pairedNodeName = ctx.displayName
-            }
-            if appState.pairedNodeNum != summary.nodeNum {
-                appState.pairedNodeNum = summary.nodeNum
-            }
-            persistState()
-            model.pairedNodeName = appState.pairedNodeName
-            model.pairedNodeNum = summary.nodeNum
+            ctx.firstHandshakePending = false
+            if pairAttempt == ctx.nodeID { pairAttempt = nil }
+            // The client saves the node (id, name, number) through `DemoPairingStore`.
             model.linkNotice = .none
-            publishLink(ctx)
-            await refreshNodes(ctx)
+            // The client's table, kept from the session's node events: no fetch from the session.
+            let list = await client.nodes()
+            guard context === ctx else { return }
+            ctx.nodes = Dictionary(list.map { ($0.num, $0) }, uniquingKeysWith: { _, new in new })
+            applyNodes(ctx)
             await refreshPinState()
             await refreshStatus()
         case .nodeUpdated(let node):
             ctx.nodes[node.num] = node
-            await nodesChanged(ctx, refetch: false)
+            applyNodes(ctx)
         case .nodesReloaded(let nodes):
             ctx.nodes = Dictionary(nodes.map { ($0.num, $0) }, uniquingKeysWith: { _, new in new })
-            await nodesChanged(ctx, refetch: false)
+            applyNodes(ctx)
         case .position(let position):
-            await nodesChanged(ctx, refetch: true)
+            // The node event before it already put the position in the table (R5).
+            applyNodes(ctx)
             if position.nodeNum == ctx.myNum { sampleAccuracy(node: position, ctx) }
-        case .log(let message):
-            ctx.lastLog = message
-        case .note, .packet, .queueStatus, .debugText:
+        case .note, .packet, .queueStatus, .debugText, .log:
             break
         }
     }
@@ -101,65 +240,6 @@ extension MeshRuntime {
         }
     }
 
-    func publishLink(_ ctx: RuntimeContext) {
-        switch ctx.sessionState {
-        case .stopped: model.link = .notPaired
-        // A retry after a lost link is still "reconnecting" to the user (P3-15).
-        case .connecting: model.link = ctx.linkDownSinceMs == nil ? .connecting : .reconnecting(attempt: ctx.lastReconnectAttempt)
-        case .handshaking: model.link = ctx.linkDownSinceMs == nil ? .handshaking : .reconnecting(attempt: ctx.lastReconnectAttempt)
-        case .ready: model.link = .ready
-        case .waitingToReconnect(let attempt): model.link = .reconnecting(attempt: max(1, attempt))
-        }
-    }
-
-    func failPairing(_ ctx: RuntimeContext) async {
-        let explanation = failureExplanation(ctx)
-        log.record(.pairingFailed(code: pairingFailureCode(ctx)))
-        context = nil
-        updateFieldTest()
-        await stopContext(ctx)
-        resetNodeDerivedState()
-        model.link = .failed(explanation)
-        #if DEBUG
-        services.driver?.paired(nodeID: nil)
-        #endif
-        await restartLocation()
-        await refreshStatus()
-    }
-
-    /// The log's code for the same failure `failureExplanation` explains: the error's code, or a
-    /// fixed code picked by looking at (never copying) the session's last log line.
-    func pairingFailureCode(_ ctx: RuntimeContext) -> DiagnosticCode {
-        if let error = ctx.probe?.lastConnectError { return DiagnosticCode(describing: error) }
-        if ctx.lastLog?.hasPrefix("handshake timed out") == true { return DiagnosticCode("pairing.handshake_timeout") }
-        return DiagnosticCode("transport.connect_failed")
-    }
-
-    /// Why the last connect did not work, in words (decisions F2: a node used over USB refuses pairing).
-    func failureExplanation(_ ctx: RuntimeContext) -> Explanation {
-        if let error = ctx.probe?.lastConnectError { return FailureExplainer.explain(error) }
-        if ctx.lastLog?.hasPrefix("handshake timed out") == true {
-            return Explanation(
-                title: "The node did not answer",
-                detail: "The node connected but did not send its settings in time.",
-                advice: ["Check the node is switched on and in range", FailureExplainer.pairingAdvice])
-        }
-        return FailureExplainer.explain(TransportError.connectFailed(""))
-    }
-
-    func nodesChanged(_ ctx: RuntimeContext, refetch: Bool) async {
-        if refetch { await refreshNodes(ctx); return }
-        guard context === ctx else { return }
-        applyNodes(ctx)
-    }
-
-    func refreshNodes(_ ctx: RuntimeContext) async {
-        let list = await ctx.session.nodes()
-        guard context === ctx else { return }
-        ctx.nodes = Dictionary(list.map { ($0.num, $0) }, uniquingKeysWith: { _, new in new })
-        applyNodes(ctx)
-    }
-
     private func applyNodes(_ ctx: RuntimeContext) {
         if let me = ctx.nodes.values.first(where: { $0.isMe }) ?? ctx.myNum.flatMap({ ctx.nodes[$0] }) {
             feedAirtime(ctx, me: me)
@@ -182,9 +262,8 @@ extension MeshRuntime {
         if decision.level != ctx.airtimeLevel {
             ctx.airtimeLevel = decision.level
             ctx.retryLimits = decision.retryLimits
-            if let engine = ctx.engine {
-                Task { await engine.setRetryLimits(decision.retryLimits) }
-            }
+            let client = client
+            Task { await client.setRetryLimits(decision.retryLimits) }
         }
         let secs = Int(decision.positionBroadcastSecs)
         model.airtime = AirtimeInfo(
@@ -209,8 +288,10 @@ extension MeshRuntime {
         await refreshStatus()
     }
 
-    func handle(guardEvent event: NodeConfigGuardEvent, _ ctx: RuntimeContext) async {
-        guard context === ctx else { return }
+    /// `crewEpoch`: the event's stamp, checked again (without raising the gate) after every await,
+    /// before anything is written to the model.
+    func handle(guardEvent event: NodeConfigGuardEvent, _ ctx: RuntimeContext, crewEpoch: Int) async {
+        guard context === ctx, crewGate.isCurrent(crewEpoch) else { return }
         log.record(DiagnosticMapper.kinds(for: event))
         switch event {
         case .removed:
@@ -224,7 +305,11 @@ extension MeshRuntime {
             // Decisions N23: a dump that lost its slot-0 frame keeps the send gate shut, and looks
             // like "not configured". So the first time on a connection the banner also offers
             // Reconnect; if it shows again after that, the node is blamed.
-            if await ctx.session.crewMatchHolds() == true { return }
+            let holds = await ctx.session.crewMatchHolds()
+            // Another pairing meanwhile: not this guard's to report. A crew switch is read later by
+            // the pump, and its `resetCrewNodeState` clears anything written here for the old crew.
+            guard context === ctx, crewGate.isCurrent(crewEpoch) else { return }
+            if holds == true { return }
             model.nodeNeedsSetup = true
             let base = FailureExplainer.explain(NodeConfigError.notConfiguredForCrew)
             if reconnectOfferedFor != ctx.nodeID {
@@ -274,8 +359,7 @@ extension MeshRuntime {
 
     // MARK: Delivery
 
-    func handle(_ update: DeliveryUpdate, _ ctx: RuntimeContext) {
-        guard context === ctx else { return }
+    func handle(_ update: DeliveryUpdate) {
         // A roster announce carries one member, not a count, so no member count is passed.
         log.record(outboundTracker.kinds(for: update))
         switch update {
@@ -352,14 +436,14 @@ extension MeshRuntime {
     /// Nodes that sent this phone an authenticated crew envelope in the last 12 h (not NodeDB-only ones).
     func knownMembers(nowMs: Int64) -> Set<UInt32> {
         ConversationTimeline.knownMembers(
-            lastHeard: appState.memberLastHeard, myNodeNum: appState.pairedNodeNum, nowMs: nowMs)
+            lastHeard: appState.memberLastHeard, myNodeNum: appState.pairing.pairedNodeNum, nowMs: nowMs)
     }
 
     /// Items as of `nowMs` (relative times, retry countdowns).
     func timeline(nowMs: Int64) -> [ConversationItem] {
         ConversationTimeline.items(
             outbound: Array(outbound.values), incoming: appState.incoming,
-            myNodeNum: appState.pairedNodeNum, nowMs: nowMs,
+            myNodeNum: appState.pairing.pairedNodeNum, nowMs: nowMs,
             retryLimits: context?.retryLimits ?? DeliveryRetryLimits(),
             crewNodes: knownMembers(nowMs: nowMs), nameFor: { self.nameFor($0) })
     }
@@ -368,7 +452,7 @@ extension MeshRuntime {
     func info(for item: ConversationItem, nowMs: Int64) -> MessageInfo? {
         ConversationTimeline.info(
             for: item, outbound: Array(outbound.values), incoming: appState.incoming,
-            knownMembers: knownMembers(nowMs: nowMs), myNodeNum: appState.pairedNodeNum, nowMs: nowMs,
+            knownMembers: knownMembers(nowMs: nowMs), myNodeNum: appState.pairing.pairedNodeNum, nowMs: nowMs,
             retryLimits: context?.retryLimits ?? DeliveryRetryLimits(), nameFor: { self.nameFor($0) })
     }
 
@@ -420,8 +504,9 @@ extension MeshRuntime {
             services.driver?.crewConfigured()
             #endif
         }
-        // Why a text would wait: the engine holds it back without an attempt (spec 13.5).
-        if ctx.engine != nil {
+        // Why a text would wait: the engine holds it back without an attempt (spec 13.5). The client
+        // has an engine while a node is paired and a crew is set.
+        if invite != nil {
             if case .ready = ctx.sessionState {
                 if ctx.executorStatus.nodeRestarting {
                     model.textsHeldReason = "The node is restarting (up to about a minute)."
@@ -458,7 +543,7 @@ extension MeshRuntime {
         // Shown whenever refused, unless the user closed it since the permission last changed.
         if model.locationBannerDismissal.shows(denied: denied) {
             let explanation = FailureExplainer.locationDenied(
-                nodePaired: appState.pairedPeripheralId != nil, nodeFeeding: feeding)
+                nodePaired: appState.pairing.pairedPeripheralId != nil, nodeFeeding: feeding)
             model.setBanner(Banner(
                 id: "location.denied", kind: .warning, explanation: explanation, isPersistent: true,
                 isClosable: true))
@@ -532,7 +617,7 @@ extension MeshRuntime {
         await old?.stop()
         lastFix = nil
         model.myLocation = nil
-        let next = await makeSelector(session: context?.session)
+        let next = await makeSelector(session: await client.currentSession())
         guard generation == locationGeneration else { return }
         selector = next
         let active = await next.activeChanges()

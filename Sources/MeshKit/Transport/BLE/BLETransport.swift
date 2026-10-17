@@ -668,25 +668,41 @@ public final class BLETransport: MeshTransport, @unchecked Sendable {
     }
 }
 
-#if os(iOS)
 extension BLETransport {
     /// After iOS relaunches the app for a Bluetooth event (state restoration),
     /// the central, created at launch with a restore identifier, knows which
-    /// node the system kept connected. Returns a transport for it (first
-    /// restored id), or nil. connect() then adopts the live link (the seam
-    /// returns it at once) and re-discovers and re-subscribes, because a
-    /// relaunched process has no GATT state.
+    /// node the system kept connected. Returns a transport for it (`matching`
+    /// wherever it is in the restored list, or without one the first restored
+    /// id), or nil. connect() then adopts the live link (the seam returns it at
+    /// once) and re-discovers and re-subscribes, because a relaunched process
+    /// has no GATT state.
     ///
-    /// Call it once the central reported a state other than `.unknown`: only
-    /// then is the restored list final.
+    /// The restored list is final only once the central reported a state other
+    /// than `.unknown`, so this waits for that, or `waitMs` on `clock`, whichever
+    /// comes first (cancelling ends the wait at once), then reads the list.
+    /// Builds on every platform: on macOS the list is always empty.
     public static func restored(
-        central: any BLECentral, config: BLETransportConfig = BLETransportConfig(), clock: any MeshClock = SystemClock()
-    ) -> BLETransport? {
-        guard let id = central.restoredPeripheralIDs.first else { return nil }
+        central: any BLECentral, matching wanted: BLEPeripheralID? = nil,
+        config: BLETransportConfig = BLETransportConfig(), clock: any MeshClock = SystemClock(),
+        waitMs: Int64 = 5_000
+    ) async -> BLETransport? {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                // AsyncStream iteration ends on cancellation, so this never outlives the group.
+                for await state in central.stateUpdates() where state != .unknown { return }
+            }
+            group.addTask {
+                try? await clock.sleep(forMs: waitMs)
+            }
+            await group.next()
+            group.cancelAll()
+        }
+        // iOS may hand back several nodes; the one we paired need not be the first.
+        let ids = central.restoredPeripheralIDs
+        guard let id = wanted.map({ ids.contains($0) ? $0 : nil }) ?? ids.first else { return nil }
         return BLETransport(central: central, peripheralID: id, config: config, clock: clock)
     }
 }
-#endif
 
 /// A connect step failed with a message already written for people.
 private struct SetupFailure: Error {

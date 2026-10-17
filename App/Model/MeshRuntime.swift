@@ -3,32 +3,25 @@ import Foundation
 import MeshKit
 import UIKit
 
-/// Everything the app builds for ONE paired node: transport, session, configuration executor,
-/// delivery engine and the bookkeeping that goes with them. Thrown away and rebuilt on pair and
-/// unpair (decisions N17: switching nodes is `unpair()` then `pair()`). A crew change keeps the
-/// session and its link: the engine, the crew gate and the connect guard are attached to it or
-/// detached from it (decisions N22: one crew per `Session`, so never two at once).
+/// What the app keeps about the `MeshClient`'s current pairing that the client does not: link
+/// bookkeeping for the node card, the airtime governor, the ping gate, watched packets and the
+/// setup run. Made when the pairing's first event arrives and dropped when it ends (decisions N17:
+/// switching nodes is `unpair()` then `pair()`); a crew change keeps it (decisions N22).
 @MainActor
 final class RuntimeContext {
     let nodeID: String
-    let displayName: String?
-    let probe: ProbingTransport?
+    /// Handed out by the client (`currentSession()`, `currentExecutor()`) for status queries, pings
+    /// and setup. The client starts and stops them; the app never does.
     let session: Session
     let executor: NodeConfigExecutor
-    /// nil while no crew exists: nothing seals envelopes without the engine.
-    var engine: DeliveryEngine?
-    var crew: CrewInvite?
 
-    var tasks: [Task<Void, Never>] = []
-    /// The readers of the engine's and the connect guard's streams: they end with the crew.
-    var crewTasks: [Task<Void, Never>] = []
     var sessionState: SessionState = .stopped
-    /// True from `pair()` until the first handshake: a failed first connect ends the attempt
-    /// instead of retrying in the background.
+    /// True from `pair()` until the first handshake: a failed first connect ends the attempt (the
+    /// client reports it as `.pairingFailed`), so it is not shown as a lost link.
     var firstHandshakePending: Bool
-    var lastLog: String?
     var myNum: UInt32?
     var myNode: MyNodeSummary?
+    /// The client's node table, kept from the same node events it keeps it from (R5).
     var nodes: [UInt32: MeshNode] = [:]
     var executorStatus = NodeConfigStatus()
     var applyRunning = false
@@ -50,20 +43,16 @@ final class RuntimeContext {
         var handedOffAtMs: Int64?
     }
 
-    init(
-        nodeID: String, displayName: String?, probe: ProbingTransport?, session: Session,
-        executor: NodeConfigExecutor, firstHandshakePending: Bool
-    ) {
+    init(nodeID: String, session: Session, executor: NodeConfigExecutor, firstHandshakePending: Bool) {
         self.nodeID = nodeID
-        self.displayName = displayName
-        self.probe = probe
         self.session = session
         self.executor = executor
         self.firstHandshakePending = firstHandshakePending
     }
 }
 
-/// Owns the services of the current run mode and turns MeshKit's streams into `AppModel` state.
+/// Owns the services of the current run mode, drives one `MeshClient` (pairing, session, engine,
+/// executor and connect guard live there) and turns its events into `AppModel` state.
 ///
 /// Isolation: `@MainActor`. Everything it calls is an actor or an async function, so nothing
 /// here blocks the UI; staying on one actor keeps the model's writes ordered without locks.
@@ -83,7 +72,7 @@ final class MeshRuntime {
         var mode: RunMode
         var storage: AppStorage
         var secrets: AppSecrets
-        var discovery: NodeDiscovery
+        var discovery: any NodeDiscovery
         var phone: PhoneLocationProvider
         /// A second phone GPS for field-test mode only, so the selector's start and stop never
         /// touch it (its fixes go to `PositionAccuracySampler` and nowhere else).
@@ -100,7 +89,7 @@ final class MeshRuntime {
     unowned let model: AppModel
     let services: Services
     let stateStore: FileAppStateStore
-    var appState = AppState()
+    var appState = AppState(pairing: PairingState())
     /// False when the stored state could not be read or is from a newer app: never save over it.
     var stateWritable = true
     var invite: CrewInvite?
@@ -110,15 +99,28 @@ final class MeshRuntime {
     var marksUnknown = false
     /// One store for the app's reads and the executor's writes.
     let markStore: FileNodeMarkStore
+    /// One per launch; single use (`stop()` ends it with the runtime).
+    let client: MeshClient
+    let pairingStore: DemoPairingStore
+    var eventTask: Task<Void, Never>?
     /// Texts as the engine (or the stored queue, while unpaired) knows them.
     var outbound: [UInt64: OutboundMessage] = [:]
     /// Inbound texts whose read is being handed to the engine (main actor only).
     struct ReadKey: Hashable { let node: UInt32; let msgId: UInt64 }
     var readsInFlight: Set<ReadKey> = []
     var context: RuntimeContext?
+    /// The node the user is pairing with, from `pair()` until its first handshake or failure: its
+    /// failure gets the pairing wording, and the unpair that `pair()` does first does not show as
+    /// "not paired".
+    var pairAttempt: String?
+    /// Crew gate for the event pump (the host rule on `MeshClientEvent`), fed only by the pump in
+    /// stream order: the crew switches at its `.pairingChanged` with a new epoch (also A→B→A, or
+    /// leaving and rejoining A), and a `.delivery` or `.connectGuard` stamped below it is an old
+    /// crew's, whose texts and guard results must not land on the new crew. Seeded in `start()`.
+    var crewGate = CrewEpochGate()
     /// The node for which the "not configured" banner already offered Reconnect (decisions N23: once,
-    /// before the node is blamed). Survives the context rebuild that Reconnect does; cleared when
-    /// the node or the crew changes.
+    /// before the node is blamed). Survives the reconnect that Reconnect does; cleared when the node
+    /// or the crew changes.
     var reconnectOfferedFor: String?
 
     // Scan list
@@ -173,8 +175,19 @@ final class MeshRuntime {
         self.model = model
         self.services = services
         stateStore = FileAppStateStore(url: services.storage.appStateURL)
-        markStore = FileNodeMarkStore(url: services.storage.nodeMarksURL)
+        let marks = FileNodeMarkStore(url: services.storage.nodeMarksURL)
+        markStore = marks
         restartWindow = ExpectedRestartWindow(clock: services.clock)
+        let pairingStore = DemoPairingStore()
+        self.pairingStore = pairingStore
+        let storage = services.storage
+        client = MeshClient(
+            discovery: services.discovery,
+            storage: MeshClientStorage(
+                pairing: pairingStore, marks: marks, deliveryURL: { storage.deliveryURL(keyId: $0) }),
+            clock: services.clock,
+            config: MeshClientConfig(delivery: LaunchOptions.current.receiptKnobs.applied(to: DeliveryConfig())))
+        pairingStore.runtime = self
     }
 
     var clock: MeshClock { services.clock }
@@ -184,7 +197,7 @@ final class MeshRuntime {
 
     // MARK: Launch
 
-    /// Loads what was saved and, if a node was paired, reconnects to it.
+    /// Loads what was saved and starts the client, which reconnects to a saved node.
     func start() async {
         do {
             try storage.prepare()
@@ -199,13 +212,24 @@ final class MeshRuntime {
         await refreshPinState()  // a stored node's PIN state is known at once, not at the handshake
         await loadInvite()
         await loadMarks()
-        await loadStoredQueue()
         publishCrew()
         model.storageSummary = Self.storageSummary(simulated: services.mode.isSimulated)
         rebuildConversation()
-        if let id = appState.pairedPeripheralId {
-            await resumePairing(id: id)
-        } else {
+        // The crew the saved texts belong to: the pairing the client is about to load from us.
+        crewGate = CrewEpochGate(crewKeyId: appState.pairing.crewKeyId)
+        // Subscribe before the client starts: its crew reconcile and the resumed link must not be missed.
+        await startEvents()
+        // Before any engine exists, so its first flush already follows the stored choice.
+        await client.setSendsReads(appState.sendReadReceipts)
+        let savedNode = appState.pairing.pairedPeripheralId
+        if savedNode != nil { model.link = .connecting }
+        #if DEBUG
+        if let savedNode { services.driver?.paired(nodeID: savedNode) }
+        #endif
+        await client.start(crew: invite)
+        // The queue the engine resumed, or the stored one while no node is paired.
+        await mergeOutbound()
+        if savedNode == nil {
             await restartLocation()
             await refreshStatus()
         }
@@ -221,10 +245,12 @@ final class MeshRuntime {
             model.report(error, id: "state.load", kind: .error, persistent: true)
         }
         model.locationPreference = appState.locationPreference
-        model.pairedNodeName = appState.pairedNodeName
-        model.pairedNodeNum = appState.pairedNodeNum
+        model.pairedNodeName = appState.pairing.pairedNodeName
+        model.pairedNodeNum = appState.pairing.pairedNodeNum
     }
 
+    /// The Keychain is the truth for "which crew"; the client mirrors its name and id into the
+    /// pairing (and removes another crew's delivery file) when it starts.
     private func loadInvite() async {
         do {
             invite = try await secrets.loadInvite()
@@ -233,27 +259,11 @@ final class MeshRuntime {
             logStorage(.secrets, .load, error)
             model.report(error, id: "invite.load", kind: .error, persistent: true)
         }
-        if let invite {
-            // The Keychain is the truth for "which crew"; the state file only mirrors its name and id.
-            if appState.crewKeyId != invite.crewKey.keyId || appState.crewName != invite.crewName {
-                // A different crew in the Keychain: the old crew's texts and queue must not show up
-                // under the new one.
-                if let stale = CrewSwitch.staleKeyId(stored: appState.crewKeyId, inviteKeyId: invite.crewKey.keyId) {
-                    storage.remove(storage.deliveryURL(keyId: stale))
-                    appState = Self.state(appState, crewName: nil, keyId: nil, clearIncoming: true)
-                }
-                appState.crewName = invite.crewName
-                appState.crewKeyId = invite.crewKey.keyId
-                persistState()
-            }
-        } else if appState.crewKeyId != nil {
-            model.setBanner(Banner(
-                id: "crew.keyLost", kind: .error,
-                explanation: Explanation(
-                    title: "Crew key lost",
-                    detail: "This phone no longer has the key for the crew \"\(appState.crewName ?? "")\". It cannot read or send crew messages until you join again.",
-                    advice: ["Ask a crew member to show their invite, then join again"]),
-                actions: [.joinAgain], isPersistent: true))
+        if let invite,
+           CrewSwitch.staleKeyId(stored: appState.pairing.crewKeyId, inviteKeyId: invite.crewKey.keyId) != nil
+        {
+            // A different crew in the Keychain: the old crew's texts must not show up under the new one.
+            dropCrewData()
         }
     }
 
@@ -275,69 +285,43 @@ final class MeshRuntime {
         }
     }
 
-    /// The queue the engine will resume, shown while no node is paired.
-    private func loadStoredQueue() async {
-        guard let keyId = appState.crewKeyId else { return }
-        do {
-            if let snapshot = try await FileDeliveryStore(url: storage.deliveryURL(keyId: keyId)).load() {
-                outbound = Dictionary(snapshot.outbound.map { ($0.msgId, $0) }, uniquingKeysWith: { _, new in new })
-            }
-        } catch {
-            logStorage(.deliveryQueue, .load, error)
-        }
+    /// Adds the client's text records (the engine's, or the stored queue while unpaired) to what the
+    /// conversation shows.
+    func mergeOutbound() async {
+        for message in await client.outbound() { outbound[message.msgId] = message }
+        rebuildConversation()
     }
 
     // MARK: Pairing
 
-    /// Reconnects after a launch. After a relaunch by iOS (state restoration) the system may still
-    /// hold the link: the restored transport adopts it, and only for the node we paired.
-    func resumePairing(id: String) async {
-        model.link = .connecting
-        let transport: MeshTransport?
-        if let restored = await services.discovery.restoredTransport(matching: id) {
-            transport = restored
-        } else {
-            transport = services.discovery.transport(for: id, crew: invite?.crewKey, firstPairing: false)
-        }
-        guard let transport else {
-            model.link = .failed(Explanation(
-                title: "Node not found", detail: "The saved node is not known to this phone any more.",
-                advice: ["Forget the node and pair again"]))
-            return
-        }
-        await startContext(nodeID: id, name: appState.pairedNodeName, transport: transport, firstPairing: false)
-    }
-
     func pair(_ id: String, name: String?) async {
         if context != nil { await unpair() }
         reconnectOfferedFor = nil
+        pairAttempt = id
         // No name and no peripheral id: only that a pairing began.
         log.record(.pairingStarted)
         stopScan()
         model.link = .connecting
         model.linkNotice = .none
-        guard let transport = services.discovery.transport(for: id, crew: invite?.crewKey, firstPairing: true) else {
-            log.record(.pairingFailed(code: DiagnosticCode("pairing.node_not_found")))
-            model.link = .failed(Explanation(
-                title: "Node not found", detail: "This node is not known to the phone any more.",
-                advice: ["Scan again and pick it from the list"]))
-            return
-        }
-        await startContext(nodeID: id, name: name, transport: transport, firstPairing: true)
+        #if DEBUG
+        services.driver?.paired(nodeID: id)
+        #endif
+        await client.pair(nodeID: id, name: name)
+        await mergeOutbound()
     }
 
     /// Stops the session and forgets the node. The crew, its texts and the node's PIN stay.
     func unpair() async {
-        if let ctx = context {
+        pairAttempt = nil
+        // The client first: once it returns, no event of the old pairing can make a context again.
+        await client.unpair()
+        if context != nil {
             context = nil
+            linkErrorTask?.cancel()
+            linkErrorTask = nil
             updateFieldTest()
-            await stopContext(ctx)
         }
         reconnectOfferedFor = nil
-        appState.pairedPeripheralId = nil
-        appState.pairedNodeName = nil
-        appState.pairedNodeNum = nil
-        persistState()
         resetNodeDerivedState()
         model.link = .notPaired
         #if DEBUG
@@ -348,130 +332,46 @@ final class MeshRuntime {
     }
 
     /// Drops the link and connects again on the same session, for a fresh handshake (the Reconnect
-    /// banner action). The session is kept, not rebuilt: a transport has one reader of its events,
-    /// and a second session on it (the first one's reader is still draining it) loses events and
-    /// never handshakes. A real node pays one BLE round trip, as before.
+    /// banner action). The client keeps the session: a transport has one reader of its events.
     func reconnect() async {
-        guard let ctx = context, !model.setupBusy else { return }
-        await ctx.session.stop()
-        guard context === ctx else { return }
-        await ctx.session.start()
+        guard context != nil, !model.setupBusy else { return }
+        await client.reconnect()
     }
 
-    func startContext(nodeID: String, name: String?, transport: MeshTransport, firstPairing: Bool) async {
-        let session = Session(transport: transport, clock: clock, config: SessionConfig(autoReconnect: true))
-        let executor = NodeConfigExecutor(
-            session: session, clock: clock, markStore: markStore)
-        let ctx = RuntimeContext(
-            nodeID: nodeID, displayName: name, probe: transport as? ProbingTransport, session: session,
-            executor: executor, firstHandshakePending: firstPairing)
-        context = ctx
-        model.link = .connecting
-        #if DEBUG
-        services.driver?.paired(nodeID: nodeID)
-        #endif
-
-        // Subscribe before anything starts: the first state and the handshake must not be missed.
-        let sessionEvents = await session.sessionEvents()
-        let senderEvents = await session.events()
-        let executorStatus = await executor.statusChanges()
-        spawn(ctx) { rt, ctx in
-            for await event in sessionEvents {
-                if Task.isCancelled { break }
-                await rt.handle(event, ctx)
-            }
-        }
-        spawn(ctx) { rt, ctx in
-            for await event in senderEvents {
-                if Task.isCancelled { break }
-                rt.handle(senderEvent: event, ctx)
-            }
-        }
-        spawn(ctx) { rt, ctx in
-            for await status in executorStatus {
-                if Task.isCancelled { break }
-                await rt.handle(executorStatus: status, ctx)
-            }
-        }
-        let engine = invite == nil ? nil : await attachCrew(to: ctx)
-        await session.start()
-        await startEngine(engine, ctx)
+    /// The pairing ended without `unpair()` (the client stopped it, or a pair replaced it): what the
+    /// node showed goes, as after an unpair.
+    func dropContext() async {
+        guard context != nil else { return }
+        context = nil
+        linkErrorTask?.cancel()
+        linkErrorTask = nil
+        updateFieldTest()
+        resetNodeDerivedState()
         await restartLocation()
+        await refreshStatus()
     }
 
-    /// Gives the context the current crew (`invite`): the engine that seals its texts, the readers of
-    /// its streams and the connect guard (decisions N1), which removes a leftover SOS channel on this
-    /// crew's node after every connect and reports a node that is not this crew's. Works before the
-    /// session starts and on a live one (the guard then checks the ready session once). Returns the
-    /// engine, to be started with `startEngine` once the session runs.
-    func attachCrew(to ctx: RuntimeContext) async -> DeliveryEngine? {
-        guard let invite, ctx.engine == nil else { return nil }
-        let engine = DeliveryEngine(
-            cipher: CrewCipher(crewKey: invite.crewKey), sender: ctx.session,
-            store: FileDeliveryStore(url: storage.deliveryURL(keyId: invite.crewKey.keyId)), clock: clock,
-            config: LaunchOptions.current.receiptKnobs.applied(to: DeliveryConfig()))
-        // A new engine starts at the current airtime level, not at the defaults.
-        await engine.setRetryLimits(ctx.retryLimits)
-        // Before the engine starts, so its first flush already follows the stored choice.
-        await engine.setSendsReads(appState.sendReadReceipts)
-        ctx.engine = engine
-        ctx.crew = invite
-        // The gate first: no envelope of this crew may reach a node that is not this crew's (spec 13.5).
-        await ctx.session.requireCrew(invite.crewKey)
-        let received = await ctx.session.receivedPackets()
-        let updates = await engine.updates()
-        spawn(ctx, crew: true) { rt, ctx in
-            for await packet in received {
-                if Task.isCancelled { break }
-                await ctx.engine?.handleInbound(packet)
-            }
+    /// The crew switch point in the event stream (the client's `.pairingChanged` with a new epoch):
+    /// every event before it was the old crew's, every one after it is the new crew's. The old
+    /// crew's texts go when another crew (or none) takes over; what the node showed for it goes in
+    /// any case. Then the new crew's queue, which its engine resumed without an update.
+    func reachedCrewSwitch(_ change: CrewEpochGate.Switch) async {
+        if change.leftCrewKeyId != nil {
+            dropCrewData()
+            // Field-test mode went with the data: its switch and the second phone GPS follow.
+            publishCrew()
+            updateFieldTest()
         }
-        spawn(ctx, crew: true) { rt, ctx in
-            for await update in updates {
-                if Task.isCancelled { break }
-                rt.handle(update, ctx)
-            }
-        }
-        let guardEvents = await ctx.executor.startConnectGuard(crewKey: invite.crewKey)
-        spawn(ctx, crew: true) { rt, ctx in
-            for await event in guardEvents {
-                if Task.isCancelled { break }
-                await rt.handle(guardEvent: event, ctx)
-            }
-        }
-        return engine
+        resetCrewNodeState()
+        reconnectOfferedFor = nil
+        await mergeOutbound()
     }
 
-    func startEngine(_ engine: DeliveryEngine?, _ ctx: RuntimeContext) async {
-        guard let engine else { return }
-        await engine.start()
-        guard context === ctx, ctx.engine === engine else { return }
-        for message in await engine.outbound() { outbound[message.msgId] = message }
-        rebuildConversation()
-    }
-
-    /// Takes the crew off the context: the engine and the guard stop (the engine saves its queue
-    /// first, so call this before deleting the crew's files) and the session stops acting for a crew.
-    /// The link is not touched.
-    func detachCrew(from ctx: RuntimeContext) async {
-        // Out of the context first: `send(text:)` must not reach an engine that is stopping.
-        let engine = ctx.engine
-        ctx.engine = nil
-        ctx.crew = nil
-        for task in ctx.crewTasks { task.cancel() }
-        ctx.crewTasks.removeAll()
-        await ctx.executor.stopConnectGuard()
-        await engine?.stop()
-        await ctx.session.requireCrew(nil)
-        // The simulated node stops sealing its friends' texts with the old crew.
-        services.discovery.crewChanged(id: ctx.nodeID, crew: nil)
-    }
-
-    /// The crew changed on a live session (created, joined, left): attach the new one, or none.
-    /// What the node showed for the old crew (setup state, "not configured") is dropped; the
-    /// guard's check of the ready session brings back what holds for the new one.
-    func attachCurrentCrew() async {
-        guard let ctx = context else { return }
+    /// The crew changes (created, joined, left). What the node showed for the old crew (setup
+    /// state, "not configured") is dropped at the switch point, before the new crew's guard check,
+    /// which the client runs as soon as it attaches the crew, can arrive.
+    func resetCrewNodeState() {
+        guard context != nil else { return }
         model.setup = .notStarted
         model.fixGpsApplyIds = nil
         model.setupNote = nil
@@ -480,33 +380,13 @@ final class MeshRuntime {
         model.removeBanners(prefix: "node.")
         model.removeBanners(prefix: "guard.")
         model.removeBanner(id: "sos.channel")
-        services.discovery.crewChanged(id: ctx.nodeID, crew: invite?.crewKey)
-        let engine = await attachCrew(to: ctx)
-        await startEngine(engine, ctx)
+    }
+
+    /// After `client.setCrew`: the new crew's queue, its PIN state and the status.
+    func crewSwitched() async {
+        await mergeOutbound()
         await refreshPinState()
         await refreshStatus()
-    }
-
-    func spawn(
-        _ ctx: RuntimeContext, crew: Bool = false,
-        _ body: @escaping @MainActor (MeshRuntime, RuntimeContext) async -> Void
-    ) {
-        let task = Task { [weak self, weak ctx] in
-            guard let self, let ctx else { return }
-            await body(self, ctx)
-        }
-        if crew { ctx.crewTasks.append(task) } else { ctx.tasks.append(task) }
-    }
-
-    func stopContext(_ ctx: RuntimeContext) async {
-        if context === ctx || context == nil { linkErrorTask?.cancel(); linkErrorTask = nil }
-        for task in ctx.tasks + ctx.crewTasks { task.cancel() }
-        ctx.tasks.removeAll()
-        ctx.crewTasks.removeAll()
-        await ctx.executor.stopConnectGuard()
-        await ctx.engine?.stop()
-        await ctx.session.stop()
-        services.discovery.release(id: ctx.nodeID)
     }
 
     /// Mirrors the phone's Bluetooth state into the model, and into one banner while it is off or
@@ -547,10 +427,12 @@ final class MeshRuntime {
         // A held tx_queue line would be lost with the cancelled flush task.
         log.record(fieldTracker.flush(nowMs: clock.nowMs(), force: true))
         stopScan()
-        if let ctx = context {
-            context = nil
-            await stopContext(ctx)
-        }
+        await client.stop()
+        eventTask?.cancel()
+        eventTask = nil
+        context = nil
+        linkErrorTask?.cancel()
+        linkErrorTask = nil
         updateFieldTest()
         await fieldTestTail?.value
         locationGeneration += 1
@@ -689,6 +571,33 @@ final class MeshRuntime {
         }
     }
 
+    /// The client saved its pairing (through `DemoPairingStore`): it goes into the state file with
+    /// the rest of the app's state, and onto the screens.
+    func pairingSaved(_ pairing: PairingState) {
+        let nodeChanged = pairing.pairedNodeNum != appState.pairing.pairedNodeNum
+        appState.pairing = pairing
+        persistState()
+        // As before the client existed: the card's node name follows a handshake, not an unpair.
+        if pairing.pairedPeripheralId != nil {
+            model.pairedNodeName = pairing.pairedNodeName
+            model.pairedNodeNum = pairing.pairedNodeNum
+        }
+        publishCrew()
+        publishMarks()
+        if nodeChanged { Task { await self.refreshPinState() } }
+    }
+
+    /// The crew's own data (received texts, member times, our text records, field-test mode) after
+    /// leaving it or switching away from it. The pairing is the client's: it saves its crew mirror
+    /// itself, so it is kept as it is here.
+    func dropCrewData() {
+        outbound = [:]
+        var next = appState.leavingCrew(clearIncoming: true)
+        next.pairing = appState.pairing
+        appState = next
+        persistState()
+    }
+
     /// A load or save that failed: the file kind and the code of the error, never a path or message.
     func logStorage(_ file: DiagnosticStorageFile, _ operation: DiagnosticStorageOperation, _ error: Error) {
         log.record(.storageFailure(file: file, operation: operation, code: DiagnosticCode(describing: error)))
@@ -697,7 +606,7 @@ final class MeshRuntime {
     func publishCrew() {
         model.sendReadReceipts = appState.sendReadReceipts
         model.fieldTestMode = appState.fieldTestMode
-        if let name = appState.crewName, let keyId = appState.crewKeyId {
+        if let name = appState.pairing.crewName, let keyId = appState.pairing.crewKeyId {
             model.crew = CrewSummary(
                 name: name, keyIdHex: String(format: "%08x", keyId), keyLost: invite == nil)
         } else {
@@ -714,10 +623,11 @@ final class MeshRuntime {
             runActive = ctx.applyRunning || status.busy || status.transactionOpen || status.nodeRestarting
         }
         model.unsavedTransactionWarning = StatusCards.unsavedChange(
-            marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairedNodeNum,
-            pairedNodeName: appState.pairedNodeName, runActive: runActive)
+            marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairing.pairedNodeNum,
+            pairedNodeName: appState.pairing.pairedNodeName, runActive: runActive)
         model.pairedNodeMarked = MarksWarning.pairedNodeMarked(
-            marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairedNodeNum, runActive: runActive)
+            marked: markedNodes, unknown: marksUnknown, pairedNodeNum: appState.pairing.pairedNodeNum,
+            runActive: runActive)
     }
 
     /// What is stored where. No values.

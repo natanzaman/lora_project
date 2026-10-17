@@ -508,6 +508,7 @@ final class FakeBLECentral: BLECentral, @unchecked Sendable {
     private var _onConnect: (@Sendable (FakeBLEPeripheral) -> Void)?
     private var attempting: Set<BLEPeripheralID> = []
     private var _concurrentConnectRejections = 0
+    private var _restoredPeripheralIDs: [BLEPeripheralID] = []
 
     /// The `.disconnected` reason of a handle replaced by a newer connect.
     static let supersededReason = "superseded by a new connection"
@@ -595,7 +596,11 @@ final class FakeBLECentral: BLECentral, @unchecked Sendable {
         return stream
     }
 
-    var restoredPeripheralIDs: [BLEPeripheralID] { [] }
+    /// What state restoration handed back. Empty unless a test sets it (as on macOS).
+    var restoredPeripheralIDs: [BLEPeripheralID] {
+        get { lock.withLock { _restoredPeripheralIDs } }
+        set { lock.withLock { _restoredPeripheralIDs = newValue } }
+    }
 
     func scan(services: [BLEUUID]?) -> AsyncThrowingStream<BLEDiscovery, Error> {
         let current = state

@@ -45,9 +45,10 @@ public enum AppStateError: Error, Sendable, Equatable {
     case newerVersion(Int)
 }
 
-/// What the app remembers between launches, apart from the delivery queue (`DeliverySnapshot`).
-/// It holds NO crew key and NO PIN: those live in `AppSecrets`. `crewKeyId` only lets the app
-/// notice that the Keychain no longer matches.
+/// What the demo app remembers between launches, apart from the delivery queue (`DeliverySnapshot`).
+/// It holds NO crew key and NO PIN: those live in `AppSecrets`. The pairing part is a
+/// `PairingState`, written flat under the same keys, so the file is the one the app always wrote
+/// and a host's `FilePairingStateStore` reads it.
 public struct AppState: Sendable, Codable, Equatable {
     public static let currentVersion = 1
     /// Newest received texts kept.
@@ -56,12 +57,8 @@ public struct AppState: Sendable, Codable, Equatable {
     public static let maxKnownMembers = 64
 
     public var version: Int
-    public var crewName: String?
-    public var crewKeyId: UInt32?
-    /// A `BLEPeripheralID` string (a per-host id, not the node's address).
-    public var pairedPeripheralId: String?
-    public var pairedNodeName: String?
-    public var pairedNodeNum: UInt32?
+    /// The crew joined and the node paired with.
+    public var pairing: PairingState
     public var displayName: String?
     public var locationPreference: LocationPreference
     /// Oldest first, at most `maxIncoming`.
@@ -80,19 +77,15 @@ public struct AppState: Sendable, Codable, Equatable {
     /// Demo/simulation mode flag. Never stored: a relaunch is always real.
     public var simulated: Bool
 
+    /// `pairing` has no default, so this never competes with the field-by-field init below.
     public init(
-        crewName: String? = nil, crewKeyId: UInt32? = nil, pairedPeripheralId: String? = nil,
-        pairedNodeName: String? = nil, pairedNodeNum: UInt32? = nil, displayName: String? = nil,
+        pairing: PairingState, displayName: String? = nil,
         locationPreference: LocationPreference = .node, incoming: [StoredIncomingText] = [],
         sendReadReceipts: Bool = true, memberLastHeard: [UInt32: Int64] = [:], fieldTestMode: Bool = false,
         simulated: Bool = false
     ) {
         self.version = Self.currentVersion
-        self.crewName = crewName
-        self.crewKeyId = crewKeyId
-        self.pairedPeripheralId = pairedPeripheralId
-        self.pairedNodeName = pairedNodeName
-        self.pairedNodeNum = pairedNodeNum
+        self.pairing = pairing
         self.displayName = displayName
         self.locationPreference = locationPreference
         self.incoming = Array(incoming.suffix(Self.maxIncoming))
@@ -102,20 +95,40 @@ public struct AppState: Sendable, Codable, Equatable {
         self.simulated = simulated
     }
 
+    /// The pairing field by field, so callers written before `pairing` keep compiling.
+    public init(
+        crewName: String? = nil, crewKeyId: UInt32? = nil, pairedPeripheralId: String? = nil,
+        pairedNodeName: String? = nil, pairedNodeNum: UInt32? = nil, displayName: String? = nil,
+        locationPreference: LocationPreference = .node, incoming: [StoredIncomingText] = [],
+        sendReadReceipts: Bool = true, memberLastHeard: [UInt32: Int64] = [:], fieldTestMode: Bool = false,
+        simulated: Bool = false
+    ) {
+        self.init(
+            pairing: PairingState(
+                crewName: crewName, crewKeyId: crewKeyId, pairedPeripheralId: pairedPeripheralId,
+                pairedNodeName: pairedNodeName, pairedNodeNum: pairedNodeNum),
+            displayName: displayName, locationPreference: locationPreference, incoming: incoming,
+            sendReadReceipts: sendReadReceipts, memberLastHeard: memberLastHeard, fieldTestMode: fieldTestMode,
+            simulated: simulated)
+    }
+
     /// The state after leaving a crew (or dropping a stale one): no crew name or key id, field-test
     /// mode off, and, with `clearIncoming`, the old crew's texts and member times gone. The node and
     /// the choices stay. `incoming` has a private setter, so the app cannot do this itself.
     public func leavingCrew(clearIncoming: Bool = true) -> AppState {
         AppState(
-            crewName: nil, crewKeyId: nil, pairedPeripheralId: pairedPeripheralId,
-            pairedNodeName: pairedNodeName, pairedNodeNum: pairedNodeNum, displayName: displayName,
+            pairing: PairingState(
+                pairedPeripheralId: pairing.pairedPeripheralId, pairedNodeName: pairing.pairedNodeName,
+                pairedNodeNum: pairing.pairedNodeNum),
+            displayName: displayName,
             locationPreference: locationPreference, incoming: clearIncoming ? [] : incoming,
             sendReadReceipts: sendReadReceipts, memberLastHeard: clearIncoming ? [:] : memberLastHeard,
             fieldTestMode: false)
     }
 
+    /// The pairing keys are `PairingState`'s, in the same flat object.
     private enum CodingKeys: String, CodingKey {
-        case version, crewName, crewKeyId, pairedPeripheralId, pairedNodeName, pairedNodeNum
+        case version
         case displayName, locationPreference, incoming, sendReadReceipts, memberLastHeard, fieldTestMode
     }
 
@@ -136,11 +149,7 @@ public struct AppState: Sendable, Codable, Equatable {
                 forKey: .version, in: c, debugDescription: "unsupported app state version")
         }
         self.version = version
-        crewName = try c.decodeIfPresent(String.self, forKey: .crewName)
-        crewKeyId = try c.decodeIfPresent(UInt32.self, forKey: .crewKeyId)
-        pairedPeripheralId = try c.decodeIfPresent(String.self, forKey: .pairedPeripheralId)
-        pairedNodeName = try c.decodeIfPresent(String.self, forKey: .pairedNodeName)
-        pairedNodeNum = try c.decodeIfPresent(UInt32.self, forKey: .pairedNodeNum)
+        pairing = try PairingState(from: decoder)
         displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
         locationPreference = try c.decodeIfPresent(LocationPreference.self, forKey: .locationPreference) ?? .node
         let stored = try c.decodeIfPresent([StoredIncomingText].self, forKey: .incoming) ?? []
@@ -171,11 +180,7 @@ public struct AppState: Sendable, Codable, Equatable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(version, forKey: .version)
-        try c.encodeIfPresent(crewName, forKey: .crewName)
-        try c.encodeIfPresent(crewKeyId, forKey: .crewKeyId)
-        try c.encodeIfPresent(pairedPeripheralId, forKey: .pairedPeripheralId)
-        try c.encodeIfPresent(pairedNodeName, forKey: .pairedNodeName)
-        try c.encodeIfPresent(pairedNodeNum, forKey: .pairedNodeNum)
+        try pairing.encodeFields(to: encoder)
         try c.encodeIfPresent(displayName, forKey: .displayName)
         try c.encode(locationPreference, forKey: .locationPreference)
         try c.encode(incoming, forKey: .incoming)

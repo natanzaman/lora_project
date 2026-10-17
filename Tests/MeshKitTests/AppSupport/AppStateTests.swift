@@ -178,12 +178,12 @@ final class AppStateTests: XCTestCase {
         s.record(text(1, 1))
         let left = s.leavingCrew()
         XCTAssertFalse(left.fieldTestMode)
-        XCTAssertNil(left.crewName)
-        XCTAssertNil(left.crewKeyId)
+        XCTAssertNil(left.pairing.crewName)
+        XCTAssertNil(left.pairing.crewKeyId)
         XCTAssertTrue(left.incoming.isEmpty)
         XCTAssertEqual(left.memberLastHeard, [:])
-        XCTAssertEqual(left.pairedPeripheralId, "P")
-        XCTAssertEqual(left.pairedNodeNum, 5)
+        XCTAssertEqual(left.pairing.pairedPeripheralId, "P")
+        XCTAssertEqual(left.pairing.pairedNodeNum, 5)
         XCTAssertEqual(left.locationPreference, .phone)
         XCTAssertFalse(left.sendReadReceipts)
         XCTAssertFalse(s.leavingCrew(clearIncoming: false).fieldTestMode)
@@ -245,7 +245,7 @@ final class AppStateTests: XCTestCase {
         XCTAssertNil(none)
         try await store.save(AppState(crewName: "C"))
         let loaded = try await store.load()
-        XCTAssertEqual(loaded?.crewName, "C")
+        XCTAssertEqual(loaded?.pairing.crewName, "C")
     }
 
     func testFileStoreRoundTripIsOwnerOnly() async throws {
@@ -321,7 +321,7 @@ final class AppStateTests: XCTestCase {
         } catch { XCTAssertNil(error as? AppStateError) }
         chmod(url.path, 0o600)
         let loaded = try await store.load()
-        XCTAssertEqual(loaded?.crewName, "keep")
+        XCTAssertEqual(loaded?.pairing.crewName, "keep")
     }
 
     /// A file as the shipped app wrote it (sorted keys, no newer fields) still loads from disk.
@@ -331,7 +331,7 @@ final class AppStateTests: XCTestCase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(#"{"crewName":"Crew","incoming":[],"locationPreference":"node","version":1}"#.utf8).write(to: url)
         let loaded = try await FileAppStateStore(url: url).load()
-        XCTAssertEqual(loaded?.crewName, "Crew")
+        XCTAssertEqual(loaded?.pairing.crewName, "Crew")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path), ["state.json"])
     }
 
@@ -355,7 +355,7 @@ final class AppStateTests: XCTestCase {
         let store = FileAppStateStore(url: url)
         try await store.save(AppState(crewName: "C"))
         let loaded = try await store.load()
-        XCTAssertEqual(loaded?.crewName, "C")
+        XCTAssertEqual(loaded?.pairing.crewName, "C")
         let newer = Data(#"{"version":3}"#.utf8)
         try newer.write(to: url)
         do {

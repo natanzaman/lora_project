@@ -7,6 +7,9 @@ import MeshKit
 enum AppServices {
     static let realKeychainService = "com.natanzaman.meshkitdemo"
     static let simulatedKeychainService = "com.natanzaman.meshkitdemo.simulated"
+    /// The demo's one Bluetooth central: iOS hands a node it kept connected back to the central made
+    /// with this identifier.
+    static let bleRestoreIdentifier = "com.natanzaman.meshkitdemo.central"
 
     static func make(launch: LaunchOptions, ble: BLENodeDiscovery?) async -> MeshRuntime.Services {
         #if DEBUG
@@ -19,13 +22,13 @@ enum AppServices {
         return MeshRuntime.Services(
             mode: .real, storage: storage,
             secrets: AppSecrets(store: SystemKeychainSecretStore(service: realKeychainService)),
-            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(),
+            discovery: ble ?? BLENodeDiscovery.shared(restoreIdentifier: bleRestoreIdentifier), phone: CoreLocationProvider(),
             fieldTestPhone: CoreLocationProvider(distanceFilter: kCLDistanceFilterNone), clock: clock, log: log, world: nil, driver: nil)
         #else
         return MeshRuntime.Services(
             mode: .real, storage: storage,
             secrets: AppSecrets(store: SystemKeychainSecretStore(service: realKeychainService)),
-            discovery: ble ?? BLENodeDiscovery(), phone: CoreLocationProvider(),
+            discovery: ble ?? BLENodeDiscovery.shared(restoreIdentifier: bleRestoreIdentifier), phone: CoreLocationProvider(),
             fieldTestPhone: CoreLocationProvider(distanceFilter: kCLDistanceFilterNone), clock: clock, log: log)
         #endif
     }
@@ -84,7 +87,7 @@ enum AppServices {
         }
         let clock = SystemClock()
         let log = makeLog(storage: storage, clock: clock)
-        let world = SimulatedWorld(scenario: launch.scenario, demoInvite: invite, demoPin: pin, clock: clock)
+        let world = DemoWorld.make(scenario: launch.scenario, demoInvite: invite, demoPin: pin, clock: clock)
         let driver = await SimulationDriver(world: world, autoScript: launch.autoScript)
         return MeshRuntime.Services(
             mode: launch.runMode, storage: storage, secrets: secrets, discovery: world,

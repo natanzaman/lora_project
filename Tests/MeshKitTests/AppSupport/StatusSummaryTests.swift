@@ -116,6 +116,41 @@ final class StatusSummaryTests: XCTestCase {
         XCTAssertEqual(rows[2].ageText, "2 h ago")
     }
 
+    /// F40-2A-2: a NodeDB copy without a node time carries the handshake time as `receivedAtMs`; it
+    /// must not pass for a fresh fix, and `lastHeardMs` must not stand in for the fix time either.
+    func testRowWithoutATrustedFixTimeReadsUnknownStaleAndSortsLast() {
+        func friend(_ num: UInt32, _ position: NodePosition, heard: Int64? = nil) -> MeshNode {
+            MeshNode(num: num, user: MeshUser(longName: "F\(num)", shortName: ""), position: position,
+                     lastHeardMs: heard, hopsAway: 1)
+        }
+        let nodes = [
+            // Timeless NodeDB copy restamped at the handshake ("now"), heard just now too.
+            friend(1, NodePosition(nodeNum: 1, lat: 1, lng: 2, fixTimeMs: 0, receivedAtMs: now, origin: .nodeInfo),
+                   heard: now - 1_000),
+            // A live packet with a fix time two hours old.
+            friend(2, NodePosition(nodeNum: 2, lat: 1, lng: 2, fixTimeMs: now - 7_200_000, receivedAtMs: now,
+                                   origin: .packet)),
+            // A NodeDB copy that does carry the node's fix time.
+            friend(3, NodePosition(nodeNum: 3, lat: 1, lng: 2, fixTimeMs: now - 90_000, receivedAtMs: now,
+                                   origin: .nodeInfo)),
+            // A second timeless copy, no receive time either: `lastHeardMs` is not a fix time. It ties
+            // with node 1 and is ordered by node number.
+            friend(0, NodePosition(nodeNum: 0, lat: 1, lng: 2, fixTimeMs: 0, receivedAtMs: 0, origin: .replayed),
+                   heard: now - 5_000),
+        ]
+        let rows = CrewMemberRow.rows(nodes: nodes, myNodeNum: nil, nowMs: now, nameFor: { _ in nil })
+        XCTAssertEqual(rows.map(\.nodeNum), [3, 2, 0, 1])
+        XCTAssertEqual(rows[0].ageText, "1 min ago")
+        XCTAssertEqual(rows[0].ageMs, 90_000)
+        XCTAssertFalse(rows[0].isStale)
+        XCTAssertEqual(rows[1].ageText, "2 h ago")
+        XCTAssertTrue(rows[1].isStale)
+        for row in rows[2...] {
+            XCTAssertEqual(row.ageText, "unknown", "node \(row.nodeNum)")
+            XCTAssertTrue(row.isStale, "node \(row.nodeNum)")
+        }
+    }
+
     func testStaleThresholdAndFallbackNames() {
         let nodes = [node(0xAB, fix: now - 59_999), node(0xCD, fix: now - 60_000)]
         let rows = CrewMemberRow.rows(nodes: nodes, myNodeNum: nil, nowMs: now, staleAfterMs: 60_000, nameFor: { _ in nil })

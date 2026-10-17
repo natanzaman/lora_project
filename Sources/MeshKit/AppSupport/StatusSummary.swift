@@ -102,7 +102,10 @@ public struct CrewMemberRow: Sendable, Equatable {
     public var shortName: String?
     public var lat: Double
     public var lng: Double
-    /// Age of the position (the node's fix time, else when we learned it).
+    /// Age of the position from `NodePosition.trustedFixTimeMs`. Without a trusted time it is
+    /// `nowMs` itself (age since the epoch), `ageText` is "unknown" and the row is stale: a NodeDB
+    /// copy's receive time is the handshake, and when the node was last heard says nothing about
+    /// when its fix was taken.
     public var ageMs: Int64
     public var ageText: String
     public var isStale: Bool
@@ -123,8 +126,9 @@ public struct CrewMemberRow: Sendable, Equatable {
         self.hopsAway = hopsAway
     }
 
-    /// Newest position first (ties by node number). A position is stale when its age is at least
-    /// `staleAfterMs`. My own node is left out, whether `isMe` says so or its number matches.
+    /// Newest position first (ties by node number); rows without a trusted fix time come last. A
+    /// position is stale when its age is at least `staleAfterMs`, or when it has no trusted fix
+    /// time. My own node is left out, whether `isMe` says so or its number matches.
     /// `nameFor` (the app's roster) wins over the node's own long name, then its short name.
     public static func rows(
         nodes: [MeshNode], myNodeNum: UInt32?, nowMs: Int64, staleAfterMs: Int64 = 3_600_000,
@@ -132,7 +136,7 @@ public struct CrewMemberRow: Sendable, Equatable {
     ) -> [CrewMemberRow] {
         nodes.compactMap { node -> (CrewMemberRow, Int64)? in
             guard !node.isMe, node.num != myNodeNum, let position = node.position else { return nil }
-            let stamp = position.orderingTimeMs > 0 ? position.orderingTimeMs : (node.lastHeardMs ?? 0)
+            let stamp = position.trustedFixTimeMs.flatMap { $0 > 0 ? $0 : nil } ?? 0
             let age = max(0, nowMs - stamp)
             let long = node.user.flatMap { $0.longName.isEmpty ? nil : $0.longName }
             let short = node.user.flatMap { $0.shortName.isEmpty ? nil : $0.shortName }

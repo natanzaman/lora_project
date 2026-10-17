@@ -199,7 +199,7 @@ final class AppModel {
     static let shared: AppModel = {
         let launch = LaunchOptions.current
         let model = AppModel(mode: launch.runMode)
-        if !launch.simulated { model.ble = BLENodeDiscovery() }
+        if !launch.simulated { model.ble = BLENodeDiscovery.shared(restoreIdentifier: AppServices.bleRestoreIdentifier) }
         return model
     }()
 
