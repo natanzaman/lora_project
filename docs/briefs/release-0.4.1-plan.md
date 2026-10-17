@@ -1,0 +1,44 @@
+# Plan: MeshKit 0.4.1 (2E location policy + reconnect fix), then festy adoption, then phone tests
+
+Written by lora hub chat 9, 2026-10-17. Status: **plan, not started.** Report recipient for every task: the lora hub, local_257350c5.
+
+## Purpose
+festy_app gets crew texting and locations from MeshKit. 0.4.0 (fable-40 Phase 2) is tagged. Next, in Natan's order (2026-10-17): (1) MeshKit 0.4.1 with the unified location policy (2E) and the fixes that belong with it; (2) festy adopts that release; (3) the phone tests. Steering: real bugs only, fix where the bug lives (MeshKit bugs in MeshKit), rebase on main before push or merge, the hub merges, gates, pushes and tags.
+
+## Task 1: MeshKit 0.4.1 (lora_project)
+
+### Precondition (Natan)
+- Edit `docs/briefs/location-policy-draft.md` (rows, or "Natan's changes"), then set Status `ready` or tell the hub. Unchanged since `da3f8be`. Open questions in it: accept the *new* rows (accuracy gate, "fresh" 4 min vs 5 min, aging marker on radio → phone)? Which accuracy is "accurate enough" (e.g. reject a fix whose `accuracyM` is coarse, from `coarseAccuracyM`)?
+- From the edited table the hub writes `docs/briefs/fable40-p2e.md` and sends Natan a short outline for a yes.
+
+### In scope
+| Item | What | Source |
+|---|---|---|
+| 2E policy | One pure policy type in `Sources/MeshKit/Location/`. Inputs: phone fix, node fix + accuracy, link state, crew match, time since last switch, arrow/finder open, time since reconnect. Output: chosen source + aging flag. One test per table row. `LocationSourceSelector` uses it. | draft table; chat 7 handoff "2E brief" |
+| F40-2A-1 | Accuracy gate (closed by 2E). | decisions.md |
+| F40-FR-7 | `positions(replayCurrent: true)` keeps the stored origin's trusted time (`Session.swift` ~356-366, `NodePosition.swift` ~58-66; `SessionPositionTests`). | decisions.md |
+| F40-FR-1 | BLE connect bound only on a transport's first connect (`BLETransport.swift:276`, `BLENodeDiscovery.swift:75-84`); tests with fake central + manual clock (second connect still pending at 21 s; pair, drop, +25 s still connecting). Own commit, may be its own worktree `lora-fable40-fr1-reconnect-bound`. | decisions.md; final review FR-1 |
+| F40-FR-6 | Emit `.storageFailed(file: .deliveryQueue, operation: .load, code: "quarantined")` when the no-engine read finds a quarantined file. Small, additive. | decisions.md |
+| Parallel flake | `MeshClientCrewTests` per-test temp directory (test only). | decisions.md |
+| Docs | festy-integration.md "0.4.1" section (what changed, festy follow-up per item); remove the F40-FR-1 known-issue line; close entries in decisions.md. | |
+
+### Optional (orchestrator's call, say which in the report)
+- F40-2B-6 deferred part (late `session.stop()`/`stopConnectGuard()` after `stop()`), F40-2A-2 age line via `trustedFixTimeMs` if `CrewMemberRow` is touched anyway.
+
+### Out
+- F40-FR-4 as code: a new `MeshClientError.crewSwitching` case breaks hosts that switch exhaustively over the enum, so it would force 0.5.0. Stays doc-only (already documented "retry").
+- festy (Task 2), LIC1 (licensing, Natan's, before festy's public release), meshctl/NodeConfig/spec items.
+
+### 0.4.1 or 0.5.0: the rule
+MeshKit is pre-1.0 and has bumped the minor version for breaking changes (0.3.0 → 0.4.0). So **0.4.1 if every 0.4.0 host still compiles unchanged and keeps its data**; otherwise 0.5.0. Breaking means: a removed or renamed public symbol, a new case on a public enum hosts switch over (`LocationSourceSelector.Active`, `MeshClientError`, `MeshClientLink`, `DeliveryUpdate`, ...), a new init parameter without a default, a changed snapshot/file format an older build cannot read. Design rules that keep 2E at 0.4.1: the aging flag is a new property or stream, not a new `Active` case; new `LocationSourceSelector.init` parameters have defaults (today: `handoverDelayMs = 15_000`, `nodePaired = true`); FR-1 changes behaviour inside `BLETransport` (or adds a defaulted config field), not `connectTimeoutMs`'s type. Behaviour changes (accuracy gate, 60 s switch hold) are allowed in 0.4.1 and listed in the release notes. The orchestrator checks this before the exit review and states the verdict; if something must break, it stops and asks the hub (Natan decides 0.5.0).
+
+### Session
+- "(fable-40) P2E: unified location policy (0.4.1)", worktree branch/name `lora-fable40-p2e-location-policy`, from main.
+- Orchestrator Opus medium; implementer Opus high (state machine for what the map shows; FR-1 is transport lifecycle); exit review Opus high (`meshkit-code-reviewer`) from the brief + diff; fix re-check for serious findings.
+- Done: `tools/check.sh` ALL CHECKS PASSED on the branch rebased on main; review findings fixed; handoff; one report to the hub. Hub: merge `--no-ff`, gate, push, annotated tag `0.4.1` (or `0.5.0`), push the tag.
+
+## Task 2: festy adopts the new release (festy_app)
+Kickoff: `docs/briefs/festy-adopt-0.4.1-kickoff.md` (retargeted to 0.4.1: one jump from festy's 0.3.0 pin, includes the 0.4.0 breaking changes plus 0.4.1, and festy then deletes its own `MyLocationDirector` policy in favour of the MeshKit one). Starts after Task 1's tag.
+
+## Task 3: phone tests (Natan, with a hub or test chat)
+After Task 2 builds on a phone. Checklist to write then, from: festy invite/PIN after the store swap; receipt `want_ack` under load; coarse accuracy vs firmware; real BLE state restore; background reconnect after a same-launch pairing (F40-FR-1, now fixed: verify); the 2E policy on the map (switch hold, aging marker, arrow/finder → phone). Hardware steps as a numbered list; never print invites or PINs; never confirm an SOS.

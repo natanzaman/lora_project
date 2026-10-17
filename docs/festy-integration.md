@@ -126,7 +126,7 @@ Node GPS while a node is ready, phone GPS only without one (15 s handover); neve
 
 `UIBackgroundModes: bluetooth-central` and `NSBluetoothAlwaysUsageDescription`; a `restoreIdentifier` on `CoreBluetoothCentral` for state restoration; the session keeps running in the background with no foreground timers. MeshKit never opens Bluetooth on its own.
 
-## Coming in 0.3.0 (Phase 4c, tagged after 4c-3; not in 0.2.0)
+## 0.3.0 changes (Phase 4c; not in 0.2.0)
 
 - **`DeliveryUpdate` shape change** (decision P4-14): `.receiptsSent(fromNode:packetId:receipts:reads:isRepeat:)` and `.receiptsReceived(fromNode:packetId:receipts:reads:)` carry the pairs (`[Receipt]`) and the envelope's `MeshPacket.id` instead of counts; new `.receiptsRequeued(packetId:receipts:reads:)` when the node refused a receipt envelope and its entries were put back (spec 11, Receipts). Festy's `switch` over `DeliveryUpdate` needs the new case; count with `.count` where it showed counts. Phone-log `receipts_envelope` lines gain `packet=`, `ids=`, `read_ids=`, `repeat=`.
 - **Slot reserve** (P4-11): every packet MeshKit's engine builds except receipt envelopes carries `OutgoingPacket.slotReserve` = `DeliveryConfig.trackedSlotReserve` (4), so texts, events, announces and requests wait while the node reports 4 or fewer free TX slots (capped at a quarter of the node's queue length) and receipts can always use the last slots. Packets festy builds itself and sends through `Session` default to reserve 0; give festy's own automatic sends (position requests, anything periodic) `OutgoingPacket.defaultTrackedSlotReserve` so they never crowd out receipts. `Session` also sends a zero-airtime heartbeat probe when the node has reported 0 free for 15 s (P4-12, `SessionConfig.queueProbeAfterMs`).
