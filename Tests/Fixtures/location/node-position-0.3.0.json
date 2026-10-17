@@ -1,0 +1,11 @@
+{
+  "altitudeM" : 120,
+  "fixTimeMs" : 1700000000000,
+  "gpsTimestampMs" : 1699999999000,
+  "lat" : 37.7749123,
+  "lng" : -122.4194567,
+  "nodeNum" : 1369444353,
+  "precisionBits" : 32,
+  "receivedAtMs" : 1700000001234,
+  "satsInView" : 7
+}

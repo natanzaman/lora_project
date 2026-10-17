@@ -378,7 +378,7 @@ enum CLISendTextCommand {
         let json = o.json
         let collector = Task {
             for await update in updates {
-                if case .outbound(let r) = update {
+                if case .record(.outbound(let r)) = update, !r.isEvent {
                     tracker.handle(r)
                 } else if json, case .receiptsReceived = update {
                     // The bench report counts these (applied: after Open and the replay window).

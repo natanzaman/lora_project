@@ -172,6 +172,13 @@ enum CLIFormat {
         (Double(value) * 100).rounded() / 100
     }
 
+    /// Altitude as whole metres, as before `NodePosition.altitudeM` became a Double (the node sends
+    /// an integer); clamped so a value no node sends cannot trap.
+    static func wholeMetres(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int(min(max(value, -1e9), 1e9).rounded())
+    }
+
     static func nodeJSON(_ node: MeshNode) -> [String: Any] {
         var d: [String: Any] = [
             "num": Int(node.num), "numHex": numHex(node.num), "isMe": node.isMe,
@@ -187,7 +194,7 @@ enum CLIFormat {
         if let p = node.position {
             d["lat"] = p.lat
             d["lng"] = p.lng
-            if let alt = p.altitudeM { d["altitudeM"] = Int(alt) }
+            if let alt = p.altitudeM { d["altitudeM"] = wholeMetres(alt) }
         }
         if let v = node.hopsAway { d["hopsAway"] = v }
         if let v = node.snr { d["snr"] = round2(v) }
@@ -381,7 +388,7 @@ enum CLIFormat {
             return "nodes reloaded: \(nodes.count) nodes"
         case .position(let p):
             var s = "position \(nodeId(p.nodeNum)) " + String(format: "%.5f, %.5f", p.lat, p.lng)
-            if let alt = p.altitudeM { s += " alt \(alt)m" }
+            if let alt = p.altitudeM { s += " alt \(wholeMetres(alt))m" }
             return s
         case .packet(let p):
             return packetLine(p, cipher: cipher)
@@ -417,7 +424,7 @@ enum CLIFormat {
             d["node"] = nodeId(p.nodeNum)
             d["lat"] = p.lat
             d["lng"] = p.lng
-            if let alt = p.altitudeM { d["altitudeM"] = Int(alt) }
+            if let alt = p.altitudeM { d["altitudeM"] = wholeMetres(alt) }
         case .packet(let p):
             d = packetJSON(p, nowMs: nowMs, cipher: cipher, includeSummary: true)
         case .queueStatus(let free, let maxlen):
@@ -501,16 +508,16 @@ enum CLIFormat {
 
     static func deliveryLine(_ update: DeliveryUpdate) -> String {
         switch update {
-        case .outbound(let r):
+        case .record(.outbound(let r)) where !r.isEvent:
             return "outbound \(msgId(r.msgId)) \(deliveryStateText(r))"
-        case .outboundEvent(let r):
+        case .record(.outbound(let r)):
             let fields = r.event.map(eventFields) ?? ""
             return "outbound event \(msgId(r.msgId)) \(fields) \(deliveryStateText(r))"
-        case .incomingEvent(let e):
+        case .record(.incomingEvent(let e)):
             var s = "event from \(nodeId(e.fromNode)) (msg \(msgId(e.msgId))) \(eventFields(e.event))"
             if let h = e.hopsAway { s += " hops=\(h)" }
             return s
-        case .incomingText(let t):
+        case .record(.incomingText(let t)):
             var s = "text from \(nodeId(t.fromNode)) (msg \(msgId(t.msgId))) \(quoted(t.text))"
             if let reply = t.replyTo { s += " reply_to \(messageRef(reply))" }
             if let h = t.hopsAway { s += " hops=\(h)" }
@@ -533,14 +540,14 @@ enum CLIFormat {
     static func deliveryJSON(_ update: DeliveryUpdate, nowMs: Int64) -> [String: Any] {
         var d: [String: Any] = ["t": nowMs]
         switch update {
-        case .outbound(let r):
+        case .record(.outbound(let r)) where !r.isEvent:
             d["event"] = "outbound"
             d["msgId"] = msgId(r.msgId)
             d["state"] = r.state.rawValue
             d["attempts"] = r.attempts
             d["deliveredTo"] = r.deliveredTo.map(nodeId)
             if let f = r.failure { d["failure"] = f.rawValue }
-        case .outboundEvent(let r):
+        case .record(.outbound(let r)):
             d["event"] = "outboundEvent"
             d["msgId"] = msgId(r.msgId)
             if let e = r.event { eventJSON(e, into: &d) }
@@ -548,14 +555,14 @@ enum CLIFormat {
             d["attempts"] = r.attempts
             d["deliveredTo"] = r.deliveredTo.map(nodeId)
             if let f = r.failure { d["failure"] = f.rawValue }
-        case .incomingEvent(let e):
+        case .record(.incomingEvent(let e)):
             d["event"] = "incomingEvent"
             d["from"] = nodeId(e.fromNode)
             d["msgId"] = msgId(e.msgId)
             eventJSON(e.event, into: &d)
             d["sentAtMs"] = e.sentAtMs
             if let h = e.hopsAway { d["hops"] = h }
-        case .incomingText(let t):
+        case .record(.incomingText(let t)):
             d["event"] = "incomingText"
             d["from"] = nodeId(t.fromNode)
             d["msgId"] = msgId(t.msgId)

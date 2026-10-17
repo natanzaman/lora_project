@@ -171,6 +171,8 @@ public actor DeliveryEngine {
     public func send(text: String, replyTo: Receipt? = nil) async throws -> OutboundMessage {
         guard !stopped else { throw DeliveryError.stopped }
         guard await ensureLoaded() else { throw DeliveryError.storageFailed }
+        // stop() may have run during the load (leaveCrew): no await between here and the enqueue.
+        guard !stopped else { throw DeliveryError.stopped }
         let now = clock.nowMs()
         do {
             try EnvelopeBody.text(TextMessage(sentAtMs: now, text: text, replyTo: replyTo)).validate()
@@ -178,7 +180,7 @@ public actor DeliveryEngine {
             throw DeliveryError.invalidText(error)
         }
         // No await between this check and the append: concurrent sends cannot overshoot the cap.
-        guard records.filter({ !$0.isEvent && !$0.state.isTerminal }).count < config.maxOutbound else {
+        guard unfinishedCount(.text) < policy(.text).queueCap else {
             throw DeliveryError.queueFull
         }
         let (nonce, msgId) = try freshNonce(orThrow: .invalidText(.badNonceLength))
@@ -202,6 +204,8 @@ public actor DeliveryEngine {
     ) async throws -> OutboundMessage {
         guard !stopped else { throw DeliveryError.stopped }
         guard await ensureLoaded() else { throw DeliveryError.storageFailed }
+        // stop() may have run during the load (leaveCrew): no await between here and the enqueue.
+        guard !stopped else { throw DeliveryError.stopped }
         let now = clock.nowMs()
         let event = EventMessage(sentAtMs: sentAtMs ?? now, kind: kind, ref: ref, code: code, etaMin: etaMin)
         do {
@@ -211,8 +215,8 @@ public actor DeliveryEngine {
         }
         // No await from here to the append: the supersede, the cap and the table entry are atomic.
         let superseded = supersededIndices(by: event)
-        let unfinished = records.filter { $0.isEvent && !$0.state.isTerminal }.count - superseded.count
-        guard unfinished < config.maxOutboundEvents else { throw DeliveryError.queueFull }
+        let unfinished = unfinishedCount(.event) - superseded.count
+        guard unfinished < policy(.event).queueCap else { throw DeliveryError.queueFull }
         let (nonce, msgId) = try freshNonce(orThrow: .invalidEvent(.badNonceLength))
         // Kept so a failed save of the new event can put them back (`enqueue`).
         let before = superseded.map { records[$0] }
@@ -223,8 +227,8 @@ public actor DeliveryEngine {
             inFlightSends[record.msgId]?.cancel()
         }
         let record = OutboundMessage(
-            msgId: msgId, text: "", sentAtMs: event.sentAtMs, state: .queued, attempts: 0,
-            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce, event: event)
+            msgId: msgId, payload: .event(event), sentAtMs: event.sentAtMs, state: .queued, attempts: 0,
+            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce)
         return try await enqueue(record, restoringOnFailure: before)
     }
 
@@ -323,6 +327,8 @@ public actor DeliveryEngine {
         if let refusal = await sender.sendRefusal(for: probe) { return .gated(refusal) }
         // The query suspended: only the node number of the session ready now may be claimed.
         guard !stopped, sealingNodeNum == me else { return .notReady }
+        // The query does not throw, so a cancel that came before or during it is seen here: no seal.
+        if Task.isCancelled { return .cancelled }
         let body = RosterAnnounce(sentAtMs: clock.nowMs(), uid: uid, displayName: displayName, nodeNum: me)
         let payload: Data
         do {
@@ -340,8 +346,11 @@ public actor DeliveryEngine {
             return .notReady
         } catch let error as PacketSendError {
             return .gated(error)
+        } catch is CancellationError {
+            // Cancelled before the write: nothing went out, and the link is not to blame.
+            return .cancelled
         } catch {
-            // Cancelled before the write: nothing went out.
+            // Outside the `PacketSender` contract (it throws `PacketSendError` or cancellation).
             return .notReady
         }
     }
@@ -361,17 +370,55 @@ public actor DeliveryEngine {
         retryLimits.maxAttempts.map { max(1, $0) } ?? config.maxAttempts
     }
 
-    /// `effectiveMaxAttempts` for a text; for an event `eventMaxAttempts`, lowered further by a
-    /// runtime cap that is smaller.
-    private func maxAttempts(for record: OutboundMessage) -> Int {
-        guard record.isEvent else { return effectiveMaxAttempts }
-        let runtime = retryLimits.maxAttempts.map { max(1, $0) } ?? Int.max
-        return min(config.eventMaxAttempts, runtime)
+    /// The delivery policy of one payload kind (spec 11: events are delivered like texts, with
+    /// their own attempts, age and cap). Every per-kind lookup goes through here.
+    private enum DeliveryClass: CaseIterable {
+        case text, event
+
+        init(_ payload: MessagePayload) {
+            switch payload {
+            case .text: self = .text
+            case .event: self = .event
+            }
+        }
     }
 
-    /// How long an unfinished record lives: 12 h for a text, 2 h for an event (spec 11).
+    private struct ClassPolicy {
+        /// Attempts before the `noReceipt` verdict.
+        var maxAttempts: Int
+        /// An unfinished record this old fails `.expired`, inclusive.
+        var maxAgeMs: Int64
+        /// Cap on unfinished records of the class (`DeliveryError.queueFull`).
+        var queueCap: Int
+    }
+
+    /// Texts: `effectiveMaxAttempts`, 12 h, `maxOutbound`. Events: `eventMaxAttempts` (lowered further
+    /// by a smaller runtime cap), 2 h, `maxOutboundEvents`. Finished records of each class are kept
+    /// apart too (`maxTerminalRecords` per class, `housekeep`).
+    private func policy(_ kind: DeliveryClass) -> ClassPolicy {
+        switch kind {
+        case .text:
+            return ClassPolicy(
+                maxAttempts: effectiveMaxAttempts, maxAgeMs: config.maxOutboundAgeMs, queueCap: config.maxOutbound)
+        case .event:
+            let runtime = retryLimits.maxAttempts.map { max(1, $0) } ?? Int.max
+            return ClassPolicy(
+                maxAttempts: min(config.eventMaxAttempts, runtime), maxAgeMs: config.eventMaxAgeMs,
+                queueCap: config.maxOutboundEvents)
+        }
+    }
+
+    private func maxAttempts(for record: OutboundMessage) -> Int {
+        policy(DeliveryClass(record.payload)).maxAttempts
+    }
+
     private func maxAgeMs(for record: OutboundMessage) -> Int64 {
-        record.isEvent ? config.eventMaxAgeMs : config.maxOutboundAgeMs
+        policy(DeliveryClass(record.payload)).maxAgeMs
+    }
+
+    /// Queued-or-in-flight records of one class.
+    private func unfinishedCount(_ kind: DeliveryClass) -> Int {
+        records.filter { DeliveryClass($0.payload) == kind && !$0.state.isTerminal }.count
     }
 
     /// The configured delay times the runtime factor. The factor also scales the configured
@@ -407,14 +454,17 @@ public actor DeliveryEngine {
         return stream
     }
 
-    /// Feed every `ReceivedPacket` here; anything off the crew port is ignored.
+    /// Feed every `ReceivedPacket` here; anything off the crew port is ignored. A stopped engine
+    /// drops every packet silently: its crew is gone, so nothing is entered, queued or saved.
     public func handleInbound(_ packet: ReceivedPacket) async {
-        guard packet.portNum == MeshKit.privateAppPort else { return }
+        guard packet.portNum == MeshKit.privateAppPort, !stopped else { return }
         // Without the persisted replay window we cannot dedupe; the sender's retry comes back.
         guard await ensureLoaded() else {
-            emit(.dropped(fromNode: packet.from, reason: "storageFailed"))
+            if !stopped { emit(.dropped(fromNode: packet.from, reason: "storageFailed")) }
             return
         }
+        // `stop()` may have run while the load was suspended.
+        guard !stopped else { return }
 
         let opened: OpenedEnvelope
         do {
@@ -452,11 +502,11 @@ public actor DeliveryEngine {
             emit(.memberHeard(node: packet.from, atMs: now))
             switch opened.body {
             case .text(let body):
-                emit(.incomingText(IncomingText(
+                emit(.record(.incomingText(IncomingText(
                     fromNode: packet.from, msgId: opened.msgId, text: body.text,
                     sentAtMs: body.sentAtMs,
                     receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
-                    hopsAway: packet.hopsAway, replyTo: body.replyTo)))
+                    hopsAway: packet.hopsAway, replyTo: body.replyTo))))
                 queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
             case .receipts(let batch):
                 emit(.receiptsReceived(
@@ -466,10 +516,10 @@ public actor DeliveryEngine {
                 emit(.roster(fromNode: packet.from, announce))
             case .event(let body):
                 // Receipted exactly like a text (spec 11); never given a read entry by the engine.
-                emit(.incomingEvent(IncomingEvent(
+                emit(.record(.incomingEvent(IncomingEvent(
                     fromNode: packet.from, msgId: opened.msgId, event: body, sentAtMs: body.sentAtMs,
                     receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
-                    hopsAway: packet.hopsAway)))
+                    hopsAway: packet.hopsAway))))
                 recordInboundEventPair(Receipt(fromNode: packet.from, msgId: opened.msgId))
                 queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
             }
@@ -665,9 +715,9 @@ public actor DeliveryEngine {
         emit(Self.update(for: record))
     }
 
-    /// `.outboundEvent` for an event record, `.outbound` for a text.
+    /// The same update for a text or an event record.
     private static func update(for record: OutboundMessage) -> DeliveryUpdate {
-        record.isEvent ? .outboundEvent(record) : .outbound(record)
+        .record(.outbound(record))
     }
 
     // MARK: Receipts in
@@ -774,10 +824,12 @@ public actor DeliveryEngine {
             commit(record, at: index, now: now)
             changed = true
         }
-        // Purge by age, then keep only the newest `maxTerminalRecords` terminal ones of each kind.
+        // Purge by age, then keep only the newest `maxTerminalRecords` terminal ones of each class.
         var purged = records.filter { $0.state.isTerminal && now - $0.updatedAtMs >= config.terminalRetentionMs }
-        for events in [false, true] {
-            var terminal = records.filter { $0.isEvent == events && $0.state.isTerminal && !purged.contains($0) }
+        for kind in DeliveryClass.allCases {
+            var terminal = records.filter {
+                DeliveryClass($0.payload) == kind && $0.state.isTerminal && !purged.contains($0)
+            }
             if terminal.count > config.maxTerminalRecords {
                 terminal.sort { $0.updatedAtMs < $1.updatedAtMs }
                 purged += terminal.prefix(terminal.count - config.maxTerminalRecords)
@@ -908,11 +960,13 @@ public actor DeliveryEngine {
     /// What a record seals as: its event, or its text. Always with the record's `sentAtMs`, so every
     /// attempt is the same plaintext under the same nonce (spec 11).
     private static func body(of record: OutboundMessage) -> EnvelopeBody {
-        if var event = record.event {
+        switch record.payload {
+        case .text(let text):
+            return .text(TextMessage(sentAtMs: record.sentAtMs, text: text, replyTo: record.replyTo))
+        case .event(var event):
             event.sentAtMs = record.sentAtMs
             return .event(event)
         }
-        return .text(TextMessage(sentAtMs: record.sentAtMs, text: record.text, replyTo: record.replyTo))
     }
 
     /// `sender.send` in a child task that is cancelled when the text expires (spec 11 "Expiry":
@@ -1086,6 +1140,7 @@ public actor DeliveryEngine {
     /// alone and a new reads-only entry is queued beside it.
     public func markReadOutcome(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64) async -> ReadMarkOutcome {
         guard !stopped, await ensureLoaded() else { return .notRecorded }
+        guard !stopped else { return .notRecorded }
         // No await from here to the persist: the checks and the queueing are atomic.
         guard sendsReads else { return .notSent }
         let pair = Receipt(fromNode: fromNode, msgId: msgId)

@@ -18,9 +18,9 @@ public struct PositionAccuracySampler: Sendable {
     public mutating func sample(node: NodePosition?, phone: LocationFix?, nowMs: Int64) -> DiagnosticKind? {
         guard let node, let phone, let accuracy = phone.accuracyM, accuracy.isFinite, accuracy > 0 else { return nil }
         if let last = lastSampleMs, nowMs - last < Self.minSpacingMs { return nil }
-        var fixMs = node.gpsTimestampMs ?? node.fixTimeMs
-        if fixMs == 0 { fixMs = node.receivedAtMs }
-        guard fixMs > 0, phone.fixTimeMs > 0 else { return nil }
+        // The GPS time first, else the trusted fix time: a NodeDB copy with no node time has none.
+        let gps = node.gpsTimestampMs.flatMap { $0 > 0 ? $0 : nil }
+        guard let fixMs = gps ?? node.trustedFixTimeMs, fixMs > 0, phone.fixTimeMs > 0 else { return nil }
         // A node clock ahead of the phone's must not pass as fresh: the same limit applies both ways.
         let rawAgeMs = nowMs - fixMs
         guard abs(rawAgeMs) <= Self.maxNodeFixAgeMs, nowMs - phone.fixTimeMs <= Self.maxPhoneFixAgeMs else { return nil }

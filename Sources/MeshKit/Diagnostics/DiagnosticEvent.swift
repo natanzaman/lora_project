@@ -100,10 +100,10 @@ public enum DiagnosticKind: Sendable, Codable, Equatable {
     /// `hops` is absent in older log lines.
     case incomingText(from: NodeTag, msgId: DiagnosticMsgId, bytes: Int, isReply: Bool, hops: Int?)
     /// An outbound event (spec 5, type 4) changed state: its id, `EventKind` number and delivery state.
-    /// Never its `ref`, code or ETA, which are the app's text. Source: `DeliveryUpdate.outboundEvent`.
+    /// Never its `ref`, code or ETA, which are the app's text. Source: `DeliveryRecord.outbound` of an event.
     case outboundEvent(msgId: DiagnosticMsgId, kind: Int, state: DeliveryState, attempt: Int, failure: DiagnosticCode?)
     /// An event from another member: who, its id and `EventKind` number, never its `ref`. Source:
-    /// `DeliveryUpdate.incomingEvent`.
+    /// `DeliveryRecord.incomingEvent`.
     case incomingEvent(from: NodeTag, msgId: DiagnosticMsgId, kind: Int, hops: Int?)
     /// The node's transmit queue: free slots of `maxLen`; `lowest` is the lowest `free` seen since the previous line.
     case txQueue(free: Int, maxLen: Int, lowest: Int?)

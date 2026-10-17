@@ -1,0 +1,161 @@
+{
+  "outbound" : [
+    {
+      "attempts" : 5,
+      "deliveredTo" : [
+
+      ],
+      "failure" : "noReceipt",
+      "handedAtMs" : 1759996401000,
+      "msgId" : 1224979098644774916,
+      "nonce" : "EQAAAAAAAAQAAAAA",
+      "recipients" : [
+
+      ],
+      "rejectCount" : 2,
+      "sealedFromNode" : 2863267841,
+      "sentAtMs" : 1759996400000,
+      "state" : "failed",
+      "text" : "fixture failed text",
+      "updatedAtMs" : 1759997000000
+    },
+    {
+      "attempts" : 1,
+      "deliveredTo" : [
+        3149594626,
+        3435921411
+      ],
+      "handedAtMs" : 1759999881000,
+      "heardAtMs" : 1759999882000,
+      "msgId" : 1224979098644774914,
+      "nonce" : "EQAAAAAAAAIAAAAA",
+      "recipients" : [
+        {
+          "deliveredAtMs" : 1759999900000,
+          "node" : 3149594626,
+          "readAtMs" : 1759999910000
+        },
+        {
+          "deliveredAtMs" : 1759999905000,
+          "node" : 3435921411
+        }
+      ],
+      "rejectCount" : 0,
+      "sealedFromNode" : 2863267841,
+      "sentAtMs" : 1759999880000,
+      "state" : "delivered",
+      "text" : "fixture delivered text",
+      "updatedAtMs" : 1759999910000
+    },
+    {
+      "attempts" : 1,
+      "deliveredTo" : [
+
+      ],
+      "event" : {
+        "etaMin" : 15,
+        "kind" : 1,
+        "ref" : "stage-main",
+        "sentAtMs" : 1759999940000
+      },
+      "handedAtMs" : 1759999941000,
+      "msgId" : 1224979098644774915,
+      "nextAttemptAtMs" : 1760000040000,
+      "nonce" : "EQAAAAAAAAMAAAAA",
+      "recipients" : [
+
+      ],
+      "rejectCount" : 0,
+      "sealedFromNode" : 2863267841,
+      "sentAtMs" : 1759999940000,
+      "state" : "handedToNode",
+      "text" : "",
+      "updatedAtMs" : 1759999941000
+    },
+    {
+      "attempts" : 1,
+      "deliveredTo" : [
+
+      ],
+      "msgId" : 1224979098644774913,
+      "nextAttemptAtMs" : 1760000020000,
+      "nonce" : "EQAAAAAAAAEAAAAA",
+      "recipients" : [
+
+      ],
+      "rejectCount" : 0,
+      "replyTo" : {
+        "fromNode" : 3149594626,
+        "msgId" : 2449958197289549825
+      },
+      "sealedFromNode" : 2863267841,
+      "sentAtMs" : 1760000000000,
+      "state" : "queued",
+      "text" : "fixture queued reply",
+      "updatedAtMs" : 1760000000000
+    }
+  ],
+  "pendingReceipts" : [
+    {
+      "firstArrivedAtMs" : 1759999995000,
+      "fromNode" : 3149594626,
+      "lastArrivedAtMs" : 1759999996000,
+      "msgId" : 2449958197289549827,
+      "read" : false,
+      "withReceipt" : false
+    },
+    {
+      "firstArrivedAtMs" : 1759999997000,
+      "fromNode" : 3435921411,
+      "lastArrivedAtMs" : 1759999997000,
+      "msgId" : 3674937295934324737,
+      "read" : true,
+      "withReceipt" : true
+    },
+    {
+      "firstArrivedAtMs" : 1759999998000,
+      "fromNode" : 3149594626,
+      "lastArrivedAtMs" : 1759999999000,
+      "msgId" : 2449958197289549828,
+      "read" : true,
+      "withReceipt" : false
+    }
+  ],
+  "readPairs" : [
+    {
+      "fromNode" : 3149594626,
+      "msgId" : 2449958197289549826
+    }
+  ],
+  "replayWindow" : {
+    "capacity" : 4096,
+    "entries" : [
+      {
+        "fromNode" : 3149594626,
+        "msgId" : 2449958197289549825,
+        "sentAtMs" : 1759999400000,
+        "seq" : 0
+      },
+      {
+        "fromNode" : 3149594626,
+        "msgId" : 2449958197289549827,
+        "sentAtMs" : 1759999995000,
+        "seq" : 1
+      },
+      {
+        "fromNode" : 3435921411,
+        "msgId" : 3674937295934324737,
+        "sentAtMs" : 1759999997000,
+        "seq" : 2
+      },
+      {
+        "fromNode" : 3149594626,
+        "msgId" : 2449958197289549828,
+        "sentAtMs" : 1759999998000,
+        "seq" : 3
+      }
+    ],
+    "nextSeq" : 4
+  },
+  "version" : 3
+}

@@ -179,7 +179,7 @@ enum CLIWatchCommand {
                 await withTaskGroup(of: Void.self) { readers in
                     for await update in updates {
                         printer.delivery(update)
-                        guard let delay = readAfterSeconds, case .incomingText(let text) = update else { continue }
+                        guard let delay = readAfterSeconds, case .record(.incomingText(let text)) = update else { continue }
                         readers.addTask {
                             if delay > 0 {
                                 do { try await env.clock.sleep(forMs: CLITime.ms(delay)) } catch { return }
