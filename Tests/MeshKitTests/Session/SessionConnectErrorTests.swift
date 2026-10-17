@@ -74,6 +74,7 @@ final class SessionConnectErrorTests: XCTestCase {
 
     func testFailedConnectIsKeptUntilAConnectSucceeds() async throws {
         let (session, transport, clock) = make()
+        let failedAt = clock.nowMs()  // the connect fails before the clock moves
         let before = await session.lastConnectError()
         XCTAssertNil(before)
         transport.failWith = TestConnectError.boom
@@ -89,9 +90,13 @@ final class SessionConnectErrorTests: XCTestCase {
 
         transport.failWith = nil
         // The reconnect sleep is registered after `.waitingToReconnect` is published; advancing
-        // before it parks would skip it and the session would never retry.
-        await sessionAssertTrue(await clock.waitForSleepers(1))
-        await clock.advance(byMs: 600_000)
+        // before it parks would skip it and the session would never retry. Advance to exactly its
+        // deadline, never past it: the retry's handshake timer can park while `advance` is still
+        // waking, and an advance that reaches that timer times the handshake out and leaves the
+        // next backoff beyond the moved clock, so the session never gets to `.ready`.
+        let backoffAt = failedAt + SessionRig.quietConfig.reconnectDelayMs(attempt: 1, random: 0.5)
+        await sessionAssertTrue(await clock.waitForSleeper(at: backoffAt))
+        await clock.advance(byMs: backoffAt - clock.nowMs())
         await sessionWaitFor { if case .ready = await session.state() { return true } else { return false } }
         let cleared = await session.lastConnectError()
         XCTAssertNil(cleared)
