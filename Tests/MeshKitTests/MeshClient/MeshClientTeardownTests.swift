@@ -178,15 +178,104 @@ final class MeshClientTeardownTests: XCTestCase {
         let unpairing = Task { await client.unpair() }
         let held = await eventually { gate.isHeld }
         XCTAssertTrue(held, "unpair never reached the session's disconnect")
-        await client.stop()
-        let atStop = await rig.memoryPairing?.saveCount
+        // `stop()` waits for the unpair's teardown (F40-2B-6), so the gate opens while it waits.
+        let stopping = Task { await client.stop() }
+        let began = await eventually { await client.stopBegan }
+        XCTAssertTrue(began, "stop() never began")
         gate.open()
+        await stopping.value
+        let atStop = await rig.memoryPairing?.saveCount
         await unpairing.value
         await rig.settle()
         let after = await rig.memoryPairing?.saveCount
         XCTAssertEqual(after, atStop, "a save landed after stop() returned")
         let stored = await rig.memoryPairing?.state
         XCTAssertNil(stored?.pairedPeripheralId)
+    }
+
+    // F40-2B-6: `stop()` waits for a teardown an intent started.
+
+    /// On a ready client with crew A, runs `intent` while the rig holds its engine's save, then
+    /// `stop()`: the held save finishes before `stop()` returns.
+    private func assertStopWaitsForTheEngineSaveOf(
+        _ intent: @escaping @Sendable (MeshClient) async -> Void, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let rig = MeshClientRig()
+        let (client, _) = await rig.readyClient(crew: crewA, file: file, line: line)
+        let gate = rig.deliverySaves
+        gate.arm()
+        let running = Task { await intent(client) }
+        let held = await eventually { gate.isHeld }
+        XCTAssertTrue(held, "the teardown never reached its engine's save", file: file, line: line)
+
+        let stopping = Task {
+            await client.stop()
+            gate.record("stop returned")
+        }
+        let began = await eventually { await client.stopBegan }
+        XCTAssertTrue(began, "stop() never began", file: file, line: line)
+        gate.open()
+        await stopping.value
+        await running.value
+        let log = gate.log
+        XCTAssertEqual(log.last, "stop returned", "stop() returned before the engine's save: \(log)", file: file, line: line)
+        XCTAssertTrue(log.contains("save finished"), "\(log)", file: file, line: line)
+    }
+
+    func testStopWaitsForTheTeardownOfAnUnpair() async {
+        await assertStopWaitsForTheEngineSaveOf { await $0.unpair() }
+    }
+
+    func testStopWaitsForTheCrewDetachOfASetCrew() async {
+        let crewB = crewB
+        await assertStopWaitsForTheEngineSaveOf { await $0.setCrew(crewB) }
+    }
+
+    func testStopWaitsForTheTeardownOfAPairThatReplacesTheContext() async {
+        let nodeID = nodeID
+        await assertStopWaitsForTheEngineSaveOf { await $0.pair(nodeID: nodeID, name: "Node A") }
+    }
+
+    // F40-2B-6: intents before `start()` are ignored; `start(crew:)` takes the latest invite.
+    func testPairSetCrewAndUnpairBeforeStartDoNothing() async {
+        let rig = MeshClientRig()
+        let client = rig.client()
+        let events = SessionCollector(await client.events())
+        await client.setCrew(crewB)
+        await client.pair(nodeID: nodeID, name: "Node A")
+        await client.unpair()
+        let epoch = await client.crewEpoch
+        XCTAssertEqual(epoch, 0)
+        let saves = await rig.memoryPairing?.saveCount
+        XCTAssertEqual(saves, 0)
+        XCTAssertTrue(rig.discovery.transportCalls.isEmpty)
+        XCTAssertFalse(rig.deliveryFileExists(crewB))
+        let session = await client.currentSession()
+        XCTAssertNil(session)
+
+        // The start sends the first events and is the first crew change; the pairing works as usual.
+        await client.start(crew: crewA)
+        let changed = await events.wait { _ in !events.pairingChanges.isEmpty }
+        XCTAssertTrue(changed)
+        let items = events.items
+        XCTAssertGreaterThanOrEqual(items.count, 2)
+        if case .snapshot = items.first {} else { XCTFail("the stream does not open with the snapshot: \(items)") }
+        if items.count >= 2, case .pairingChanged(let pairing, let crewEpoch) = items[1] {
+            XCTAssertEqual(pairing.crewKeyId, crewA.crewKey.keyId)
+            XCTAssertEqual(crewEpoch, 1)
+        } else {
+            XCTFail("an event came before the start's .pairingChanged: \(items)")
+        }
+        await client.pair(nodeID: nodeID, name: "Node A")
+        let ready = await events.waitReady()
+        XCTAssertTrue(ready, "links: \(events.links)")
+        XCTAssertEqual(rig.discovery.transportCalls, [
+            RigDiscovery.TransportCall(id: nodeID, crewKeyId: crewA.crewKey.keyId, firstPairing: true),
+        ])
+        let stored = await rig.memoryPairing?.state
+        XCTAssertEqual(stored?.crewKeyId, crewA.crewKey.keyId)
+        XCTAssertEqual(stored?.pairedPeripheralId, nodeID)
+        await client.stop()
     }
 
     // m5

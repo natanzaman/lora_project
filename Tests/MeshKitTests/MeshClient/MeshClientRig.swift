@@ -133,6 +133,8 @@ final class MeshClientRig: @unchecked Sendable {
     let marks: FileNodeMarkStore
     let pairingStore: any PairingStateStore
     let memoryPairing: InMemoryPairingStateStore?
+    /// Every engine of `client()` saves through it: arm it to hold a teardown in its engine's save.
+    let deliverySaves = DeliverySaveGate()
     private let ids = SessionIdSource()
 
     /// `scenario`: the node is configured for crew A by default.
@@ -187,9 +189,12 @@ final class MeshClientRig: @unchecked Sendable {
     }
 
     func client(config: MeshClientConfig = MeshClientConfig()) -> MeshClient {
-        MeshClient(
+        let clock = clock
+        let gate = deliverySaves
+        return MeshClient(
             discovery: discovery, storage: storage, clock: clock, config: config,
-            makeSession: { [self] in makeSession($0) })
+            makeSession: { [self] in makeSession($0) },
+            makeDeliveryStore: { HeldSaveDeliveryStore(inner: FileDeliveryStore(url: $0, clock: clock), gate: gate) })
     }
 
     // MARK: Primitives
@@ -306,6 +311,59 @@ func readClientEvents(
     let ok = await eventually { done.value }
     task.cancel()
     return ok
+}
+
+/// Holds delivery saves while armed (until `open()`), and keeps an ordered log: a held save
+/// writes "save finished" once its inner save returned; a test adds its own entries.
+final class DeliverySaveGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var entries: [String] = []
+
+    var isHeld: Bool { lock.withLock { !waiters.isEmpty } }
+    var log: [String] { lock.withLock { entries } }
+
+    func arm() { lock.withLock { armed = true } }
+
+    func open() {
+        let held: [CheckedContinuation<Void, Never>] = lock.withLock {
+            armed = false
+            defer { waiters.removeAll() }
+            return waiters
+        }
+        for waiter in held { waiter.resume() }
+    }
+
+    func record(_ entry: String) { lock.withLock { entries.append(entry) } }
+
+    /// Waits while armed; true when it did.
+    func pass() async -> Bool {
+        guard lock.withLock({ armed }) else { return false }
+        await withCheckedContinuation { continuation in
+            let resumeNow: Bool = lock.withLock {
+                guard armed else { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+        return true
+    }
+}
+
+/// `inner`, with every save passing `gate` first.
+struct HeldSaveDeliveryStore: DeliveryStore {
+    let inner: any DeliveryStore
+    let gate: DeliverySaveGate
+
+    func load() async throws -> DeliverySnapshot? { try await inner.load() }
+
+    func save(_ snapshot: DeliverySnapshot) async throws {
+        let held = await gate.pass()
+        defer { if held { gate.record("save finished") } }
+        try await inner.save(snapshot)
+    }
 }
 
 /// A pairing store whose load always throws (unreadable or newer file), counting saves.
