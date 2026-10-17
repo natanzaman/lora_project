@@ -10,7 +10,11 @@ import Foundation
 /// `stop()`, which never waits: a stop during the restore wait at launch must not be held up by it,
 /// so every intent re-checks `stopped` after each suspension. A failed first pairing stops its
 /// parts at once and finishes (file check, release, events) as an intent; `stop()` waits for that
-/// finish, and so for the intents queued before it.
+/// finish, and so for the intents queued before it. It also waits for engine work an intent has
+/// begun (a teardown by `unpair`, a `pair` that replaces the node or a crew detach, and an engine
+/// start, which stops the engine again when a stop came meanwhile), so no engine of this client
+/// still saves its queue after `stop()` returns. A session or connect guard may still be stopping
+/// for a moment then; they hold no delivery data.
 ///
 /// Events: `events()` opens with a snapshot, then forwards every event of the current pairing's
 /// Session, executor, engine and connect guard (each source in its own order) plus the client's
@@ -62,6 +66,8 @@ public actor MeshClient {
     private let clock: any MeshClock
     private let config: MeshClientConfig
     private let makeSession: @Sendable (MeshTransport) -> Session
+    /// Each engine's store for its crew's delivery file.
+    private let makeDeliveryStore: @Sendable (URL) -> any DeliveryStore
 
     private var started = false
     private var stopped = false
@@ -91,6 +97,12 @@ public actor MeshClient {
     private var intentTail: Task<Void, Never>?
     /// The last failed pairing's teardown, queued as an intent: `stop()` waits for it.
     private var teardownTail: Task<Void, Never>?
+    /// Engine work an intent is running that can save a delivery queue (`unpairNow`'s `stopContext`,
+    /// `setCrewNow`'s `detachCrew`, `startEngine`), each a task that ends when the work has:
+    /// `stop()` waits for them, not for the intent.
+    private var inFlight: [Int: Task<Void, Never>] = [:]
+    private var inFlightEnds: [Int: AsyncStream<Void>.Continuation] = [:]
+    private var nextInFlightId = 0
     /// Counts crew switches, so a failed pairing's teardown can tell that one ran before it.
     private var crewSwitches = 0
     /// Saves run one after another, so an older pairing can never land after a newer one.
@@ -106,16 +118,19 @@ public actor MeshClient {
             makeSession: { Session(transport: $0, clock: clock, config: sessionConfig) })
     }
 
-    /// Tests build their sessions themselves (scripted ids and jitter, no heartbeat).
+    /// Tests build their sessions themselves (scripted ids and jitter, no heartbeat), and may wrap
+    /// the engines' file stores (to hold a save open).
     init(
         discovery: any NodeDiscovery, storage: MeshClientStorage, clock: any MeshClock, config: MeshClientConfig,
-        makeSession: @escaping @Sendable (MeshTransport) -> Session
+        makeSession: @escaping @Sendable (MeshTransport) -> Session,
+        makeDeliveryStore: (@Sendable (URL) -> any DeliveryStore)? = nil
     ) {
         self.discovery = discovery
         self.storage = storage
         self.clock = clock
         self.config = Self.forcingReconnect(config)
         self.makeSession = makeSession
+        self.makeDeliveryStore = makeDeliveryStore ?? { FileDeliveryStore(url: $0, clock: clock) }
     }
 
     /// A first pairing fails on `.waitingToReconnect` and a lost link reconnects on its own; a
@@ -129,7 +144,8 @@ public actor MeshClient {
     // MARK: Lifecycle
 
     /// Loads the pairing, reconciles it with `crew` (the host's invite from `AppSecrets`), then
-    /// resumes the saved node, if any. Once only.
+    /// resumes the saved node, if any. Once only. `pair`, `setCrew` and `unpair` calls before
+    /// `start()` are ignored (no event, nothing saved); pass the latest invite here.
     public func start(crew: CrewInvite?) async {
         await serially { await $0.startNow(crew: crew) }
     }
@@ -144,6 +160,8 @@ public actor MeshClient {
             context = nil
             await stopContext(ctx)
         }
+        // An intent's engine work: an engine may still be saving its queue.
+        while let work = inFlight.values.first { await work.value }
         // A failed pairing is out of `context` but its session may still run until its teardown.
         await teardownTail?.value
         await saveTail?.value
@@ -155,11 +173,12 @@ public actor MeshClient {
     // MARK: Pairing
 
     /// Pairs with `nodeID`; a current node is unpaired first. Saved only after the first handshake.
+    /// Ignored before `start()` (no event).
     public func pair(nodeID: String, name: String?) async {
         await serially { await $0.pairNow(nodeID: nodeID, name: name) }
     }
 
-    /// Stops the pairing and forgets the node; the crew stays.
+    /// Stops the pairing and forgets the node; the crew stays. Ignored before `start()` (no event).
     public func unpair() async {
         await serially { await $0.unpairNow() }
     }
@@ -175,6 +194,8 @@ public actor MeshClient {
     /// The crew changed (created, joined, left). The link stays up (decisions N22): the old crew's
     /// engine and guard come off the live session, its delivery file goes once the engine has
     /// saved, and the new crew's go on. The host asks about unfinished texts before calling this.
+    /// Ignored before `start()` (no event, `crewEpoch` unchanged): pass the latest invite to
+    /// `start(crew:)` instead.
     ///
     /// Returns `crewEpoch` after the call: one higher when it changed anything (unless stopped meanwhile), and the engine and
     /// guard it attaches carry that value; the current one when nothing changed, or the client is
@@ -279,6 +300,9 @@ public actor MeshClient {
 
     /// Tests: whether the client still holds a crew invite (key material).
     var holdsCrew: Bool { crew != nil }
+
+    /// Tests: whether `stop()` has begun (it sets this before its first suspension).
+    var stopBegan: Bool { stopped }
 
     // MARK: Intents
 
@@ -404,7 +428,11 @@ public actor MeshClient {
             pairing = next
             persistPairing()
         }
-        if let ctx { await stopContext(ctx) }
+        if let ctx {
+            let work = beginInFlight()
+            await stopContext(ctx)
+            endInFlight(work)
+        }
         guard !stopped else { return }
         setLink(.notPaired)
     }
@@ -426,7 +454,11 @@ public actor MeshClient {
         let oldKeyId = pairing.crewKeyId
         crewSwitches += 1
         // R1 order: the engine saves its queue when it stops, so it stops before its file goes.
-        if let ctx = context { await detachCrew(ctx) }
+        if let ctx = context {
+            let work = beginInFlight()
+            await detachCrew(ctx)
+            endInFlight(work)
+        }
         guard !stopped else { return crewEpoch }
         if let oldKeyId, oldKeyId != newKeyId { removeDeliveryFile(keyId: oldKeyId) }
         crew = invite
@@ -443,6 +475,25 @@ public actor MeshClient {
         guard context === ctx else { return epoch }
         await startEngine(engine, ctx)
         return epoch
+    }
+
+    /// Marks engine work `stop()` waits for, until `endInFlight`. No suspension in between the two
+    /// but the work's own: its first steps stay in the caller's turn. Call it with no suspension
+    /// since a check that `stop()` has not begun (`!stopped`, or `context === ctx`: `stop()` clears
+    /// `context` before its first suspension), so a running `stop()` never misses it.
+    private func beginInFlight() -> Int {
+        let id = nextInFlightId
+        nextInFlightId += 1
+        let (done, finish) = AsyncStream<Void>.makeStream()
+        inFlightEnds[id] = finish
+        inFlight[id] = Task.detached { for await _ in done {} }
+        return id
+    }
+
+    private func endInFlight(_ id: Int) {
+        // Out of the list before its task ends: `stop()` never waits on a finished one again.
+        inFlight[id] = nil
+        inFlightEnds.removeValue(forKey: id)?.finish()
     }
 
     // MARK: Context
@@ -492,7 +543,7 @@ public actor MeshClient {
         guard let crew, ctx.engine == nil else { return nil }
         let engine = DeliveryEngine(
             cipher: CrewCipher(crewKey: crew.crewKey), sender: ctx.session,
-            store: FileDeliveryStore(url: storage.deliveryURL(crew.crewKey.keyId), clock: clock), clock: clock,
+            store: makeDeliveryStore(storage.deliveryURL(crew.crewKey.keyId)), clock: clock,
             config: config.delivery)
         nextGeneration += 1
         let crewGen = nextGeneration
@@ -523,11 +574,16 @@ public actor MeshClient {
         return engine
     }
 
+    /// Every caller comes here right after a `context === ctx` check, so a `stop()` that has begun
+    /// never misses this work.
     private func startEngine(_ engine: DeliveryEngine?, _ ctx: Context) async {
         guard let engine else { return }
+        let work = beginInFlight()
         await engine.start()
-        // Stopped or detached meanwhile: that stop may have run before this start.
+        // Stopped or detached meanwhile: that stop may have run before this start (and saved nothing
+        // while the store was loading); this one saves.
         if !(context === ctx && ctx.engine === engine) { await engine.stop() }
+        endInFlight(work)
     }
 
     /// Takes the crew off the context: the engine and the guard stop (the engine saves its queue

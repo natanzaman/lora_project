@@ -133,6 +133,13 @@ final class MeshClientRig: @unchecked Sendable {
     let marks: FileNodeMarkStore
     let pairingStore: any PairingStateStore
     let memoryPairing: InMemoryPairingStateStore?
+    /// Every engine of `client()` saves through it: arm it to hold a teardown in its engine's save.
+    let deliverySaves = DeliveryStoreGate()
+    /// Every engine of `client()` loads through it: arm it to hold an engine's start in its load.
+    let deliveryLoads = DeliveryStoreGate()
+    /// "save <file name>" for every delivery save of `client()`'s engines, once it returned; a
+    /// test adds its own entries.
+    let deliveryLog = DeliveryOrderLog()
     private let ids = SessionIdSource()
 
     /// `scenario`: the node is configured for crew A by default.
@@ -187,9 +194,16 @@ final class MeshClientRig: @unchecked Sendable {
     }
 
     func client(config: MeshClientConfig = MeshClientConfig()) -> MeshClient {
-        MeshClient(
+        let clock = clock
+        let (saves, loads, log) = (deliverySaves, deliveryLoads, deliveryLog)
+        return MeshClient(
             discovery: discovery, storage: storage, clock: clock, config: config,
-            makeSession: { [self] in makeSession($0) })
+            makeSession: { [self] in makeSession($0) },
+            makeDeliveryStore: {
+                HeldDeliveryStore(
+                    inner: FileDeliveryStore(url: $0, clock: clock), name: $0.lastPathComponent,
+                    loads: loads, saves: saves, log: log)
+            })
     }
 
     // MARK: Primitives
@@ -306,6 +320,70 @@ func readClientEvents(
     let ok = await eventually { done.value }
     task.cancel()
     return ok
+}
+
+/// Entries in the order they were recorded, from any task.
+final class DeliveryOrderLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+
+    var all: [String] { lock.withLock { entries } }
+
+    func record(_ entry: String) { lock.withLock { entries.append(entry) } }
+}
+
+/// Holds every call that passes it while armed, until `open()`.
+final class DeliveryStoreGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var isHeld: Bool { lock.withLock { !waiters.isEmpty } }
+
+    func arm() { lock.withLock { armed = true } }
+
+    func open() {
+        let held: [CheckedContinuation<Void, Never>] = lock.withLock {
+            armed = false
+            defer { waiters.removeAll() }
+            return waiters
+        }
+        for waiter in held { waiter.resume() }
+    }
+
+    /// Waits while armed.
+    func pass() async {
+        guard lock.withLock({ armed }) else { return }
+        await withCheckedContinuation { continuation in
+            let resumeNow: Bool = lock.withLock {
+                guard armed else { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+}
+
+/// `inner`, with every load passing `loads` and every save `saves` first; each save that returned
+/// is logged as "save <name>".
+struct HeldDeliveryStore: DeliveryStore {
+    let inner: any DeliveryStore
+    let name: String
+    let loads: DeliveryStoreGate
+    let saves: DeliveryStoreGate
+    let log: DeliveryOrderLog
+
+    func load() async throws -> DeliverySnapshot? {
+        await loads.pass()
+        return try await inner.load()
+    }
+
+    func save(_ snapshot: DeliverySnapshot) async throws {
+        await saves.pass()
+        try await inner.save(snapshot)
+        log.record("save \(name)")
+    }
 }
 
 /// A pairing store whose load always throws (unreadable or newer file), counting saves.
