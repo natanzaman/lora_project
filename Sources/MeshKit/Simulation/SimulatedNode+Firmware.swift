@@ -411,10 +411,12 @@ extension SimulatedNode {
         user.shortName = friend.shortName
         user.hwModel = .trackerT1000E
         info.user = user
-        info.lastHeard = UInt32(clamping: max(0, nowMs / 1000))
+        // A friend's position time is when it was taken; with none known (or no position) it is "now".
+        let heardMs = friend.position != nil ? (friend.positionTimeMs ?? nowMs) : nowMs
+        info.lastHeard = UInt32(clamping: max(0, heardMs / 1000))
         info.snr = 6.5
         info.hopsAway = 0
-        if let fix = friend.position { info.position = Self.protoPosition(fix, nowMs: nowMs) }
+        if let fix = friend.position { info.position = Self.protoPosition(fix, nowMs: heardMs) }
         return info
     }
 
