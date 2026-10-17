@@ -226,17 +226,17 @@ final class DeliveryFileStoreTests: XCTestCase {
     // MARK: Version
 
     /// `"version":N` in a saved file, which an older build reads to decide whether it understands it.
-    func testASavedFileIsVersionThreeSoAnOlderBuildQuarantinesItInsteadOfResealing() async throws {
+    func testASavedFileIsVersionFourSoAnOlderBuildQuarantinesItInsteadOfResealing() async throws {
         let dir = try tempDir()
         let url = dir.appendingPathComponent("delivery.json")
         try await FileDeliveryStore(url: url).save(snapshot())
         let raw = try String(contentsOf: url, encoding: .utf8)
-        XCTAssertTrue(raw.contains("\"version\":3"), raw)
-        XCTAssertEqual(DeliverySnapshot.currentVersion, 3)
+        XCTAssertTrue(raw.contains("\"version\":4"), raw)
+        XCTAssertEqual(DeliverySnapshot.currentVersion, 4)
     }
 
-    func testVersionsOneAndTwoStillLoadAndVersionFourIsQuarantined() async throws {
-        for (version, loads) in [(1, true), (2, true), (3, true), (4, false), (0, false)] {
+    func testVersionsOneToThreeStillLoadAndVersionFiveIsQuarantined() async throws {
+        for (version, loads) in [(1, true), (2, true), (3, true), (4, true), (5, false), (0, false)] {
             let dir = try tempDir()
             let url = dir.appendingPathComponent("delivery.json")
             var root = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot())) as? [String: Any])

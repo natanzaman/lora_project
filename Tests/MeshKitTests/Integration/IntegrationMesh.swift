@@ -124,7 +124,7 @@ final class IntegrationUpdateLog: @unchecked Sendable {
     }
 
     var incomingTexts: [IncomingText] {
-        items.compactMap { if case .incomingText(let t) = $0 { return t } else { return nil } }
+        items.compactMap { if case .record(.incomingText(let t)) = $0 { return t } else { return nil } }
     }
 
     var dropped: [(fromNode: UInt32, reason: String)] {
@@ -135,7 +135,7 @@ final class IntegrationUpdateLog: @unchecked Sendable {
     func states(of msgId: UInt64) -> [DeliveryState] {
         var out: [DeliveryState] = []
         for update in items {
-            guard case .outbound(let m) = update, m.msgId == msgId else { continue }
+            guard case .record(.outbound(let m)) = update, m.msgId == msgId else { continue }
             if out.last != m.state { out.append(m.state) }
         }
         return out

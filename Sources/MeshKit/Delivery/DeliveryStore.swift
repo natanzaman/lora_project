@@ -57,8 +57,10 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
     /// build quarantines the file instead of reading it half-understood: an older build that dropped
     /// `reply_to` would re-seal the text under the same nonce (AES-GCM nonce reuse). Version 3 adds
     /// event records (`OutboundMessage.event`), which a version 2 build would re-seal as an empty
-    /// text under the event's nonce. Version 1 and 2 files still load, with defaults (no events).
-    public static let currentVersion = 3
+    /// text under the event's nonce. Version 4 stores each record's body as a tagged `payload`
+    /// (`MessagePayload`) in place of the top-level `text` and `event`, which a version 3 build
+    /// cannot decode. Version 1 to 3 files still load, with defaults (no events before 3).
+    public static let currentVersion = 4
 
     public var version: Int
     /// Oldest first.

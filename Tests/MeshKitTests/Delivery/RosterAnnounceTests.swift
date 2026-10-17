@@ -116,6 +116,43 @@ final class RosterAnnounceTests: XCTestCase {
         await h.engine.stop()
     }
 
+    /// #38: a cancelled caller is not a link problem, so it is not `.notReady`.
+    func testCancellingAnAnnounceSuspendedInTheSenderIsCancelledAndWritesNothing() async throws {
+        let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me))
+        await h.startEngine()
+        // Like a session waiting for a free node slot.
+        await h.sender.setSlotWait(afterWrites: 0)
+        let engine: DeliveryEngine = h.engine
+        let announce = Task { await engine.announce(uid: "u", displayName: "n") }
+        let waiting = await eventually { await h.sender.slotWaitCount == 1 }
+        XCTAssertTrue(waiting)
+        announce.cancel()
+        let result = await announce.value
+        XCTAssertEqual(result, .cancelled)
+        await h.sender.setSlotWait(afterWrites: nil)
+        await h.settle()
+        let sent = await h.sender.sent
+        XCTAssertTrue(sent.isEmpty)
+        await h.engine.stop()
+    }
+
+    func testAnAnnounceCancelledDuringTheGateQueryIsNeitherSealedNorWritten() async throws {
+        let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me))
+        await h.startEngine()
+        await h.sender.holdRefusalQueries(after: 0)
+        let engine: DeliveryEngine = h.engine
+        let announce = Task { await engine.announce(uid: "u", displayName: "n") }
+        let asking = await eventually { await h.sender.heldQueryCount == 1 }
+        XCTAssertTrue(asking)
+        announce.cancel()
+        await h.sender.releaseRefusalQueries()
+        let result = await announce.value
+        XCTAssertEqual(result, .cancelled)
+        let sent = await h.sender.sent
+        XCTAssertTrue(sent.isEmpty)
+        await h.engine.stop()
+    }
+
     func testASimulatedFriendsAnnounceClaimsItsOwnNodeAndIsSurfaced() async throws {
         let rig = await SimRig.make(.configured(SimRig.crewKey, blePin: SimRig.pin), crew: SimRig.crewKey)
         await rig.startAndWaitReady()

@@ -40,7 +40,7 @@ final class DeliveryOrderingTests: XCTestCase {
         _ items: [DeliveryUpdate], file: StaticString = #filePath, line: UInt = #line
     ) {
         var last: [UInt64: OutboundMessage] = [:]
-        for case .outbound(let m) in items {
+        for case .record(.outbound(let m)) in items where !m.isEvent {
             if let prev = last[m.msgId] {
                 let rank = m.state == .failed ? Int.max : m.state.rank
                 let prevRank = prev.state == .failed ? Int.max : prev.state.rank
@@ -120,7 +120,7 @@ final class DeliveryOrderingTests: XCTestCase {
         let items = await collector.items
         assertCausal(items)
         let queuedFirst = Set(items.compactMap { u -> UInt64? in
-            if case .outbound(let m) = u { return m.msgId } else { return nil }
+            if case .record(.outbound(let m)) = u, !m.isEvent { return m.msgId } else { return nil }
         })
         XCTAssertEqual(queuedFirst.count, 20)
         await h.engine.stop()

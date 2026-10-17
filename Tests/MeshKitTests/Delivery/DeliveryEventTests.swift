@@ -31,11 +31,11 @@ final class DeliveryEventTests: XCTestCase {
     }
 
     private func outboundEvents(_ c: DeliveryCollector) async -> [OutboundMessage] {
-        await c.items.compactMap { if case .outboundEvent(let m) = $0 { return m } else { return nil } }
+        await c.items.compactMap { if case .record(.outbound(let m)) = $0, m.isEvent { return m } else { return nil } }
     }
 
     private func incomingEvents(_ c: DeliveryCollector) async -> [IncomingEvent] {
-        await c.items.compactMap { if case .incomingEvent(let e) = $0 { return e } else { return nil } }
+        await c.items.compactMap { if case .record(.incomingEvent(let e)) = $0 { return e } else { return nil } }
     }
 
     // MARK: Send
@@ -508,12 +508,12 @@ final class DeliveryEventTests: XCTestCase {
         let url = dir.appendingPathComponent("delivery.json")
         let event = EventMessage(sentAtMs: 1_000, kind: .message, ref: "poi:bar", code: 12)
         let record = OutboundMessage(
-            msgId: 9, text: "", sentAtMs: 1_000, nextAttemptAtMs: 1_000, updatedAtMs: 1_000,
-            nonce: DeliveryNonces.nonce(forMsgId: 9), event: event)
+            msgId: 9, payload: .event(event), sentAtMs: 1_000, nextAttemptAtMs: 1_000, updatedAtMs: 1_000,
+            nonce: DeliveryNonces.nonce(forMsgId: 9))
         let store = FileDeliveryStore(url: url)
         try await store.save(DeliverySnapshot(outbound: [record]))
         let raw = try String(contentsOf: url, encoding: .utf8)
-        XCTAssertTrue(raw.contains("\"version\":3"), raw)
+        XCTAssertTrue(raw.contains("\"version\":4"), raw)
         let loaded = try await store.load()
         XCTAssertEqual(loaded?.outbound, [record])
 
@@ -651,11 +651,11 @@ final class DeliveryEventTests: XCTestCase {
 
     func testWatchPrintsAnEventsRefCodeAndEta() throws {
         let going = EventMessage(sentAtMs: 5, kind: .going, ref: "pin:7", etaMin: 15)
-        let line = CLIFormat.deliveryLine(.incomingEvent(IncomingEvent(
-            fromNode: peerB, msgId: 1, event: going, sentAtMs: 5, receivedAtMs: 6)))
+        let line = CLIFormat.deliveryLine(.record(.incomingEvent(IncomingEvent(
+            fromNode: peerB, msgId: 1, event: going, sentAtMs: 5, receivedAtMs: 6))))
         XCTAssertTrue(line.contains("kind GOING ref \"pin:7\" eta_min 15"), line)
-        let json = CLIFormat.deliveryJSON(.incomingEvent(IncomingEvent(
-            fromNode: peerB, msgId: 1, event: going, sentAtMs: 5, receivedAtMs: 6)), nowMs: 7)
+        let json = CLIFormat.deliveryJSON(.record(.incomingEvent(IncomingEvent(
+            fromNode: peerB, msgId: 1, event: going, sentAtMs: 5, receivedAtMs: 6))), nowMs: 7)
         XCTAssertEqual(json["kind"] as? String, "GOING")
         XCTAssertEqual(json["ref"] as? String, "pin:7")
         XCTAssertEqual(json["eta_min"] as? Int, 15)
@@ -664,6 +664,22 @@ final class DeliveryEventTests: XCTestCase {
         let envelope = try DeliveryHarness.sealEvent(message, from: peerB, msgId: 3)
         let summary = try XCTUnwrap(CLIFormat.envelopeSummary(envelope, from: peerB, cipher: CrewCipher(crewKey: DeliveryHarness.testKey)))
         XCTAssertTrue(summary.contains("kind MESSAGE ref \"poi:bar\" code 42"), summary)
+    }
+
+    /// One `.record(.outbound)` case for both kinds: the payload picks the line and the JSON tag.
+    func testWatchTellsAnOutboundEventFromAnOutboundText() {
+        let event = OutboundMessage(
+            msgId: 1, payload: .event(EventMessage(sentAtMs: 5, kind: .going, ref: "pin:7")), sentAtMs: 5)
+        let text = OutboundMessage(msgId: 2, text: "hi", sentAtMs: 5)
+        let eventLine = CLIFormat.deliveryLine(.record(.outbound(event)))
+        XCTAssertTrue(eventLine.hasPrefix("outbound event "), eventLine)
+        XCTAssertTrue(eventLine.contains("kind GOING ref \"pin:7\""), eventLine)
+        let textLine = CLIFormat.deliveryLine(.record(.outbound(text)))
+        XCTAssertTrue(textLine.hasPrefix("outbound "), textLine)
+        XCTAssertFalse(textLine.hasPrefix("outbound event"), textLine)
+        XCTAssertEqual(CLIFormat.deliveryJSON(.record(.outbound(event)), nowMs: 7)["event"] as? String, "outboundEvent")
+        XCTAssertEqual(CLIFormat.deliveryJSON(.record(.outbound(event)), nowMs: 7)["kind"] as? String, "GOING")
+        XCTAssertEqual(CLIFormat.deliveryJSON(.record(.outbound(text)), nowMs: 7)["event"] as? String, "outbound")
     }
 }
 
