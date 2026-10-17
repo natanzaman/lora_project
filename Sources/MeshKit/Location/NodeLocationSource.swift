@@ -64,13 +64,15 @@ public actor NodeLocationSource: LocationSource {
         // Positions seen before our node number is known are ignored, not buffered.
         guard let mine = await myNodeNum() else { return }
         guard gen == generation, position.nodeNum == mine else { return }
-        let time = position.orderingTimeMs
+        // A NodeDB copy with no node time is dropped (R3): its receive time is when the dump arrived,
+        // so it would pass a fix of unknown age off as fresh "my location".
+        guard let time = position.trustedFixTimeMs else { return }
         if let last = lastEmitted, last.nodeNum == mine, time <= last.timeMs { return }
         lastEmitted = (mine, time)
         output.yield(LocationFix(
             lat: position.lat, lng: position.lng,
-            altitudeM: position.altitudeM.map(Double.init),
-            accuracyM: nil,
+            altitudeM: position.altitudeM,
+            accuracyM: position.coarseAccuracyM,
             fixTimeMs: time, source: .node, nodeNum: mine
         ))
     }

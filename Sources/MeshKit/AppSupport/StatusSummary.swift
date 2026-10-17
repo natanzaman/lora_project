@@ -84,8 +84,12 @@ public struct StatusSummary: Sendable, Equatable {
     private static func fixText(_ position: NodePosition?, nowMs: Int64) -> String {
         guard let position else { return "no fix" }
         var parts: [String] = []
-        let time = position.orderingTimeMs
-        parts.append(time > 0 ? "fix \(PresentationFormat.ago(ms: nowMs - time))" : "fix")
+        // No age for a NodeDB copy without a node time: the handshake restamps its receive time.
+        if let time = position.trustedFixTimeMs, time > 0 {
+            parts.append("fix \(PresentationFormat.ago(ms: nowMs - time))")
+        } else {
+            parts.append("fix")
+        }
         if let sats = position.satsInView { parts.append("\(sats) satellite\(sats == 1 ? "" : "s")") }
         return parts.joined(separator: ", ")
     }

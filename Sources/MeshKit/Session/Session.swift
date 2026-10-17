@@ -42,6 +42,8 @@ public actor Session: PacketSender {
     private var linkEnded = false
     private var nextReconnectAtMs: Int64?
     private var linkEndWaiter: CheckedContinuation<Void, Never>?
+    /// See `lastConnectError()`.
+    private var lastConnectFailure: Error?
     private var sessionState: SessionState = .stopped
     /// The node-restarting hold (spec 13.4): while it is on, every packet to that node is
     /// refused with `nodeRestarting` except the discard reboot. `untilMs` nil: until released;
@@ -191,13 +193,20 @@ public actor Session: PacketSender {
         mutating func subscribe(
             initial: Element? = nil, onTerminate: @escaping @Sendable (Int) -> Void
         ) -> AsyncStream<Element> {
+            subscribe(replaying: initial.map { [$0] } ?? [], onTerminate: onTerminate)
+        }
+
+        /// `replaying` goes to the new subscriber only, ahead of anything yielded after this call.
+        mutating func subscribe(
+            replaying initial: [Element], onTerminate: @escaping @Sendable (Int) -> Void
+        ) -> AsyncStream<Element> {
             // Unbounded: a slow consumer must not make us drop a result or a position.
             let (stream, continuation) = AsyncStream<Element>.makeStream(bufferingPolicy: .unbounded)
             let id = nextId
             nextId += 1
             continuations[id] = continuation
             continuation.onTermination = { _ in onTerminate(id) }
-            if let initial { continuation.yield(initial) }
+            for element in initial { continuation.yield(element) }
             return stream
         }
 
@@ -339,12 +348,31 @@ public actor Session: PacketSender {
         }
     }
 
-    /// Every position we learn, mine and friends' (for `NodeLocationSource`).
-    public func positions() -> AsyncStream<NodePosition> {
-        positionFanout.subscribe { [weak self] id in
+    /// Every position we learn, mine and friends' (for `NodeLocationSource`), tagged with its
+    /// `PositionOrigin`. Independent per call. `replayCurrent`: first every position the current
+    /// NodeDB holds (our own node first, then by node number), as `.replayed`, then the live ones.
+    /// The replay is taken in the same actor turn as the subscription, so a position is never lost
+    /// or seen twice between the two.
+    public func positions(replayCurrent: Bool = false) async -> AsyncStream<NodePosition> {
+        var replay: [NodePosition] = []
+        if replayCurrent {
+            let ordered = nodeTable.values.sorted { a, b in a.isMe != b.isMe ? a.isMe : a.num < b.num }
+            replay = ordered.compactMap { node in
+                guard var position = node.position else { return nil }
+                position.origin = .replayed
+                return position
+            }
+        }
+        return positionFanout.subscribe(replaying: replay) { [weak self] id in
             Task { await self?.removeSubscriber(.positions, id) }
         }
     }
+
+    /// The error the last connect attempt threw; nil once a connect succeeds. Nothing else touches
+    /// it, so a host can still read why pairing failed after the session gave up or was stopped.
+    /// A connect superseded by `stop()` (or a new `start()`), or one that threw `CancellationError`,
+    /// is not recorded: it is not a reason the node could not be reached.
+    public func lastConnectError() -> Error? { lastConnectFailure }
 
     /// A unit whenever the restart hold may have changed (internal, for `NodeConfigExecutor`'s
     /// status). Independent per call; no initial element.
@@ -588,6 +616,8 @@ public actor Session: PacketSender {
             var reconnectAt: Int64?
             do {
                 try await transport.connect()
+                // Cleared even when superseded: the node was reachable.
+                lastConnectFailure = nil
                 guard generation == gen else { return }
                 while !linkEnded, generation == gen {
                     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -598,6 +628,7 @@ public actor Session: PacketSender {
                 reconnectAt = nextReconnectAtMs
             } catch {
                 guard generation == gen else { return }
+                if !(error is CancellationError) { lastConnectFailure = error }
                 log("connect failed: \(Self.describe(error))")
                 note(.connectFailed, error: error)
                 connectAttempt = false
@@ -1027,12 +1058,12 @@ public actor Session: PacketSender {
         }
         if handshake != nil {
             var node = handshake?.nodes[info.num] ?? MeshNode(num: info.num)
-            node.apply(nodeInfo: info, receivedAtMs: now)
+            node.apply(nodeInfo: info, receivedAtMs: now, origin: .nodeInfo)
             handshake?.nodes[info.num] = node
             return
         }
         var node = nodeTable[info.num] ?? MeshNode(num: info.num, isMe: info.num == currentMyNodeNum)
-        let fix = node.apply(nodeInfo: info, receivedAtMs: now)
+        let fix = node.apply(nodeInfo: info, receivedAtMs: now, origin: .nodeInfo)
         nodeTable[info.num] = node
         emit(.nodeUpdated(node))
         if let fix { emit(.position(fix)) }
@@ -1111,7 +1142,7 @@ public actor Session: PacketSender {
         case .positionApp:
             do {
                 let decoded = try Position(serializedBytes: data.payload)
-                position = NodePosition(nodeNum: p.from, position: decoded, receivedAtMs: now)
+                position = NodePosition(nodeNum: p.from, position: decoded, receivedAtMs: now, origin: .packet)
                 if position == nil {
                     log("ignored position without a fix from \(SessionProtoNames.hex(p.from))")
                     note(.positionWithoutFix, node: p.from)
