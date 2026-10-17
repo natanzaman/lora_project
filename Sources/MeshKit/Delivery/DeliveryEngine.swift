@@ -171,6 +171,8 @@ public actor DeliveryEngine {
     public func send(text: String, replyTo: Receipt? = nil) async throws -> OutboundMessage {
         guard !stopped else { throw DeliveryError.stopped }
         guard await ensureLoaded() else { throw DeliveryError.storageFailed }
+        // stop() may have run during the load (leaveCrew): no await between here and the enqueue.
+        guard !stopped else { throw DeliveryError.stopped }
         let now = clock.nowMs()
         do {
             try EnvelopeBody.text(TextMessage(sentAtMs: now, text: text, replyTo: replyTo)).validate()
@@ -202,6 +204,8 @@ public actor DeliveryEngine {
     ) async throws -> OutboundMessage {
         guard !stopped else { throw DeliveryError.stopped }
         guard await ensureLoaded() else { throw DeliveryError.storageFailed }
+        // stop() may have run during the load (leaveCrew): no await between here and the enqueue.
+        guard !stopped else { throw DeliveryError.stopped }
         let now = clock.nowMs()
         let event = EventMessage(sentAtMs: sentAtMs ?? now, kind: kind, ref: ref, code: code, etaMin: etaMin)
         do {
@@ -1136,6 +1140,7 @@ public actor DeliveryEngine {
     /// alone and a new reads-only entry is queued beside it.
     public func markReadOutcome(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64) async -> ReadMarkOutcome {
         guard !stopped, await ensureLoaded() else { return .notRecorded }
+        guard !stopped else { return .notRecorded }
         // No await from here to the persist: the checks and the queueing are atomic.
         guard sendsReads else { return .notSent }
         let pair = Receipt(fromNode: fromNode, msgId: msgId)

@@ -123,6 +123,7 @@ public struct NodePosition: Sendable, Equatable, Codable {
         satsInView = try c.decodeIfPresent(UInt32.self, forKey: .satsInView)
         precisionBits = try c.decode(UInt32.self, forKey: .precisionBits)
         gpsTimestampMs = try c.decodeIfPresent(Int64.self, forKey: .gpsTimestampMs)
-        origin = try c.decodeIfPresent(PositionOrigin.self, forKey: .origin) ?? .nodeInfo
+        // An unknown origin (a later build) reads as `.nodeInfo`, like JSON without one.
+        origin = (try? c.decodeIfPresent(PositionOrigin.self, forKey: .origin)) ?? .nodeInfo
     }
 }

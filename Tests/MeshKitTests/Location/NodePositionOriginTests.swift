@@ -29,6 +29,15 @@ final class NodePositionOriginTests: XCTestCase {
         XCTAssertNil(p.gpsTimestampMs)
     }
 
+    /// A future build may add an origin case; this build must still read what it stored.
+    func testUnknownOriginDecodesAsNodeInfo() throws {
+        let json = #"{"nodeNum":5,"lat":1.5,"lng":-2.5,"altitudeM":3.5,"fixTimeMs":4,"receivedAtMs":9,"satsInView":6,"precisionBits":13,"gpsTimestampMs":8,"origin":"future"}"#
+        let p = try JSONDecoder().decode(NodePosition.self, from: Data(json.utf8))
+        XCTAssertEqual(p, NodePosition(
+            nodeNum: 5, lat: 1.5, lng: -2.5, altitudeM: 3.5, fixTimeMs: 4, receivedAtMs: 9, satsInView: 6,
+            precisionBits: 13, gpsTimestampMs: 8, origin: .nodeInfo))
+    }
+
     func testRoundTripKeepsOriginAndFractionalAltitude() throws {
         for origin in [PositionOrigin.nodeInfo, .packet, .replayed] {
             let p = NodePosition(

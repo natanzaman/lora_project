@@ -64,4 +64,56 @@ final class DeliveryStoppedInboundTests: XCTestCase {
         let items = await collector.items
         XCTAssertTrue(items.isEmpty, "a dropped-for-stopped packet emits nothing: \(items)")
     }
+
+    // MARK: stop() during the first load (send, send event, markRead)
+
+    /// Holds the first load, runs `call` in a Task, stops the engine, releases the load, and returns
+    /// the call's result with the store's save count and the emitted updates.
+    private func stopDuringLoad<T: Sendable>(
+        _ call: @escaping @Sendable (DeliveryEngine) async -> T
+    ) async throws -> (result: T, saves: Int, items: [DeliveryUpdate]) {
+        let flaky = DeliveryFlakyStore()
+        let h = DeliveryHarness(state: .ready(myNodeNum: DeliveryHarness.me), store: DeliveryStoreBox(custom: flaky))
+        let collector = await h.collect()
+        await flaky.holdLoads()
+        addTeardownBlock { await flaky.releaseLoads() }
+        let engine: DeliveryEngine = h.engine
+        let task = Task { await call(engine) }
+        let held = await eventually { await flaky.waitingLoads == 1 }
+        XCTAssertTrue(held, "the call is suspended in the store load")
+        await engine.stop()
+        await flaky.releaseLoads()
+        let result = await task.value
+        await h.settle()
+        let saves = await flaky.saveCount
+        let items = await collector.items
+        return (result, saves, items)
+    }
+
+    func testStopDuringTheLoadRefusesSendText() async throws {
+        let r = try await stopDuringLoad { engine -> String in
+            do { _ = try await engine.send(text: "late"); return "sent" } catch { return "\(error)" }
+        }
+        XCTAssertEqual(r.result, "\(DeliveryError.stopped)")
+        XCTAssertEqual(r.saves, 0, "nothing was persisted for the crew that was left")
+        XCTAssertTrue(r.items.isEmpty, "no record update: \(r.items)")
+    }
+
+    func testStopDuringTheLoadRefusesSendEvent() async throws {
+        let r = try await stopDuringLoad { engine -> String in
+            do { _ = try await engine.send(event: .here, ref: "poi:stage"); return "sent" } catch { return "\(error)" }
+        }
+        XCTAssertEqual(r.result, "\(DeliveryError.stopped)")
+        XCTAssertEqual(r.saves, 0, "nothing was persisted for the crew that was left")
+        XCTAssertTrue(r.items.isEmpty, "no record update: \(r.items)")
+    }
+
+    func testStopDuringTheLoadDoesNotRecordARead() async throws {
+        let r = try await stopDuringLoad { engine in
+            await engine.markReadOutcome(fromNode: DeliveryHarness.peerB, msgId: 0x2200_0000_0000_0009, receivedAtMs: 0, now: 0)
+        }
+        XCTAssertEqual(r.result, .notRecorded)
+        XCTAssertEqual(r.saves, 0, "nothing was persisted for the crew that was left")
+        XCTAssertTrue(r.items.isEmpty, "no update: \(r.items)")
+    }
 }
