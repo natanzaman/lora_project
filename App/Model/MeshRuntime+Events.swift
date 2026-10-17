@@ -24,14 +24,16 @@ extension MeshRuntime {
         switch event {
         case .snapshot(let snapshot):
             // Subscribed before `start`: the launch has loaded everything else the snapshot holds.
-            latestCrewEpoch = max(latestCrewEpoch, snapshot.crewEpoch)
+            crewGate.observe(snapshot: snapshot)
         case .link(let link):
             await handle(link: link)
         case .pairingFailed(let failure):
             await handle(pairingFailure: failure)
-        case .pairingChanged:
-            // `DemoPairingStore` puts it into `appState` (one writer).
-            break
+        case .pairingChanged(let pairing, let epoch):
+            // `DemoPairingStore` puts it into `appState` (one writer); here only the crew switch.
+            if let change = crewGate.observe(pairingChanged: pairing, crewEpoch: epoch) {
+                await reachedCrewSwitch(change)
+            }
         case .crewKeyLost(let crewName):
             model.setBanner(Banner(
                 id: "crew.keyLost", kind: .error,
@@ -49,21 +51,17 @@ extension MeshRuntime {
             guard let ctx = await currentContext() else { return }
             handle(senderEvent: senderEvent, ctx)
         case .delivery(let update, let epoch):
-            guard acceptsCrewEpoch(epoch) else { return }
+            // `handle(_:)` does not await: the one check holds for all it writes.
+            guard crewGate.accept(epoch) else { return }
             handle(update)
         case .nodeConfig(let status):
             guard let ctx = await currentContext() else { return }
             await handle(executorStatus: status, ctx)
         case .connectGuard(let guardEvent, let epoch):
-            guard acceptsCrewEpoch(epoch), let ctx = await currentContext() else { return }
-            await handle(guardEvent: guardEvent, ctx)
+            guard crewGate.accept(epoch) else { return }
+            guard let ctx = await currentContext() else { return }
+            await handle(guardEvent: guardEvent, ctx, crewEpoch: epoch)
         }
-    }
-
-    /// The crew gate on a stamp: it raises `latestCrewEpoch`, and one below it is a crew left since.
-    func acceptsCrewEpoch(_ epoch: Int) -> Bool {
-        latestCrewEpoch = max(latestCrewEpoch, epoch)
-        return epoch >= latestCrewEpoch
     }
 
     /// The context of the client's current pairing, made from the session and executor the client
@@ -290,8 +288,10 @@ extension MeshRuntime {
         await refreshStatus()
     }
 
-    func handle(guardEvent event: NodeConfigGuardEvent, _ ctx: RuntimeContext) async {
-        guard context === ctx else { return }
+    /// `crewEpoch`: the event's stamp, checked again (without raising the gate) after every await,
+    /// before anything is written to the model.
+    func handle(guardEvent event: NodeConfigGuardEvent, _ ctx: RuntimeContext, crewEpoch: Int) async {
+        guard context === ctx, crewGate.isCurrent(crewEpoch) else { return }
         log.record(DiagnosticMapper.kinds(for: event))
         switch event {
         case .removed:
@@ -305,7 +305,11 @@ extension MeshRuntime {
             // Decisions N23: a dump that lost its slot-0 frame keeps the send gate shut, and looks
             // like "not configured". So the first time on a connection the banner also offers
             // Reconnect; if it shows again after that, the node is blamed.
-            if await ctx.session.crewMatchHolds() == true { return }
+            let holds = await ctx.session.crewMatchHolds()
+            // Another pairing meanwhile: not this guard's to report. A crew switch is read later by
+            // the pump, and its `resetCrewNodeState` clears anything written here for the old crew.
+            guard context === ctx, crewGate.isCurrent(crewEpoch) else { return }
+            if holds == true { return }
             model.nodeNeedsSetup = true
             let base = FailureExplainer.explain(NodeConfigError.notConfiguredForCrew)
             if reconnectOfferedFor != ctx.nodeID {

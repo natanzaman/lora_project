@@ -81,7 +81,8 @@ public struct MeshClientSnapshot: Sendable, Equatable {
     public var nodes: [MeshNode]
     /// `start(crew: nil)` while the saved pairing names a crew: the key is gone from this phone.
     public var crewKeyLost: Bool
-    /// `MeshClient.crewEpoch` now: where a host's `latestEpoch` starts (see `MeshClientEvent`).
+    /// `MeshClient.crewEpoch` now: where a host's `latestEpoch` starts, then raised by every
+    /// `.pairingChanged`, `.delivery` and `.connectGuard` stamp (the rule is on `MeshClientEvent`).
     public var crewEpoch: Int
 
     public init(
@@ -127,19 +128,24 @@ public struct MeshPairingFailure: Sendable {
 /// current pairing pass through unchanged (one source's order is kept; sources are not ordered
 /// against each other), plus the client's own events.
 ///
-/// `.delivery` and `.connectGuard` carry the `crewEpoch` their engine or guard was made in. Events
-/// still buffered in a stream when `setCrew` returns may be the old crew's, and a crew key id
-/// cannot tell A's old engine from A's new one (A→B→A, leave and rejoin). Host rule: keep
-/// `latestEpoch = max(snapshot.crewEpoch, setCrew's result, every stamp seen)`; drop a
-/// `.delivery`/`.connectGuard` whose stamp is below it.
+/// `.pairingChanged` carries the `crewEpoch` current when it is sent; `.delivery` and
+/// `.connectGuard` the one their engine or guard was made in. A crew key id cannot tell A's old
+/// engine from A's new one (A→B→A, leave and rejoin), and the new crew's first events can come
+/// before `setCrew` returns. Host rule (`CrewEpochGate` implements it): keep
+/// `latestEpoch = max(snapshot.crewEpoch, every .pairingChanged stamp, every .delivery/.connectGuard
+/// stamp seen)`. A `.pairingChanged` whose stamp is above `latestEpoch` is the switch point:
+/// everything before it in the stream belongs to the old crew, everything after it to the new one;
+/// clear the old crew's host data there, then set `latestEpoch`. Drop a `.delivery`/`.connectGuard`
+/// whose stamp is below `latestEpoch`.
 public enum MeshClientEvent: Sendable {
     /// First element of every `events()` stream.
     case snapshot(MeshClientSnapshot)
     /// The derived link phase, on change.
     case link(MeshClientLink)
     case pairingFailed(MeshPairingFailure)
-    /// The pairing as it now is (paired, node number learned, unpaired, crew mirror).
-    case pairingChanged(PairingState)
+    /// The pairing as it now is (paired, node number learned, unpaired, crew mirror). `crewEpoch`
+    /// is one higher than the last when the crew changed, the same when only the node or the node's name did (a crew name change is a crew change).
+    case pairingChanged(PairingState, crewEpoch: Int)
     case crewKeyLost(crewName: String?)
     case storageFailed(file: DiagnosticStorageFile, operation: DiagnosticStorageOperation, code: DiagnosticCode)
     case session(SessionEvent)

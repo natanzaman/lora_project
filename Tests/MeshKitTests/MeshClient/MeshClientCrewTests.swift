@@ -66,7 +66,7 @@ final class MeshClientCrewTests: XCTestCase {
         let newCrew = crewB.crewKey.keyId
         await events.wait { _ in events.pairingChanges.contains { $0.crewKeyId == newCrew } }
         let switchIndex = try XCTUnwrap(events.items.lastIndex {
-            if case .pairingChanged(let p) = $0 { return p.crewKeyId == self.crewB.crewKey.keyId } else { return false }
+            if case .pairingChanged(let p, _) = $0 { return p.crewKeyId == self.crewB.crewKey.keyId } else { return false }
         })
 
         // Receipt flushes and late inbound of the old crew would write its file again.

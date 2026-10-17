@@ -69,9 +69,13 @@ public actor MeshClient {
     /// False when the stored pairing could not be read or is from a newer app: never save over it.
     private var pairingWritable = true
     private var crew: CrewInvite?
-    /// Bumped every time `crew` changes, never reset (not by `stop()` either): stamps the
-    /// `.delivery`/`.connectGuard` events of the engine and guard made in it, so a host can drop
-    /// an older crew's events still buffered after a switch, even when the switch came back to it.
+    /// Bumped by exactly one by every `setCrew` that changes the crew or its mirror (this includes
+    /// `setCrew(nil)` when only the saved pairing names a crew: key lost, no engine), and by the
+    /// start when the invite sets a crew. Every bump sends a `.pairingChanged` (at the start also
+    /// when the saved mirror already names the crew). Never reset (not by `stop()` either). Stamps
+    /// every `.pairingChanged`, and the `.delivery`/`.connectGuard` events of the engine and guard made
+    /// in it, so a host can switch at its place in the stream and drop an older crew's events,
+    /// even when the switch came back to it.
     public private(set) var crewEpoch = 0
     private var crewKeyLost = false
     /// Applied to every engine this client makes.
@@ -172,10 +176,12 @@ public actor MeshClient {
     /// engine and guard come off the live session, its delivery file goes once the engine has
     /// saved, and the new crew's go on. The host asks about unfinished texts before calling this.
     ///
-    /// Returns `crewEpoch` after the switch (the current one when nothing changed, or the client is
-    /// stopped or not started). Events already in a stream may still be the old crew's: keep
-    /// `latestEpoch = max(snapshot.crewEpoch, setCrew's result, every stamp seen)` and drop a
-    /// `.delivery`/`.connectGuard` whose stamp is below it.
+    /// Returns `crewEpoch` after the call: one higher when it changed anything (unless stopped meanwhile), and the engine and
+    /// guard it attaches carry that value; the current one when nothing changed, or the client is
+    /// stopped or not started. A host does not need it for the crew rule on `MeshClientEvent`:
+    /// the switch's `.pairingChanged`, stamped with the same value, comes in the stream before any
+    /// event of the new crew (which may come before this returns). Clear the old crew's data
+    /// there (`CrewEpochGate`), not after this returns.
     @discardableResult
     public func setCrew(_ invite: CrewInvite?) async -> Int {
         await serially(returning: { await $0.setCrewNow(invite) })
@@ -326,11 +332,16 @@ public actor MeshClient {
 
     /// The invite is the truth for "which crew"; the pairing only mirrors its name and key id.
     private func reconcileCrew(_ invite: CrewInvite?) {
-        if crew != invite { crewEpoch += 1 }
+        let bumped = crew != invite
+        if bumped { crewEpoch += 1 }
         crew = invite
         if let invite {
             let keyId = invite.crewKey.keyId
-            guard pairing.crewKeyId != keyId || pairing.crewName != invite.crewName else { return }
+            guard pairing.crewKeyId != keyId || pairing.crewName != invite.crewName else {
+                // Every bump has its switch point in the stream; the pairing is unchanged, so no save.
+                if bumped { emit(.pairingChanged(pairing, crewEpoch: crewEpoch)) }
+                return
+            }
             // Another crew's texts and queue must not show up under this one.
             if let stale = CrewSwitch.staleKeyId(stored: pairing.crewKeyId, inviteKeyId: keyId) {
                 removeDeliveryFile(keyId: stale)
@@ -715,7 +726,8 @@ public actor MeshClient {
 
     private func persistPairing() {
         let snapshot = pairing
-        emit(.pairingChanged(snapshot))
+        // After a crew switch's bump and before its attach: the host's switch point in the stream.
+        emit(.pairingChanged(snapshot, crewEpoch: crewEpoch))
         guard pairingWritable else { return }
         let store = storage.pairing
         let previous = saveTail

@@ -113,11 +113,11 @@ final class MeshRuntime {
     /// failure gets the pairing wording, and the unpair that `pair()` does first does not show as
     /// "not paired".
     var pairAttempt: String?
-    /// Crew gate for the event pump (the host rule on `MeshClientEvent`): the newest crew epoch
-    /// known, from the snapshot, every `setCrew` result and every stamp read. A `.delivery` or
-    /// `.connectGuard` stamped below it is from before a crew switch (also A→B→A, or leaving and
-    /// rejoining A), and the old crew's texts and guard results must not land on the new crew.
-    var latestCrewEpoch = 0
+    /// Crew gate for the event pump (the host rule on `MeshClientEvent`), fed only by the pump in
+    /// stream order: the crew switches at its `.pairingChanged` with a new epoch (also A→B→A, or
+    /// leaving and rejoining A), and a `.delivery` or `.connectGuard` stamped below it is an old
+    /// crew's, whose texts and guard results must not land on the new crew. Seeded in `start()`.
+    var crewGate = CrewEpochGate()
     /// The node for which the "not configured" banner already offered Reconnect (decisions N23: once,
     /// before the node is blamed). Survives the reconnect that Reconnect does; cleared when the node
     /// or the crew changes.
@@ -215,6 +215,8 @@ final class MeshRuntime {
         publishCrew()
         model.storageSummary = Self.storageSummary(simulated: services.mode.isSimulated)
         rebuildConversation()
+        // The crew the saved texts belong to: the pairing the client is about to load from us.
+        crewGate = CrewEpochGate(crewKeyId: appState.pairing.crewKeyId)
         // Subscribe before the client starts: its crew reconcile and the resumed link must not be missed.
         await startEvents()
         // Before any engine exists, so its first flush already follows the stored choice.
@@ -349,9 +351,25 @@ final class MeshRuntime {
         await refreshStatus()
     }
 
-    /// The crew is about to change on a live session (created, joined, left). What the node showed
-    /// for the old crew (setup state, "not configured") is dropped first, so the new crew's guard
-    /// check, which the client runs as soon as it attaches the crew, is not wiped afterwards.
+    /// The crew switch point in the event stream (the client's `.pairingChanged` with a new epoch):
+    /// every event before it was the old crew's, every one after it is the new crew's. The old
+    /// crew's texts go when another crew (or none) takes over; what the node showed for it goes in
+    /// any case. Then the new crew's queue, which its engine resumed without an update.
+    func reachedCrewSwitch(_ change: CrewEpochGate.Switch) async {
+        if change.leftCrewKeyId != nil {
+            dropCrewData()
+            // Field-test mode went with the data: its switch and the second phone GPS follow.
+            publishCrew()
+            updateFieldTest()
+        }
+        resetCrewNodeState()
+        reconnectOfferedFor = nil
+        await mergeOutbound()
+    }
+
+    /// The crew changes (created, joined, left). What the node showed for the old crew (setup
+    /// state, "not configured") is dropped at the switch point, before the new crew's guard check,
+    /// which the client runs as soon as it attaches the crew, can arrive.
     func resetCrewNodeState() {
         guard context != nil else { return }
         model.setup = .notStarted
