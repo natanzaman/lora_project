@@ -37,6 +37,7 @@ Standalone Swift package plus a disposable demo app that talks to Meshtastic LoR
 - The Swift and Python implementations are written independently from the spec. Do not copy one from the other.
 - Never hand-edit `Sources/MeshProto/` or the Xcode project (`tools/gen-proto.sh`, `xcodegen generate`).
 - `Package.swift`, `proto/`, `spec/`, `plan.md`, `decisions.md`, shared protocols and git operations belong to the orchestrating agent; delegated agents edit only the files named in their brief.
+- Fix a bug where it lives (Natan, 2026-10-16): a bug in MeshKit's own behaviour, or one every host would have to work around, is fixed in MeshKit (and noted in `docs/festy-integration.md` for the next festy bump), never patched around in festy. Festy fixes only what festy owns (its files, UI, wording, storage policy). A festy session that finds a MeshKit bug reports it to the lora hub instead of working around it.
 - Do not modify `/Users/natanzamanzadeh/festy_app` from a lora chat (festy phases of the mesh integration run in their own chats under festy's gate). Ask the user before: `brew install`, any dependency beyond SwiftProtobuf, a new Python venv, editing CI or hooks, and opening any Bluetooth or serial connection to a real device. Tests never touch real Bluetooth or a real `/dev/cu.*` port.
 
 ## Orchestrating a session

@@ -64,7 +64,7 @@ enum EventKind: UInt32, Sendable, Codable, CaseIterable {   // wire values 1...8
 - `sentAtMs` is the phone's wall clock at queue time: the same value festy writes as `at`, never a server timestamp (a value more than 10 min ahead of a receiver's clock is `future` there and dropped, spec 9). Default is the engine clock. Never an earlier action time (spec 5). Expiry runs from it.
 - Superseding: a status event (every kind but MESSAGE) fails every unfinished earlier status event with the same `ref` bytes as `.superseded` (a `.outboundEvent` is emitted for each; a send still waiting for a node slot is cancelled). SHARING_PAUSED/RESUMED supersede each other. MESSAGE never supersedes and is never superseded. `ref` is compared as bytes: NFC and NFD spellings are different refs.
 - Limits: 3 attempts (0, 20, 60 s; `noReceipt` at 140 s), 2 h expiry, 50 unfinished events (`queueFull`), counted apart from texts; superseding runs before the count.
-- Incoming: receipted like texts (one re-receipt per 60 s for duplicates). App ordering (spec 5): per `(fromNode, ref)` newest `sentAtMs` wins; on a tie `CHECKED_IN > HERE > GOING > MAYBE > CLEARED`; CLEARED means no status.
+- Incoming: receipted like texts (one re-receipt per 20 s for duplicates, spec 11). App ordering (spec 5): per `(fromNode, ref)` newest `sentAtMs` wins; on a tie `CHECKED_IN > HERE > GOING > MAYBE > CLEARED`; CLEARED means no status.
 - A Draft 8 receiver drops events (`unknownType`), so the sender sees `failed(noReceipt)` while texts work.
 
 ## Roster announce
