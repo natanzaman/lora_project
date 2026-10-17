@@ -209,6 +209,7 @@ World (`Tests/MeshKitTests/Simulation/SimulatedWorldTests.swift`): scan yields e
 - **D6** R1: `handleInbound` drops packets after `stop()` (2A-del). The crew-switch tests rely on it.
 - **D7** `DeliverySnapshot` version 4 (2A-del): the unpaired `outbound()` reads `FileDeliveryStore.load()` and its record list as merged.
 - 2D (merged before 2B): `FileDeliveryStore` API unchanged; `Friend.positionTimeMs` optional.
+- **Checked 2026-10-16 by the hub on `bd85956` (2A merged): D1 to D7 hold, no 2A follow-ups.** D1 set in the connect catch before `.waitingToReconnect`, cleared on a successful connect, kept after `stop()`; D2 `DeliveryUpdate.record(DeliveryRecord)` + `MessagePayload`, `outbound()`/`outboundEvents()` stay separate; D3 `send(event kind:ref:code:etaMin:sentAtMs:)` unchanged; D4 `.cancelled`; D5 position still emitted after `.nodeUpdated`; D6 inbound dropped after stop; D7 `currentVersion = 4`. 2D merged at `5bc4548`.
 
 ## 10. Implementer split and files
 
