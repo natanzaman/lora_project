@@ -211,6 +211,9 @@ public actor MeshClient {
     // MARK: Messaging
 
     /// Throws `MeshClientError.noCrew` without an engine; the engine's errors pass through.
+    /// `noCrew` is also thrown for a moment while `setCrew` switches crews (the old engine is
+    /// stopping, the new one not yet attached) and after a failed pairing until its teardown
+    /// ends. Treat it as "retry", not as a node or crew problem.
     public func send(text: String, replyTo: Receipt? = nil) async throws -> OutboundMessage {
         try await currentEngine().send(text: text, replyTo: replyTo)
     }
@@ -246,7 +249,9 @@ public actor MeshClient {
     }
 
     /// Our text records: the engine's, or while there is none the stored queue of the crew the
-    /// pairing names.
+    /// pairing names. With no engine (unpaired) it reads the stored file directly; once
+    /// `unpair()` has returned the stored queue is final (a read from another task while
+    /// `unpair` is still saving can see the previous file).
     public func outbound() async -> [OutboundMessage] {
         if let engine = context?.engine { return await engine.outbound() }
         return await storedQueue().filter { !$0.isEvent }
@@ -260,6 +265,12 @@ public actor MeshClient {
 
     // MARK: Queries
 
+    /// The first element is always `.snapshot`. Open this stream, and seed
+    /// `CrewEpochGate(crewKeyId:)` from the stored pairing, BEFORE `start(crew:)`: a crew that
+    /// changed while the app was closed is told once, by the start-time reconcile's
+    /// `.pairingChanged`, to the subscribers there are then. That event is the only switch point
+    /// for it; a snapshot is never a switch, so a host that subscribes after `start` never learns
+    /// which crew's data to clear.
     public func events() async -> AsyncStream<MeshClientEvent> {
         let (stream, continuation) = AsyncStream<MeshClientEvent>.makeStream(bufferingPolicy: .unbounded)
         continuation.yield(.snapshot(snapshot()))
