@@ -1,6 +1,6 @@
 # fable-40 P2B: brief I-6, exit-review fixes
 
-Read `docs/briefs/fable40-p2b-common.md` first (absolute worktree path, rules, report format), then this. Build folder: `.build-impl-1`. Tests first for every item (write the test, see it fail, then fix). The reviewer's findings are quoted in short; line numbers are from HEAD `301d901`.
+Read `docs/archive/briefs/fable40-p2b-common.md` first (absolute worktree path, rules, report format), then this. Build folder: `.build-impl-1`. Tests first for every item (write the test, see it fail, then fix). The reviewer's findings are quoted in short; line numbers are from HEAD `301d901`.
 
 ## Files you may edit
 `Sources/MeshKit/AppSupport/MeshClient.swift`, `MeshClientTypes.swift`, `PairingState.swift`, `Sources/MeshKit/AppSupport/BLENodeDiscovery.swift`, `Sources/MeshKit/Transport/BLE/BLETransport.swift` (only `restored(central:)` matching and its config), `Sources/MeshKit/Simulation/SimulatedWorld.swift`, `App/Model/MeshRuntime+Events.swift`, `App/Model/MeshRuntime+Actions.swift`, and tests under `Tests/MeshKitTests/MeshClient/`, `AppSupport/`, `BLE/BLETransportRestoreTests.swift`, `Simulation/SimulatedWorldTests.swift` (new test files allowed in those folders). Nothing else.

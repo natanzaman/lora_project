@@ -1,6 +1,6 @@
 # Handoff: fable-40 Phase 2, from "2B merged" to "tag 0.4.0 pushed" (festy NOT adopted)
 
-Written by the 2B orchestrator (chat name "fable p2b meshclient and host glue", 2B session in worktree `lora-fable40-p2b-meshclient`) for the lora hub, local_257350c5. Copy this file into `docs/` on main as `docs/handoff-2026-10-17-fable40-2b-done-to-tag.md` when you next commit (I cannot commit to main from a worktree session).
+Written by the 2B orchestrator (chat name "fable p2b meshclient and host glue", 2B session in worktree `lora-fable40-p2b-meshclient`) for the lora hub, local_257350c5. Copy this file into `docs/` on main as `docs/archive/handoff-2026-10-17-fable40-2b-done-to-tag.md` when you next commit (I cannot commit to main from a worktree session).
 Report recipient for everything below: hub local_257350c5.
 
 ## Purpose
@@ -12,7 +12,7 @@ Report recipient for everything below: hub local_257350c5.
 - 2B merged into local main: `73ed567` "Merge fable-40 2B: MeshClient, PairingState, crew epoch" (`--no-ff`, second parent `ace2267`). Not verified by me: whether the hub reran `tools/check.sh` on `73ed567`, and whether main is pushed (origin/main was `eb6c745`, tag `0.3.0` is the newest tag).
 - 2B branch commits: `a863e31` step 0; `c90290d` round 1; `e3bbb35` round 2; `728367d` round 3 (demo port); `c4cc010` docs; `301d901`; `158a80c` exit-review fixes; `260758b`; `c52fc8a` crew epoch (I-7); `ef1875d`; `ace2267` I-8 (epoch on `.pairingChanged`). Worktree clean except the untracked `tools/ref_python/.venv` symlink (remove it before archiving; never add it).
 - 2B gate on `ace2267`: ALL CHECKS PASSED on the 2nd attempt (2043 tests x3, 0 warnings, vectors 1224, Python 294, field 34, secret scan 937 files 0 findings). The 1st attempt failed on the 2A flake below plus a secret-scan false positive in my own `decisions.md` text (fixed).
-- Crew epoch story (so you do not re-derive it): I-7 `c52fc8a` stamped `.delivery`/`.connectGuard`; an Opus-high review found the host rule left a gap; Natan chose "1A": `.pairingChanged(_, crewEpoch:)` is the switch point in stream order, `CrewEpochGate` is the tested host rule, the demo's pre-raise is gone. Docs: `docs/festy-integration.md` ("Crew epoch" bullet), `decisions.md` F40-2B-3 (REVISED), `docs/briefs/fable40-p2b-i8-epoch-on-pairing.md`. Re-check (Opus medium): no regressions. <!-- check-secrets: allow (a file path, not a key) -->
+- Crew epoch story (so you do not re-derive it): I-7 `c52fc8a` stamped `.delivery`/`.connectGuard`; an Opus-high review found the host rule left a gap; Natan chose "1A": `.pairingChanged(_, crewEpoch:)` is the switch point in stream order, `CrewEpochGate` is the tested host rule, the demo's pre-raise is gone. Docs: `docs/festy-integration.md` ("Crew epoch" bullet), `decisions.md` F40-2B-3 (REVISED), `docs/archive/briefs/fable40-p2b-i8-epoch-on-pairing.md`. Re-check (Opus medium): no regressions. <!-- check-secrets: allow (a file path, not a key) -->
 
 ## Open items, in order (each ends in a gate on the tree you commit)
 1. **Verify main.** `git log --oneline -3`, `tools/check.sh` on `73ed567` (or the current tip) in `~/lora_project`. Do not push yet.

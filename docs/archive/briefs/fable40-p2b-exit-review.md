@@ -1,6 +1,6 @@
 # fable-40 P2B: exit review brief (meshkit-code-reviewer)
 
-Review the code group 2B added or changed. Worktree (read only; do not edit anything outside your build folder): `/Users/natanzamanzadeh/lora_project/.claude/worktrees/lora-fable40-p2b-meshclient`, branch `lora-fable40-p2b-meshclient`, review range `eb6c745..HEAD`. Build folder for any confirming test run: `.build-review`. Read each named file once, then report. Design: `docs/briefs/fable40-p2b-design.md` (sections 2, 3, 5, 11, 12 matter most). Decisions already taken are in `decisions.md` (F40-2B-1 to 5): challenge them in a separate list, do not count them as findings.
+Review the code group 2B added or changed. Worktree (read only; do not edit anything outside your build folder): `/Users/natanzamanzadeh/lora_project/.claude/worktrees/lora-fable40-p2b-meshclient`, branch `lora-fable40-p2b-meshclient`, review range `eb6c745..HEAD`. Build folder for any confirming test run: `.build-review`. Read each named file once, then report. Design: `docs/archive/briefs/fable40-p2b-design.md` (sections 2, 3, 5, 11, 12 matter most). Decisions already taken are in `decisions.md` (F40-2B-1 to 5): challenge them in a separate list, do not count them as findings.
 
 ## Paths
 - `Sources/MeshKit/AppSupport/MeshClient.swift`, `MeshClientTypes.swift`

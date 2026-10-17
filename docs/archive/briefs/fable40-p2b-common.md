@@ -1,6 +1,6 @@
 # fable-40 P2B: rules for every implementer brief
 
-Read this first, then your own brief (`fable40-p2b-iN.md`), then the sections of `docs/briefs/fable40-p2b-design.md` your brief names. The design is approved; do not re-decide it. Questions and ambiguities go in your report.
+Read this first, then your own brief (`fable40-p2b-iN.md`), then the sections of `docs/archive/briefs/fable40-p2b-design.md` your brief names. The design is approved; do not re-decide it. Questions and ambiguities go in your report.
 
 ## Where you work
 - The ONLY checkout you may edit is the P2B worktree: `/Users/natanzamanzadeh/lora_project/.claude/worktrees/lora-fable40-p2b-meshclient` (branch `lora-fable40-p2b-meshclient`). Use absolute paths under it. Never edit `/Users/natanzamanzadeh/lora_project` itself (that is `main`, owned by the hub) or another worktree. The agent file's "/Users/natanzamanzadeh/lora_project" path means this worktree for you.

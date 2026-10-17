@@ -2,7 +2,7 @@
 
 ## Purpose
 - MeshKit gives festy_app off-grid crew texting and locations over Meshtastic LoRa. fable-40 Phase 2 reshapes MeshKit's API and adds `MeshClient` (tag `0.4.0`). This hub (local_257350c5, cleared, never replaced) merges the groups and runs the waves.
-- Plan: `docs/briefs/fable40-p2.md` (sections 4-6). 2B design: `docs/briefs/fable40-p2b-design.md` (Outline, section 9, section 12 + "Natan's answers").
+- Plan: `docs/briefs/fable40-p2.md` (sections 4-6). 2B design: `docs/archive/briefs/fable40-p2b-design.md` (Outline, section 9, section 12 + "Natan's answers").
 - Steering (Natan): wrap up existing work, real bugs only; parallelize where correct; fix a bug where it lives; always rebase on main before pushing to or merging into main (global hooks enforce).
 - This conversation's clear name: "lora hub chat 6, 2026-10-16".
 
@@ -14,7 +14,7 @@
 - ~/.claude/CLAUDE.md: other chats' edits, not mine; leave.
 
 ## Checks (copied)
-- 2A worktree gate after first rebase (`07e6d88`): all PASS except secret scan (4 findings in `docs/briefs/fable40-p2b-design.md` lines 158, 171, 220, 226: "32-byte base64 value next to a key word", file paths). Fixed by `a48d355`; scan rerun on rebased 2A: "895 tracked files, 0 finding(s)".
+- 2A worktree gate after first rebase (`07e6d88`): all PASS except secret scan (4 findings in `docs/archive/briefs/fable40-p2b-design.md` lines 158, 171, 220, 226: "32-byte base64 value next to a key word", file paths). Fixed by `a48d355`; scan rerun on rebased 2A: "895 tracked files, 0 finding(s)".
 - Main gate on `bd85956`: build PASS 0 warnings; iOS + demo builds PASS; xcodegen PASS; vectors 1224 PASS; Python 294 PASS; field report 34 PASS; secret scan PASS; **swift test FAIL**: run 1 "Executed 1920 tests, with 2 tests skipped and 0 failures", run 2 "Executed 1919 tests ... 0 failures", run 3 "Executed 1919 tests, with 2 tests skipped and 1 failure". Failure: `SessionConnectErrorTests.swift:92: testFailedConnectIsKeptUntilAConnectSucceeds : XCTAssertTrue failed - timed out waiting for a condition` (3.98 s). Logs `.build-check/logs/test-3.log`. (Run 1's extra test is `IntegrationSoakSweepTests.testThirtyPercentLossAggregateDeliveryRate`, apparently randomized selection; not investigated.)
 - Diagnosis (hub, not verified): new 2A test. Line 91 `clock.advance(byMs: 600_000)` can run before the session registers its reconnect sleep after `.waitingToReconnect`, so the sleep never fires and the wait for `.ready` times out (ManualClock race, T1 family). Test-only; production code not implicated.
 
@@ -33,8 +33,8 @@
 2. Placement: hub recommends group **2E** (unified location policy, `Sources/MeshKit/Location/*`) in Wave 2 alongside 2B (disjoint files); write a 2E brief from his revised table for approval. 2B Q1 (selector out of MeshClient) still stands either way; F40-2A-1/2 go to 2E/2B.
 
 ## Sessions (report recipient for all: this hub)
-- 2A local_89d26369 "(fable-40) P2A: API reshape": DONE, report received (handoff `docs/handoff-2026-10-16-p2a-final.md`, on main now). Archivable after main is pushed (worktree has the .venv symlink: delete first).
-- 2D local_ac63269c "(fable-40) P2D: store and simulator": DONE, report received (handoff `docs/handoff-2026-10-16-fable40-p2d.md` on its branch). Archivable after its merge is pushed.
+- 2A local_89d26369 "(fable-40) P2A: API reshape": DONE, report received (handoff `docs/archive/handoff-2026-10-16-p2a-final.md`, on main now). Archivable after main is pushed (worktree has the .venv symlink: delete first).
+- 2D local_ac63269c "(fable-40) P2D: store and simulator": DONE, report received (handoff `docs/archive/handoff-2026-10-16-fable40-p2d.md` on its branch). Archivable after its merge is pushed.
 - local_e9292e0d (festy bump) and local_4c0ee412 (rule fork): done; archivable on Natan's yes.
 
 ## Next hub chat (in order)

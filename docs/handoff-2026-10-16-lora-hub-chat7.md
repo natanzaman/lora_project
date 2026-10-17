@@ -2,7 +2,7 @@
 
 ## Purpose
 - MeshKit gives festy_app off-grid crew texting and locations over Meshtastic LoRa. fable-40 Phase 2 reshapes MeshKit's API and adds `MeshClient` (tag `0.4.0`). This hub (local_257350c5, cleared, never replaced) merges the groups and runs the waves.
-- Plan: `docs/briefs/fable40-p2.md` (sections 4-6). 2B design: `docs/briefs/fable40-p2b-design.md` (sections 9, 10, 12). Location policy draft: `docs/briefs/location-policy-draft.md`.
+- Plan: `docs/briefs/fable40-p2.md` (sections 4-6). 2B design: `docs/archive/briefs/fable40-p2b-design.md` (sections 9, 10, 12). Location policy draft: `docs/briefs/location-policy-draft.md`.
 - Steering (Natan): wrap up existing work, real bugs only; parallelize where correct; fix a bug where it lives; always rebase on main before pushing to or merging into main (global hooks enforce).
 - This conversation's clear name: "lora hub chat 7, 2026-10-16".
 

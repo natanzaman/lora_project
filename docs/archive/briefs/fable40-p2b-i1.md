@@ -1,6 +1,6 @@
 # P2B I-1: MeshClientRig and MeshClient
 
-Model: Opus, high. Build folder `.build-impl-1`. Rules: `docs/briefs/fable40-p2b-common.md` (read first). Design: `docs/briefs/fable40-p2b-design.md` sections 2 (all), 3 (only the `PairingState`/`PairingStateStore` types, already declared), 4 (the `NodeDiscovery` protocol, already declared), 7 (rig), 8 (MeshClient tests 1 to 15), 9 (dependencies on 2A, all hold).
+Model: Opus, high. Build folder `.build-impl-1`. Rules: `docs/archive/briefs/fable40-p2b-common.md` (read first). Design: `docs/archive/briefs/fable40-p2b-design.md` sections 2 (all), 3 (only the `PairingState`/`PairingStateStore` types, already declared), 4 (the `NodeDiscovery` protocol, already declared), 7 (rig), 8 (MeshClient tests 1 to 15), 9 (dependencies on 2A, all hold).
 
 ## Goal
 Build `MeshClient`, the phone-host facade, test first, on top of a rig that first pins today's hand wiring of Session + engine + executor.

@@ -1,6 +1,6 @@
 # P2B I-3: BLENodeDiscovery into MeshKit and `restored(central:) async`
 
-Model: Opus, high. Build folder `.build-impl-3`. Rules: `docs/briefs/fable40-p2b-common.md` (read first). Design: `docs/briefs/fable40-p2b-design.md` sections 4, 5, 8 "BLE" tests, section 10 I-3.
+Model: Opus, high. Build folder `.build-impl-3`. Rules: `docs/archive/briefs/fable40-p2b-common.md` (read first). Design: `docs/archive/briefs/fable40-p2b-design.md` sections 4, 5, 8 "BLE" tests, section 10 I-3.
 
 ## Goal
 Move the BLE discovery class into MeshKit with one central per process, and make `BLETransport.restored(central:)` async and testable.

@@ -1,6 +1,6 @@
 # Final Fable review of fable-40 (efedf11..94a4a43)
 
-Reviewer: Fable, read-only, 2026-10-17, from `docs/briefs/fable40-final-review-brief.md`. Nothing built or run.
+Reviewer: Fable, read-only, 2026-10-17, from `docs/archive/briefs/fable40-final-review-brief.md`. Nothing built or run.
 Summary: all 41 notes are at `main` as the status table and `decisions.md` say (37 done, #11/#14/#20/#27 dropped or "none" by decision, #41 a design item); no blocker and no data-loss path found in `MeshClient`, the delivery store migration or the position API.
 Findings: 0 blocker, 3 should-fix (one pre-existing reconnect bound that `MeshClient` now hands festy, two host-facing doc gaps), 4 minor.
 

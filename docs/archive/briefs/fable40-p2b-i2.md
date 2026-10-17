@@ -1,6 +1,6 @@
 # P2B I-2: lean pairing state
 
-Model: Opus, high (data-loss class: the on-disk `app-state.json` must not change). Build folder `.build-impl-2`. Rules: `docs/briefs/fable40-p2b-common.md` (read first). Design: `docs/briefs/fable40-p2b-design.md` section 3 (all), section 8 "Pairing state" tests, section 10 I-2, section 11 risks.
+Model: Opus, high (data-loss class: the on-disk `app-state.json` must not change). Build folder `.build-impl-2`. Rules: `docs/archive/briefs/fable40-p2b-common.md` (read first). Design: `docs/archive/briefs/fable40-p2b-design.md` section 3 (all), section 8 "Pairing state" tests, section 10 I-2, section 11 risks.
 
 ## Goal
 `PairingState` becomes `Codable` with a file store; the demo's `AppState` embeds it and keeps its exact JSON.

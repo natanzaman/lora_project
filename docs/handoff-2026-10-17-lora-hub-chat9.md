@@ -3,7 +3,7 @@
 ## Purpose
 - MeshKit gives festy_app off-grid crew texting and locations over Meshtastic LoRa. fable-40 Phase 2 (2A, 2D, 2B `MeshClient`, F40-2B-6, flake fix, final review docs pass) is fully merged on local main and ships as annotated tag `0.4.0`. This hub (local_257350c5, cleared, never replaced) is the one report recipient.
 - Steering: real bugs only; fix where the bug lives; rebase on main before push/merge (global hooks); do not touch `~/festy_app`.
-- To-tag plan: `docs/handoff-2026-10-17-fable40-2b-done-to-tag.md` items 7-8. Review: `docs/briefs/fable40-final-review.md`.
+- To-tag plan: `docs/archive/handoff-2026-10-17-fable40-2b-done-to-tag.md` items 7-8. Review: `docs/briefs/fable40-final-review.md`.
 - This conversation's clear name: "lora hub chat 9, 2026-10-17".
 
 ## Natan's decisions (word for word)
@@ -21,7 +21,7 @@
 - Archived: 2A local_89d26369, 2D local_ac63269c, festy bump local_e9292e0d. NOT archived (app refused): P2B local_45589f2e ("Keep computer awake" on), rule fork local_4c0ee412 (pinned). Told Natan to clear the hold / unpin or archive from the sidebar.
 
 ## Checks (copied)
-- Main gate 1 on `94a4a43`: swift build 0 warnings; "run 1: Executed 2050 tests, with 2 tests skipped and 0 failures", run 2 2049/0, run 3 2049/0; iOS, xcodegen, demo PASS; Python vectors 1224 PASS, Python unit 294 PASS; field report 34 PASS; FAIL only secret scan ("SECRET? docs/handoff-2026-10-17-fable40-2b-done-to-tag.md:15: 32-byte base64 value next to a key word", a file path), fixed `7d9a2ea`.
+- Main gate 1 on `94a4a43`: swift build 0 warnings; "run 1: Executed 2050 tests, with 2 tests skipped and 0 failures", run 2 2049/0, run 3 2049/0; iOS, xcodegen, demo PASS; Python vectors 1224 PASS, Python unit 294 PASS; field report 34 PASS; FAIL only secret scan ("SECRET? docs/archive/handoff-2026-10-17-fable40-2b-done-to-tag.md:15: 32-byte base64 value next to a key word", a file path), fixed `7d9a2ea`.
 - Main gate 2 (94a4a43 + 7d9a2ea): "ALL CHECKS PASSED"; swift test x3 2050/2049/2049, 0 failures; secret scan "941 tracked files, 0 finding(s)".
 - Docs pass (Sonnet implementer, worktree): `swift build --scratch-path .build-impl-1 -Xswiftc -warnings-as-errors` "Build complete!", `swift test --filter MeshClientTeardownTests` "Executed 13 tests, with 0 failures", check_secrets 0 findings. NO full gate yet on `5200df4` (docs, `///` comments and one test assertion changed since gate 2).
 - Flake implementer (Opus high): before 1 of 6 full serial runs failed, after 0 of 6 full serial + 10/10 alone.

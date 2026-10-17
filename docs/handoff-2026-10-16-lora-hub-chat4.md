@@ -15,7 +15,7 @@
 - festy, re-run by the hub on branch `d96b53f`: "Executed 260 tests, with 0 failures (0 unexpected)"; "** BUILD SUCCEEDED **"; tree clean. On the merge `214e9e9`, festy session's report: 260 tests 0 failures, BUILD SUCCEEDED.
 
 ## What changed
-- `docs/briefs/fable40-p2.md`: Phase 2 plan: Wave 1 = 2A session (two Opus high implementers: 2A-del and 2A-pos) + 2D session (store move Opus high, #15 Sonnet high) + a hub 2B design Agent (Opus high, read-only, writes `docs/briefs/fable40-p2b-design.md`); Wave 2 = 2B session; Wave 3 = final Fable review, tag 0.4.0, festy 0.4.0 phase. Every item and R1-R15 triaged. `DeliveryStore.swift` is shared by 2A (DeliverySnapshot only) and 2D (FileDeliveryStore only): merge 2A first.
+- `docs/briefs/fable40-p2.md`: Phase 2 plan: Wave 1 = 2A session (two Opus high implementers: 2A-del and 2A-pos) + 2D session (store move Opus high, #15 Sonnet high) + a hub 2B design Agent (Opus high, read-only, writes `docs/archive/briefs/fable40-p2b-design.md`); Wave 2 = 2B session; Wave 3 = final Fable review, tag 0.4.0, festy 0.4.0 phase. Every item and R1-R15 triaged. `DeliveryStore.swift` is shared by 2A (DeliverySnapshot only) and 2D (FileDeliveryStore only): merge 2A first.
 - `docs/festy-integration.md:67` re-receipt 60 s to 20 s (R2). lora `CLAUDE.md` working rule "Fix a bug where it lives".
 - Memory: `fix-where-bug-lives.md` + index line. Hub status note: side-session-notes/local_257350c5-.../status-local_257350c5-....md.
 

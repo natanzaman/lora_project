@@ -1,6 +1,6 @@
 # P2B I-4: scripted world in MeshKit/Simulation, plus F40-2A-2
 
-Model: Opus, high. Build folder `.build-impl-1` (the slot is free in round 2). Rules: `docs/briefs/fable40-p2b-common.md` (read first). Design: `docs/briefs/fable40-p2b-design.md` section 6, section 8 "World" tests, section 10 round 2.
+Model: Opus, high. Build folder `.build-impl-1` (the slot is free in round 2). Rules: `docs/archive/briefs/fable40-p2b-common.md` (read first). Design: `docs/archive/briefs/fable40-p2b-design.md` section 6, section 8 "World" tests, section 10 round 2.
 
 ## Part A: `SimulatedWorld`
 

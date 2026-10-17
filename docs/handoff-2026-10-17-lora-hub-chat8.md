@@ -2,7 +2,7 @@
 
 ## Purpose
 - MeshKit gives festy_app off-grid crew texting and locations over Meshtastic LoRa. fable-40 Phase 2 reshapes the API and adds `MeshClient`; it ships as annotated tag `0.4.0`. This hub (local_257350c5, cleared, never replaced) merges and runs the waves; it is the one report recipient.
-- Full to-tag plan: 2B's handoff `~/Library/Application Support/Claude/side-session-notes/local_257350c5-88a4-4ace-b175-6f245b315498/handoff-2026-10-17-fable40-2b-done-to-tag.md` (items 1-8; copy it into `docs/` as `docs/handoff-2026-10-17-fable40-2b-done-to-tag.md` with the next main commit). Plan: `docs/briefs/fable40-p2.md` section 4 (Wave 3).
+- Full to-tag plan: 2B's handoff `~/Library/Application Support/Claude/side-session-notes/local_257350c5-88a4-4ace-b175-6f245b315498/handoff-2026-10-17-fable40-2b-done-to-tag.md` (items 1-8; copy it into `docs/` as `docs/archive/handoff-2026-10-17-fable40-2b-done-to-tag.md` with the next main commit). Plan: `docs/briefs/fable40-p2.md` section 4 (Wave 3).
 - Steering: real bugs only; fix where the bug lives; rebase on main before push/merge (global hooks); do not touch `~/festy_app`.
 - This conversation's clear name: "lora hub chat 8, 2026-10-17".
 
@@ -16,7 +16,7 @@
 
 ## State
 - main `73ed567` local, tree clean except this file. Main gate: Natan ran `tools/check.sh` in his own shell (not the app terminal); hub never saw the result (2B saw build PASS, run 1 2044 tests 0 failures). Hub's own run was stopped to avoid two gates in one checkout. Treat main's gate as unverified; the final gate before push covers it.
-- Worktree A `.claude/worktrees/lora-fable40-session-connect-flake`, branch `lora-fable40-session-connect-flake` from 73ed567: Opus high meshkit-implementer (background agent of this chat) fixing `SessionConnectErrorTests.testFailedConnectIsKeptUntilAConnectSucceeds` (line ~95). Brief (untracked, commit with the fix): `docs/briefs/fable40-flake-session-connect.md` in that worktree. Checkpoint: `.build-impl-1/checkpoint.md` there. Not reported yet.
+- Worktree A `.claude/worktrees/lora-fable40-session-connect-flake`, branch `lora-fable40-session-connect-flake` from 73ed567: Opus high meshkit-implementer (background agent of this chat) fixing `SessionConnectErrorTests.testFailedConnectIsKeptUntilAConnectSucceeds` (line ~95). Brief (untracked, commit with the fix): `docs/archive/briefs/fable40-flake-session-connect.md` in that worktree. Checkpoint: `.build-impl-1/checkpoint.md` there. Not reported yet.
 - Worktree B `.claude/worktrees/lora-fable40-f40-2b6-stop-teardown`, branch `lora-fable40-f40-2b6-stop-teardown`: commits `9727c8f` (stop() waits for teardowns from unpair/setCrew/replacing pair; pre-start no-ops documented; brief committed) and `c1260f6` (review finding 1: startEngine tracked via beginInFlight/endInFlight). Opus high review of 9727c8f: 1 should-fix (fixed in c1260f6), late session.stop()/stopConnectGuard deferred in decisions.md F40-2B-6. Fix re-check of c1260f6 (Opus medium, background agent) running.
 - Branch B gate (c1260f6): swift build PASS 0 warnings; swift test x3 "Executed 2050 tests, with 2 tests skipped and 0 failures" / 2049 / 2049; iOS + demo builds PASS; xcodegen PASS; field report 34 PASS; secret scan PASS; FAIL only "Python venv missing at .../lora-fable40-f40-2b6-stop-teardown/tools/ref_python/.venv/bin/python" (worktree has no venv; main has one; the main gate covers it).
 - Hub status note: `.claude/notes/status-local_257350c5.md` (current).

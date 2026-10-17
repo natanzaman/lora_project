@@ -1,6 +1,6 @@
 # fable-40 P2B: brief I-7, crew epoch on MeshClient events (decision F40-2B-3, Natan 2026-10-17: "stamp it")
 
-Read `docs/briefs/fable40-p2b-common.md` first (absolute worktree path, rules, report format), then this. Build folder: `.build-impl-2`. Tests first.
+Read `docs/archive/briefs/fable40-p2b-common.md` first (absolute worktree path, rules, report format), then this. Build folder: `.build-impl-2`. Tests first.
 
 ## Why
 Events buffered in a host's `events()` stream when `setCrew` returns can still belong to the old crew; the host changes its crew data outside its event loop, so it needs to tell them apart. The demo gates by crew key id (`pumpCrewKeyId`, `MeshRuntime+Events.swift` ~33-60, `MeshRuntime.swift` 121 and 225), which fails on A→B→A and leave-and-rejoin A. A monotonic epoch fixes it for every host; festy then needs no gate.

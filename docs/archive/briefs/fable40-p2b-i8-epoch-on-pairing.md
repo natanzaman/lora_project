@@ -1,6 +1,6 @@
 # fable-40 P2B: brief I-8, crew epoch on `.pairingChanged` (review of c52fc8a; Natan 2026-10-17: "1A")
 
-Read `docs/briefs/fable40-p2b-common.md` first, then `fable40-p2b-i7-crew-epoch.md` (what exists), then this. Build folder: `.build-impl-2`. Tests first. Model: Opus high.
+Read `docs/archive/briefs/fable40-p2b-common.md` first, then `fable40-p2b-i7-crew-epoch.md` (what exists), then this. Build folder: `.build-impl-2`. Tests first. Model: Opus high.
 
 ## Why
 The exit review of the I-7 commit `c52fc8a` (Opus high, no contract, security or data-loss findings; the epoch bump and stamp capture inside `MeshClient` are correct) found a host-side gap. A host that follows the I-7 rule (`latestEpoch = max(snapshot, setCrew result, stamps)`) has `latestEpoch` at the old N for the whole `await setCrew`. The new engine, attached inside the same intent, can emit events stamped N+1 before `setCrew` returns. If the host clears the old crew's data after `setCrew` returns, it wipes the new crew's first events; if before, it applies buffered N events to the new crew. The demo avoids this only by pre-raising its gate to `client.crewEpoch + 1` before the call (`adopt`), which relies on an unpromised "exactly +1" and on no other crew action being queued (a plain `await client.crewEpoch` read is outside the client's intent queue).
