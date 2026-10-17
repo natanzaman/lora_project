@@ -113,12 +113,11 @@ final class MeshRuntime {
     /// failure gets the pairing wording, and the unpair that `pair()` does first does not show as
     /// "not paired".
     var pairAttempt: String?
-    /// Crew gate for the event pump: the key id of the crew the app holds now, and the one the
-    /// client's saved pairing names as of the last event the pump read. While they differ the pump
-    /// is still reading events from before a crew switch, and the old crew's texts and guard
-    /// results must not land on the new crew.
-    var activeCrewKeyId: UInt32?
-    var pumpCrewKeyId: UInt32?
+    /// Crew gate for the event pump (the host rule on `MeshClientEvent`): the newest crew epoch
+    /// known, from the snapshot, every `setCrew` result and every stamp read. A `.delivery` or
+    /// `.connectGuard` stamped below it is from before a crew switch (also A→B→A, or leaving and
+    /// rejoining A), and the old crew's texts and guard results must not land on the new crew.
+    var latestCrewEpoch = 0
     /// The node for which the "not configured" banner already offered Reconnect (decisions N23: once,
     /// before the node is blamed). Survives the reconnect that Reconnect does; cleared when the node
     /// or the crew changes.
@@ -220,9 +219,6 @@ final class MeshRuntime {
         await startEvents()
         // Before any engine exists, so its first flush already follows the stored choice.
         await client.setSendsReads(appState.sendReadReceipts)
-        activeCrewKeyId = invite?.crewKey.keyId
-        // The client loads exactly this pairing (`DemoPairingStore`).
-        pumpCrewKeyId = appState.pairing.crewKeyId
         let savedNode = appState.pairing.pairedPeripheralId
         if savedNode != nil { model.link = .connecting }
         #if DEBUG

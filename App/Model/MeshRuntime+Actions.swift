@@ -44,16 +44,26 @@ extension MeshRuntime {
             logStorage(.secrets, .save, error)
             return .failed(FailureExplainer.explain(error))
         }
+        // The client counts one epoch per crew change, so this switch makes `epochBefore + 1`.
+        let epochBefore = await client.crewEpoch
         self.invite = invite
         // From here the pump drops what the old crew's engine and guard still send (crew gate), so
-        // its data can go now, before the new crew's first text can arrive.
-        activeCrewKeyId = newKeyId
+        // its data can go now, before the new crew's first text can arrive. Raised before the switch,
+        // not from its result: the pump keeps reading while the client switches.
+        let gateBefore = latestCrewEpoch
+        latestCrewEpoch = max(latestCrewEpoch, epochBefore + 1)
         if let oldKeyId, oldKeyId != newKeyId { dropCrewData() }
         resetCrewNodeState()
         // The link stays up (decisions N22): the client takes the old crew's engine and guard off the
         // live session, removes the old crew's delivery file once the engine has saved, saves the
         // crew mirror and puts the new crew's engine and guard on.
-        await client.setCrew(invite)
+        let epoch = await client.setCrew(invite)
+        if epoch == epochBefore, latestCrewEpoch == epochBefore + 1 {
+            // Nothing changed (or the client stopped): the current crew's events are not stale.
+            latestCrewEpoch = max(gateBefore, epoch)
+        } else {
+            latestCrewEpoch = max(latestCrewEpoch, epoch)
+        }
         model.removeBanner(id: "crew.keyLost")
         reconnectOfferedFor = nil
         publishCrew()
@@ -67,8 +77,10 @@ extension MeshRuntime {
     func leaveCrew() async {
         log.record(.leftCrew)
         // Before the invite goes: the client stops the engine (it saves its queue), then removes the
-        // crew's delivery file and clears the crew mirror. The link stays up.
-        await client.setCrew(nil)
+        // crew's delivery file and clears the crew mirror. The link stays up. The old crew's events
+        // the pump reads after this are below the gate; its data goes below anyway.
+        let epoch = await client.setCrew(nil)
+        latestCrewEpoch = max(latestCrewEpoch, epoch)
         do {
             // P3-11: the node keeps its PIN when the app leaves, so the saved PINs stay on the phone.
             try await secrets.removeInvite()
@@ -78,7 +90,6 @@ extension MeshRuntime {
         }
         // The crew's texts go last, once the engine and the invite are gone. Also turns field-test
         // mode off: the second phone GPS stops with the crew.
-        activeCrewKeyId = nil
         dropCrewData()
         resetCrewNodeState()
         invite = nil

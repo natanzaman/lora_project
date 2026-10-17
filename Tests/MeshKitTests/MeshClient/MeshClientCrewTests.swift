@@ -13,7 +13,7 @@ final class MeshClientCrewTests: XCTestCase {
     private let crewB = MeshClientRig.crewB
 
     private func guardEvents(_ events: SessionCollector<MeshClientEvent>) -> [NodeConfigGuardEvent] {
-        events.items.compactMap { if case .connectGuard(let e) = $0 { return e } else { return nil } }
+        events.items.compactMap { if case .connectGuard(let e, _) = $0 { return e } else { return nil } }
     }
 
     // 5
@@ -75,7 +75,7 @@ final class MeshClientCrewTests: XCTestCase {
         XCTAssertFalse(rig.deliveryFileExists(crewA))
         // Nothing of the old engine after the switch (the new one may drop the old crew's packet).
         let after = events.items[(switchIndex + 1)...].compactMap { event -> DeliveryUpdate? in
-            if case .delivery(let u) = event { return u } else { return nil }
+            if case .delivery(let u, _) = event { return u } else { return nil }
         }
         let fromOld = after.filter { if case .dropped = $0 { return false } else { return true } }
         XCTAssertTrue(fromOld.isEmpty, "old engine's updates after the switch: \(fromOld)")

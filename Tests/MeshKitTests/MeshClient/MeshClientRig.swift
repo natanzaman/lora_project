@@ -329,7 +329,22 @@ extension SessionCollector where Element == MeshClientEvent {
     }
 
     var deliveries: [DeliveryUpdate] {
-        items.compactMap { if case .delivery(let u) = $0 { return u } else { return nil } }
+        items.compactMap { if case .delivery(let u, _) = $0 { return u } else { return nil } }
+    }
+
+    /// Every delivery update with the crew epoch it was stamped with.
+    var stampedDeliveries: [(update: DeliveryUpdate, crewEpoch: Int)] {
+        items.compactMap { if case .delivery(let u, let epoch) = $0 { return (u, epoch) } else { return nil } }
+    }
+
+    /// Every connect guard event with the crew epoch it was stamped with.
+    var stampedGuardEvents: [(event: NodeConfigGuardEvent, crewEpoch: Int)] {
+        items.compactMap { if case .connectGuard(let e, let epoch) = $0 { return (e, epoch) } else { return nil } }
+    }
+
+    /// The `crewEpoch` of the stream's opening snapshot.
+    var snapshotCrewEpoch: Int? {
+        items.lazy.compactMap { if case .snapshot(let s) = $0 { return s.crewEpoch } else { return nil } }.first
     }
 
     var failures: [MeshPairingFailure] {

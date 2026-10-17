@@ -69,6 +69,10 @@ public actor MeshClient {
     /// False when the stored pairing could not be read or is from a newer app: never save over it.
     private var pairingWritable = true
     private var crew: CrewInvite?
+    /// Bumped every time `crew` changes, never reset (not by `stop()` either): stamps the
+    /// `.delivery`/`.connectGuard` events of the engine and guard made in it, so a host can drop
+    /// an older crew's events still buffered after a switch, even when the switch came back to it.
+    public private(set) var crewEpoch = 0
     private var crewKeyLost = false
     /// Applied to every engine this client makes.
     private var sendsReads = true
@@ -167,8 +171,14 @@ public actor MeshClient {
     /// The crew changed (created, joined, left). The link stays up (decisions N22): the old crew's
     /// engine and guard come off the live session, its delivery file goes once the engine has
     /// saved, and the new crew's go on. The host asks about unfinished texts before calling this.
-    public func setCrew(_ invite: CrewInvite?) async {
-        await serially { await $0.setCrewNow(invite) }
+    ///
+    /// Returns `crewEpoch` after the switch (the current one when nothing changed, or the client is
+    /// stopped or not started). Events already in a stream may still be the old crew's: keep
+    /// `latestEpoch = max(snapshot.crewEpoch, setCrew's result, every stamp seen)` and drop a
+    /// `.delivery`/`.connectGuard` whose stamp is below it.
+    @discardableResult
+    public func setCrew(_ invite: CrewInvite?) async -> Int {
+        await serially(returning: { await $0.setCrewNow(invite) })
     }
 
     // MARK: Messaging
@@ -242,7 +252,7 @@ public actor MeshClient {
     public func snapshot() -> MeshClientSnapshot {
         MeshClientSnapshot(
             pairing: pairing, link: link, sessionState: context?.sessionState, myNode: context?.myNode,
-            nodes: nodes(), crewKeyLost: crewKeyLost)
+            nodes: nodes(), crewKeyLost: crewKeyLost, crewEpoch: crewEpoch)
     }
 
     /// The node table kept from the session's node events, sorted by node number.
@@ -269,6 +279,18 @@ public actor MeshClient {
     /// Runs `body` after every intent before it has finished.
     private func serially(_ body: @escaping @Sendable (MeshClient) async -> Void) async {
         await enqueue(body).value
+    }
+
+    /// `serially` with a result, taken inside the intent: a later intent may run before the caller
+    /// resumes, so reading actor state after the wait could see its effect.
+    private func serially<T: Sendable>(returning body: @escaping @Sendable (MeshClient) async -> T) async -> T {
+        let previous = intentTail
+        let task = Task { [self] () -> T in
+            await previous?.value
+            return await body(self)
+        }
+        intentTail = Task { _ = await task.value }
+        return await task.value
     }
 
     /// Queues `body` behind every intent so far and returns at once; for work the event pumps
@@ -304,6 +326,7 @@ public actor MeshClient {
 
     /// The invite is the truth for "which crew"; the pairing only mirrors its name and key id.
     private func reconcileCrew(_ invite: CrewInvite?) {
+        if crew != invite { crewEpoch += 1 }
         crew = invite
         if let invite {
             let keyId = invite.crewKey.keyId
@@ -384,27 +407,31 @@ public actor MeshClient {
         if context !== ctx { await ctx.session.stop() }
     }
 
-    private func setCrewNow(_ invite: CrewInvite?) async {
-        guard !stopped, started else { return }
+    /// Returns the crew epoch after the switch.
+    private func setCrewNow(_ invite: CrewInvite?) async -> Int {
+        guard !stopped, started else { return crewEpoch }
         let newKeyId = invite?.crewKey.keyId
-        if crew == invite, pairing.crewKeyId == newKeyId, pairing.crewName == invite?.crewName { return }
+        if crew == invite, pairing.crewKeyId == newKeyId, pairing.crewName == invite?.crewName { return crewEpoch }
         let oldKeyId = pairing.crewKeyId
         crewSwitches += 1
         // R1 order: the engine saves its queue when it stops, so it stops before its file goes.
         if let ctx = context { await detachCrew(ctx) }
-        guard !stopped else { return }
+        guard !stopped else { return crewEpoch }
         if let oldKeyId, oldKeyId != newKeyId { removeDeliveryFile(keyId: oldKeyId) }
         crew = invite
+        crewEpoch += 1
+        let epoch = crewEpoch
         crewKeyLost = false
         pairing.crewName = invite?.crewName
         pairing.crewKeyId = newKeyId
         persistPairing()
-        guard let ctx = context else { return }
+        guard let ctx = context else { return epoch }
         // The simulated node seals its friends' texts with the new crew from now on.
         discovery.crewChanged(id: ctx.nodeID, crew: invite?.crewKey)
         let engine = await attachCrew(ctx)
-        guard context === ctx else { return }
+        guard context === ctx else { return epoch }
         await startEngine(engine, ctx)
+        return epoch
     }
 
     // MARK: Context
@@ -459,6 +486,8 @@ public actor MeshClient {
         nextGeneration += 1
         let crewGen = nextGeneration
         let gen = ctx.generation
+        // Taken now, not at emit time: a later switch must not restamp this engine's events.
+        let epoch = crewEpoch
         ctx.engine = engine
         ctx.crewGeneration = crewGen
         await engine.setRetryLimits(retryLimits)
@@ -469,7 +498,7 @@ public actor MeshClient {
         guard isCurrent(ctx, crewGeneration: crewGen) else { return nil }
         ctx.crewTasks.append(spawn(received) { await $0.inbound($1, generation: gen, crewGeneration: crewGen) })
         ctx.crewTasks.append(spawn(updates) {
-            await $0.forward(.delivery($1), generation: gen, crewGeneration: crewGen)
+            await $0.forward(.delivery($1, crewEpoch: epoch), generation: gen, crewGeneration: crewGen)
         })
         let guardEvents = await ctx.executor.startConnectGuard(crewKey: crew.crewKey)
         guard isCurrent(ctx, crewGeneration: crewGen) else {
@@ -478,7 +507,7 @@ public actor MeshClient {
             return nil
         }
         ctx.crewTasks.append(spawn(guardEvents) {
-            await $0.forward(.connectGuard($1), generation: gen, crewGeneration: crewGen)
+            await $0.forward(.connectGuard($1, crewEpoch: epoch), generation: gen, crewGeneration: crewGen)
         })
         return engine
     }

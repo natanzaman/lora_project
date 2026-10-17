@@ -81,10 +81,12 @@ public struct MeshClientSnapshot: Sendable, Equatable {
     public var nodes: [MeshNode]
     /// `start(crew: nil)` while the saved pairing names a crew: the key is gone from this phone.
     public var crewKeyLost: Bool
+    /// `MeshClient.crewEpoch` now: where a host's `latestEpoch` starts (see `MeshClientEvent`).
+    public var crewEpoch: Int
 
     public init(
         pairing: PairingState = PairingState(), link: MeshClientLink = .notPaired, sessionState: SessionState? = nil,
-        myNode: MyNodeSummary? = nil, nodes: [MeshNode] = [], crewKeyLost: Bool = false
+        myNode: MyNodeSummary? = nil, nodes: [MeshNode] = [], crewKeyLost: Bool = false, crewEpoch: Int = 0
     ) {
         self.pairing = pairing
         self.link = link
@@ -92,6 +94,7 @@ public struct MeshClientSnapshot: Sendable, Equatable {
         self.myNode = myNode
         self.nodes = nodes
         self.crewKeyLost = crewKeyLost
+        self.crewEpoch = crewEpoch
     }
 }
 
@@ -123,6 +126,12 @@ public struct MeshPairingFailure: Sendable {
 /// Everything a host hears from a `MeshClient`, on one stream. The primitives' events of the
 /// current pairing pass through unchanged (one source's order is kept; sources are not ordered
 /// against each other), plus the client's own events.
+///
+/// `.delivery` and `.connectGuard` carry the `crewEpoch` their engine or guard was made in. Events
+/// still buffered in a stream when `setCrew` returns may be the old crew's, and a crew key id
+/// cannot tell A's old engine from A's new one (A→B→A, leave and rejoin). Host rule: keep
+/// `latestEpoch = max(snapshot.crewEpoch, setCrew's result, every stamp seen)`; drop a
+/// `.delivery`/`.connectGuard` whose stamp is below it.
 public enum MeshClientEvent: Sendable {
     /// First element of every `events()` stream.
     case snapshot(MeshClientSnapshot)
@@ -135,7 +144,7 @@ public enum MeshClientEvent: Sendable {
     case storageFailed(file: DiagnosticStorageFile, operation: DiagnosticStorageOperation, code: DiagnosticCode)
     case session(SessionEvent)
     case sender(PacketSenderEvent)
-    case delivery(DeliveryUpdate)
+    case delivery(DeliveryUpdate, crewEpoch: Int)
     case nodeConfig(NodeConfigStatus)
-    case connectGuard(NodeConfigGuardEvent)
+    case connectGuard(NodeConfigGuardEvent, crewEpoch: Int)
 }

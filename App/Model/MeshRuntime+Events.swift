@@ -22,17 +22,16 @@ extension MeshRuntime {
 
     func handle(clientEvent event: MeshClientEvent) async {
         switch event {
-        case .snapshot:
-            // Subscribed before `start`: the launch has loaded everything the snapshot could hold.
-            break
+        case .snapshot(let snapshot):
+            // Subscribed before `start`: the launch has loaded everything else the snapshot holds.
+            latestCrewEpoch = max(latestCrewEpoch, snapshot.crewEpoch)
         case .link(let link):
             await handle(link: link)
         case .pairingFailed(let failure):
             await handle(pairingFailure: failure)
-        case .pairingChanged(let pairing):
-            // `DemoPairingStore` puts it into `appState` (one writer); here only the crew gate learns
-            // which crew the events after it belong to.
-            pumpCrewKeyId = pairing.crewKeyId
+        case .pairingChanged:
+            // `DemoPairingStore` puts it into `appState` (one writer).
+            break
         case .crewKeyLost(let crewName):
             model.setBanner(Banner(
                 id: "crew.keyLost", kind: .error,
@@ -49,16 +48,22 @@ extension MeshRuntime {
         case .sender(let senderEvent):
             guard let ctx = await currentContext() else { return }
             handle(senderEvent: senderEvent, ctx)
-        case .delivery(let update):
-            guard pumpCrewKeyId == activeCrewKeyId else { return }
+        case .delivery(let update, let epoch):
+            guard acceptsCrewEpoch(epoch) else { return }
             handle(update)
         case .nodeConfig(let status):
             guard let ctx = await currentContext() else { return }
             await handle(executorStatus: status, ctx)
-        case .connectGuard(let guardEvent):
-            guard pumpCrewKeyId == activeCrewKeyId, let ctx = await currentContext() else { return }
+        case .connectGuard(let guardEvent, let epoch):
+            guard acceptsCrewEpoch(epoch), let ctx = await currentContext() else { return }
             await handle(guardEvent: guardEvent, ctx)
         }
+    }
+
+    /// The crew gate on a stamp: it raises `latestCrewEpoch`, and one below it is a crew left since.
+    func acceptsCrewEpoch(_ epoch: Int) -> Bool {
+        latestCrewEpoch = max(latestCrewEpoch, epoch)
+        return epoch >= latestCrewEpoch
     }
 
     /// The context of the client's current pairing, made from the session and executor the client
