@@ -241,3 +241,9 @@ Build folders `.build-impl-1` to `.build-impl-3`; at most three at once; no two 
 2. **Demo state file:** one file, `AppState` embedding `PairingState` with the same keys. Why: nothing on disk changes for either app, so there is no migration to get wrong. Alternative: a separate demo file with a one-time copy.
 3. **`restored(central:)`:** replace the sync form with the async one. Why: festy's only caller is the copy it deletes in its 0.4.0 phase; one form avoids silent overload changes. Alternative: keep both.
 4. **Crew-switch file removal in MeshKit:** the client removes the old crew's delivery file on a crew switch, as both apps do by hand today. Why: one tested place for an ordering bug (R1). Alternative: the host removes it after `setCrew` returns.
+
+### Natan's answers (2026-10-16, word for word)
+- 1: "wha tis the "meshclient" that the host builds it own of? what is the "loctaion selector"?" (asked what the terms mean; hub explained; recommendation stands until Natan confirms).
+- 2: "okay" (one file, `AppState` embeds `PairingState` under the same keys).
+- 3: "okay sounds optimal" (replace sync `restored(central:)` with the async form).
+- 4: "sounds good" (MeshClient removes the old crew's delivery file on a crew switch).
