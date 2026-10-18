@@ -193,24 +193,28 @@ Tag `0.5.0`. The version is 0.5.0 because the public API breaks; no persisted fo
 - Rule 7: the 60 s hold applies phone to radio only; the selector wakes exactly when it ends.
 - Rule 11: the policy is re-checked on every input change and every `LocationPolicy.recheckIntervalMs` (15 s).
 - Rule 12: a switch no longer clears the shown fix; `latest()` keeps the last fix, marked `.aging`, until the new source's first fix.
-- Rule 10: the radio's stamp is clamped (`NodePosition.myFixTimeMs(nowMs:)` also drops an own NodeDB seed older than 10 min; for my own live packet the GPS stamp decides alone however old, so a radio that lost lock indoors goes stale; my own packet with no stamp at all is nil).
+- Rule 10: the radio's stamp is clamped. Crew markers (`NodePosition.checkedFixTimeMs(nowMs:)`): a GPS stamp from 2023 on (`stampSanityEpochMs`) is trusted however old, so a crew radio that lost lock shows its real age, live and replayed alike; the 15 min lower bound covers only the send time. My own (`NodePosition.myFixTimeMs(nowMs:)` also drops an own NodeDB seed older than 10 min; for my own live packet a present GPS stamp decides alone in both directions: however old, so a radio that lost lock indoors goes stale, and a stamp ahead of the clamp makes it nil rather than letting the send time stand in; my own packet with no stamp at all is nil).
 - Rule 17: `MeshClient` writes the phone's clock to the radio after every handshake (`Session.init(..., setsRadioClock: Bool = false)`, `MeshClient` passes true; owed and sent once the link is ready again when a restart hold or a config re-read refused it). UNVERIFIED on hardware (whether firmware accepts it while it has GPS time).
 
 **New API:**
 - **`LocationPolicy`** (pure): `Condition`, `Inputs`, `unmet`, `decide`, `fixState`; statics `freshFixMs` 5 min, `maxAccuracyM` 60, `minPrecisionBits` 19, `switchHoldMs` 60 s, `lastSeenAfterMs` 15 min, `recheckIntervalMs` 15 s.
 - **`LocationFixState`** (`.live`, `.aging`, `.lastSeen`), **`ShownLocationFix`**, **`selector.shownFixChanges()`**. `.lastSeen` is after 15 min: draw it as "last seen <time>", never hide it (rule 15).
 - Setters on the selector: `setAllowed`, `setNodePaired`, `setCrewMatch`, `setNavigating`, `setPhoneDenied`.
-- `NodeLocationSource.init(..., clock:)`; `NodePosition.checkedFixTimeMs(nowMs:)` (rule 10 clamp for any node, for crew markers; the NodeDB copy has no lower bound, so an old crew position stays findable), `NodePosition.myFixTimeMs(nowMs:)` (adds the 10-min own-seed rule), and the tolerance statics. `trustedFixTimeMs` is unchanged.
+- `NodeLocationSource.init(..., clock:)`; `NodePosition.checkedFixTimeMs(nowMs:)` (rule 10 clamp for any node, for crew markers; the NodeDB copy has no lower bound, so an old crew position stays findable), `NodePosition.myFixTimeMs(nowMs:)` (adds the 10-min own-seed rule), and the tolerance statics (with `stampSanityEpochMs`). `trustedFixTimeMs` is unchanged.
 - **`LocationFix.precisionBits: UInt32?`** (new defaulted init parameter; `NodeLocationSource` fills it; rule 6 uses it before `accuracyM`).
 - `SimulatedNode.radioClockSets` (test hook for rule 17).
 
-**Fixes:** F40-FR-1 (the connect bound covers only a transport's first link; the known issue is gone; background reconnect UNVERIFIED on a device), F40-FR-6 (`.storageFailed(file: .deliveryQueue, operation: .load, code: "quarantined")` once, by the read that moved a stored queue aside), F40-FR-7 (replay stores the live packet's checked time, `checkedFixTimeMs` at arrival, as `fixTimeMs`).
+**Fixes:** F40-FR-1 (the connect bound covers only a transport's first link; the known issue is gone; background reconnect UNVERIFIED on a device), F40-FR-6 (`.storageFailed(file: .deliveryQueue, operation: .load, code: "quarantined")` once, by the read that moved a stored queue aside), F40-FR-7 (replay stores the live packet's checked time, `checkedFixTimeMs` at arrival, as `fixTimeMs`), RV-3 (a crew packet's old GPS stamp is trusted from `stampSanityEpochMs` on), RV-4 (an owed clock write whose retry meets a new restart hold is owed again, not dropped for the link), RV-5 (`fixState` of a fix without a time is `.live` or `.aging` by source, never "last seen 1970").
 
 **What festy must do in Task 2:**
-1. Pass its flag (`mesh.nodeIsPrimaryLocation`), crew match, navigating (arrow/finder open) and phone-denied state to the selector setters; drop `handoverDelayMs`.
-2. Delete `MyLocationPolicy` and `MyLocationDirector`'s switching; the selector owns it.
-3. Read `ShownLocationFix` from `latest()`/`shownFixChanges()` (adapt to the changed type).
-4. Use `NodePosition.checkedFixTimeMs(nowMs:)` for crew markers and label them "last seen <time>" after 15 min (`LocationPolicy.lastSeenAfterMs`); never hide an old position.
+
+festy builds its own `Session` (`App/Mesh/MeshRuntime.swift`), does not use `MeshClient`, and has no `LocationSourceSelector` yet (its own `MyLocationDirector`/`MyLocationPolicy` switch today), so it builds the selector rather than adapting one.
+
+0. Pass `setsRadioClock: true` to `Session.init(transport:clock:config:...)` (or adopt `MeshClient`, which passes it). Without it rule 17 never runs and rule 10 is the only guard against wrong radio stamps. Done criterion for Task 2.
+1. Build the selector from the session: `NodeLocationSource(positions: { await session.positions() }, myNodeNum: { await session.myNode()?.nodeNum }, clock:)` and `LocationSourceSelector.availability(from: session)`, as `App/Model/MeshRuntime+Events.swift` does. Wrap festy's `LocationManager` as the phone `LocationSource` (directly, or as a `PhoneLocationProvider` in `PhoneLocationSource(provider:)`): its fixes carry `source == .phone`, no `nodeNum`, and `fixTimeMs` always set, never 0. Pass its flag (`mesh.nodeIsPrimaryLocation`) as `allowed`, and push crew match, navigating (arrow/finder open), phone-denied and node-paired through the setters (`setAllowed`, `setCrewMatch`, `setNavigating`, `setPhoneDenied`, `setNodePaired`) on every change. Single use: build a new selector when the session changes.
+2. Replace `MyLocationDirector`'s switching with the selector and delete `MyLocationPolicy`; the selector owns the switching.
+3. Subscribe to `shownFixChanges()` (a `ShownLocationFix` with its `LocationFixState`) for the shown "my location", and to `myLocation()` where only the fixes are needed; `latest()` reads the current one.
+4. Use `NodePosition.checkedFixTimeMs(nowMs:)` for crew markers (API unchanged; a marker now shows the real age of an old GPS fix, not "just now") and label them "last seen <time>" after 15 min (`LocationPolicy.lastSeenAfterMs`); never hide an old position.
 5. Publish radio fixes with their +/- estimate (`accuracyM`), not -1 (`CrewModel.publishNodeFix`).
 
 Rule 6 follows the draft's "under 19 bits" wording at any latitude (exit review item 2); the 60 m check applies only to a fix without precision bits (a phone fix).

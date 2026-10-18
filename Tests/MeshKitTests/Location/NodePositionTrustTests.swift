@@ -7,6 +7,11 @@ final class NodePositionTrustTests: XCTestCase {
     private let past = NodePosition.stampPastToleranceMs
     private let future = NodePosition.stampFutureToleranceMs
     private let stored = NodePosition.storedFixMaxAgeMs
+    /// 2023-01-01T00:00:00Z, `NodePosition.stampSanityEpochMs`.
+    private let epoch: Int64 = 1_672_531_200_000
+    /// 2000-01-01T00:00:00Z: a radio clock that was never set.
+    private let y2000: Int64 = 946_684_800_000
+    private let twoHours: Int64 = 2 * 3_600_000
 
     private func position(
         fix: Int64 = 0, gps: Int64? = nil, arrival: Int64? = nil, origin: PositionOrigin = .packet
@@ -18,6 +23,7 @@ final class NodePositionTrustTests: XCTestCase {
         XCTAssertEqual(past, 15 * 60_000)
         XCTAssertEqual(future, 60_000)
         XCTAssertEqual(stored, 10 * 60_000)
+        XCTAssertEqual(NodePosition.stampSanityEpochMs, epoch)
     }
 
     func testRule10PacketTakesTheGpsStampFirst() {
@@ -29,7 +35,7 @@ final class NodePositionTrustTests: XCTestCase {
     func testRule10PacketFallsBackToTheNodeTimeThenTheArrival() {
         let badGps = position(fix: now - 1_000, gps: now + future + 1)
         XCTAssertEqual(badGps.checkedFixTimeMs(nowMs: now), now - 1_000)
-        let bothBad = position(fix: now + future + 1, gps: now - past - 1)
+        let bothBad = position(fix: now + future + 1, gps: y2000)
         XCTAssertEqual(bothBad.checkedFixTimeMs(nowMs: now), now, "the arrival of a live packet is now")
         let none = position(fix: 0, gps: nil, arrival: now - 5)
         XCTAssertEqual(none.checkedFixTimeMs(nowMs: now), now - 5)
@@ -41,9 +47,37 @@ final class NodePositionTrustTests: XCTestCase {
         XCTAssertEqual(position(fix: now + future + 1).checkedFixTimeMs(nowMs: now), now)
     }
 
-    func testRule10AStampMoreThanFifteenMinutesBeforeTheArrivalIsNotTrusted() {
+    func testRule10ASendTimeMoreThanFifteenMinutesBeforeTheArrivalIsNotTrusted() {
+        // The send time can be a slow node clock: without a usable GPS stamp it keeps the 15 min bound.
         XCTAssertEqual(position(fix: now - past).checkedFixTimeMs(nowMs: now), now - past)
         XCTAssertEqual(position(fix: now - past - 1).checkedFixTimeMs(nowMs: now), now)
+        XCTAssertEqual(position(fix: now - past - 1, gps: y2000).checkedFixTimeMs(nowMs: now), now)
+    }
+
+    // RV-3: a crew radio that lost lock two hours ago keeps sending that fix with a fresh send time.
+    func testRule10CrewPacketTrustsAnOldGpsStampHoweverOld() {
+        let p = position(fix: now - 1_000, gps: now - twoHours)
+        XCTAssertEqual(p.checkedFixTimeMs(nowMs: now), now - twoHours, "the marker shows its real age")
+        XCTAssertEqual(position(fix: 0, gps: now - twoHours).checkedFixTimeMs(nowMs: now), now - twoHours)
+    }
+
+    func testRule10CrewPacketSkipsAGpsStampBeforeTheSanityEpoch() {
+        // An earlier stamp is an unset clock: the send time, then the arrival, stand in as before.
+        XCTAssertEqual(position(fix: now - 1_000, gps: y2000).checkedFixTimeMs(nowMs: now), now - 1_000)
+        XCTAssertEqual(position(fix: 0, gps: y2000, arrival: now - 5).checkedFixTimeMs(nowMs: now), now - 5)
+        XCTAssertEqual(position(fix: now - 1_000, gps: epoch - 1).checkedFixTimeMs(nowMs: now), now - 1_000)
+        XCTAssertEqual(position(fix: now - 1_000, gps: epoch).checkedFixTimeMs(nowMs: now), epoch)
+    }
+
+    func testRule10CrewPacketAndItsReplayAgreeOnAnOldGpsStamp() {
+        let live = position(fix: now - 1_000, gps: now - twoHours, arrival: now - 1_000)
+        // The `.replayed` copy as `Session.positions(replayCurrent:)` builds it (F40-FR-7).
+        var replayed = live
+        if let checked = live.checkedFixTimeMs(nowMs: live.receivedAtMs), checked > 0 { replayed.fixTimeMs = checked }
+        replayed.origin = .replayed
+        let later = now + 30 * 60_000
+        XCTAssertEqual(live.checkedFixTimeMs(nowMs: later), now - twoHours)
+        XCTAssertEqual(replayed.checkedFixTimeMs(nowMs: later), live.checkedFixTimeMs(nowMs: later))
     }
 
     func testRule10UpperBoundUsesTheEarlierOfArrivalAndNow() {
@@ -113,9 +147,20 @@ final class NodePositionTrustTests: XCTestCase {
         let time = p.myFixTimeMs(nowMs: now)
         XCTAssertEqual(time, now - 20 * 60_000)
         XCTAssertLessThanOrEqual(time ?? Int64.min, now - LocationPolicy.freshFixMs)
-        XCTAssertEqual(p.checkedFixTimeMs(nowMs: now), now - 1_000, "crew markers keep the clamp")
+        XCTAssertEqual(p.checkedFixTimeMs(nowMs: now), now - 20 * 60_000, "crew markers agree (RV-3)")
         // A plausible GPS stamp still decides.
         XCTAssertEqual(position(fix: now - 1_000, gps: now - 2_000).myFixTimeMs(nowMs: now), now - 2_000)
+    }
+
+    func testRule10MyOwnLivePacketWithAFutureGpsStampIsNil() {
+        // The radio's RTC ran fast at fix time and was corrected later: the send time is plausible,
+        // the stamp is not. A present stamp decides alone, so the send time must not stand in as fresh.
+        let p = position(fix: now - 1_000, gps: now + 2 * 60_000, arrival: now)
+        XCTAssertNil(p.myFixTimeMs(nowMs: now))
+        XCTAssertEqual(p.checkedFixTimeMs(nowMs: now), now - 1_000, "crew markers keep the clamp")
+        // The upper bound itself is still accepted.
+        XCTAssertEqual(position(fix: now - 1_000, gps: now + future).myFixTimeMs(nowMs: now), now + future)
+        XCTAssertNil(position(fix: now - 1_000, gps: now + future + 1).myFixTimeMs(nowMs: now))
     }
 
     func testRule10MyOwnLivePacketWithoutAnyStampIsNil() {

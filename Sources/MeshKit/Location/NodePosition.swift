@@ -68,8 +68,15 @@ public struct NodePosition: Sendable, Equatable, Codable {
         }
     }
 
-    /// Rule 10: a live packet's stamp is trusted from this long before the packet arrived.
+    /// Rule 10: a live packet's send time (`fixTimeMs`) is trusted from this long before the packet
+    /// arrived: a node clock can run slow. Not its GPS stamp, which is the real fix time (see
+    /// `stampSanityEpochMs`).
     public static let stampPastToleranceMs: Int64 = 15 * 60_000
+    /// Rule 10: a live packet's GPS stamp from this time on (2023-01-01T00:00:00Z) is trusted however
+    /// old. Earlier than any MeshKit build, so an earlier stamp is an unset or garbage clock. Rule 17
+    /// sets every festy radio's clock and GPS time sets any radio with lock, so an old stamp above it is
+    /// a genuinely old fix (a radio that lost lock keeps sending it), not a slow clock.
+    public static let stampSanityEpochMs: Int64 = 1_672_531_200_000
     /// Rule 10: ... up to this long after the earlier of its arrival and now. A node clock without
     /// GPS lock may run ahead, and an old fix must not look fresh.
     public static let stampFutureToleranceMs: Int64 = 60_000
@@ -83,9 +90,10 @@ public struct NodePosition: Sendable, Equatable, Codable {
     ///
     /// No stamp may be later than `min(receivedAtMs, nowMs) + stampFutureToleranceMs` (an arrival of
     /// 0, unknown, counts as now).
-    /// - `.packet`: the GPS stamp if plausible, else the node time if plausible, else `receivedAtMs`
-    ///   (the arrival really is "now" for a live packet). Plausible also means no earlier than
-    ///   `receivedAtMs - stampPastToleranceMs`.
+    /// - `.packet`: the GPS stamp if no earlier than `stampSanityEpochMs`, however old (a crew marker
+    ///   then shows the real age, and agrees with the same packet once replayed); else the node time if
+    ///   no earlier than `receivedAtMs - stampPastToleranceMs` (the send time can be a slow clock); else
+    ///   `receivedAtMs` (the arrival really is "now" for a live packet).
     /// - `.nodeInfo`, `.replayed`: the node may have held it for hours, so there is no earlier bound
     ///   and `receivedAtMs` never stands in. The GPS stamp decides alone when present, else the node
     ///   time; nil when it is missing or later than the bound.
@@ -98,10 +106,9 @@ public struct NodePosition: Sendable, Equatable, Codable {
         let gps = gpsTimestampMs.flatMap { $0 > 0 ? $0 : nil }
         switch origin {
         case .packet:
+            if let gps, gps >= Self.stampSanityEpochMs, gps <= upper { return gps }
             let lower = arrival - Self.stampPastToleranceMs
-            func plausible(_ t: Int64) -> Bool { t > 0 && t >= lower && t <= upper }
-            if let gps, plausible(gps) { return gps }
-            if plausible(fixTimeMs) { return fixTimeMs }
+            if fixTimeMs > 0, fixTimeMs >= lower, fixTimeMs <= upper { return fixTimeMs }
             return arrival
         case .nodeInfo, .replayed:
             guard let stamp = gps ?? (fixTimeMs > 0 ? fixTimeMs : nil), stamp <= upper else { return nil }
@@ -111,10 +118,12 @@ public struct NodePosition: Sendable, Equatable, Codable {
 
     /// The time to use when this is my own node's position, as "my location" (rule 10 and festy's
     /// `MeshSeedPolicy`): `checkedFixTimeMs(nowMs:)`, except
-    /// - `.packet`: a GPS stamp no later than the upper bound decides alone, however old. A radio that
-    ///   lost lock keeps sending its last fix with a fresh send time; clamping its old stamp to the
-    ///   arrival would hold "my location" on the radio (rules 4, 10). A packet with no stamp at all
-    ///   (no GPS stamp, no node time) is nil: its arrival says nothing about when the fix was taken.
+    /// - `.packet`: a present GPS stamp decides alone, in both directions: no later than the upper
+    ///   bound it is the time however old, later than it the position is nil. A radio that lost lock
+    ///   keeps sending its last fix with a fresh send time; letting the send time or the arrival stand
+    ///   in for an old or future-dated stamp would hold "my location" on the radio (rules 4, 10).
+    ///   Without a GPS stamp it is `checkedFixTimeMs(nowMs:)` when the node sent a time, else nil: the
+    ///   arrival alone says nothing about when the fix was taken.
     /// - `.nodeInfo`, `.replayed`: must also be at most `storedFixMaxAgeMs` old, else nil.
     /// `NodeLocationSource` uses it.
     public func myFixTimeMs(nowMs: Int64) -> Int64? {
@@ -122,8 +131,8 @@ public struct NodePosition: Sendable, Equatable, Codable {
         case .packet:
             let arrival = receivedAtMs > 0 ? receivedAtMs : nowMs
             let upper = min(arrival, nowMs) + Self.stampFutureToleranceMs
-            if let gps = gpsTimestampMs, gps > 0, gps <= upper { return gps }
-            guard (gpsTimestampMs ?? 0) > 0 || fixTimeMs > 0 else { return nil }
+            if let gps = gpsTimestampMs, gps > 0 { return gps <= upper ? gps : nil }
+            guard fixTimeMs > 0 else { return nil }
             return checkedFixTimeMs(nowMs: nowMs)
         case .nodeInfo, .replayed:
             guard let time = checkedFixTimeMs(nowMs: nowMs) else { return nil }

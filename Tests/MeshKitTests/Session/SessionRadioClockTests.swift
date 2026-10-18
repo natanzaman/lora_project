@@ -165,6 +165,38 @@ final class SessionRadioClockTests: XCTestCase {
         await rig.stop()
     }
 
+    /// RV-4: the owed write's retry queues on the write lock and meets a restart hold set meanwhile
+    /// (a commit's write sets it before releasing the lock). It is owed again, not dropped for the link.
+    func testAnOwedWriteWhoseRetryMeetsANewRestartHoldGoesOutWhenItIsReleased() async throws {
+        let gate = SendGate()
+        let rig = await SessionRig.make(sendGate: gate, setsRadioClock: true)
+        await rig.session.holdSends(node: rig.ownNum)
+        await rig.startAndWaitReady()
+        await sessionAssertTrue(await rig.events.waitForLog("radio clock waits for the restart hold"))
+
+        // The discard reboot (exempt from the hold) holds the write lock while the retry queues.
+        gate.holdTextPackets()
+        let blocker = OutgoingPacket(
+            portNum: Int(PortNum.textMessageApp.rawValue), payload: Data([0xB0]), to: MeshKit.broadcastNode)
+        let parked = Task { try await rig.session.send(blocker, expectingNode: rig.ownNum, isDiscardReboot: true) }
+        await sessionWaitFor { gate.heldCount == 1 }
+        await rig.session.releaseSendHold()
+        await rig.settle()
+        await rig.session.holdSends(node: rig.ownNum)
+        gate.releaseAll()
+        _ = try await parked.value
+        await sessionWaitFor { rig.events.logs.filter { $0.contains("radio clock waits for the restart hold") }.count == 2 }
+        await rig.settle()
+        XCTAssertTrue(clockSets(rig.node.packetsReceived).isEmpty, "not while the hold is on")
+
+        await rig.session.releaseSendHold()
+        await sessionWaitFor { clockSets(rig.node.packetsReceived).count == 1 }
+        await rig.settle()
+        XCTAssertEqual(clockSets(rig.node.packetsReceived).count, 1)
+        XCTAssertFalse(rig.events.hasLog(containing: "radio clock not set"))
+        await rig.stop()
+    }
+
     func testOffByDefault() async throws {
         let rig = await SessionRig.make()
         await rig.startAndWaitReady()

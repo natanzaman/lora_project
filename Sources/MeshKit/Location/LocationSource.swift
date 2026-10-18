@@ -13,7 +13,8 @@ public struct LocationFix: Sendable, Equatable, Codable {
     public var lat: Double
     public var lng: Double
     public var altitudeM: Double?
-    /// Horizontal accuracy in metres, when the source knows it (the node does not report it).
+    /// Horizontal accuracy in metres, when the source knows it (for a node fix, `NodeLocationSource`
+    /// fills it from the node's coarse accuracy, `NodePosition.coarseAccuracyM`).
     public var accuracyM: Double?
     /// When the fix was taken, ms since epoch; the receive time when the source had no better.
     public var fixTimeMs: Int64

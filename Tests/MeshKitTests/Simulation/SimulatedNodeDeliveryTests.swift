@@ -118,6 +118,7 @@ final class SimulatedNodeDeliveryTests: XCTestCase {
         await rig.received.wait { $0.filter { $0.portNum == MeshKit.privateAppPort }.count >= 2 }
         for packet in rig.received.items { await engine.handleInbound(packet) }
 
+        await updates.wait { $0.contains { if case .record(.incomingText) = $0 { return true } else { return false } } }
         let texts = updates.items.compactMap { update -> IncomingText? in
             if case .record(.incomingText(let t)) = update { return t } else { return nil }
         }
