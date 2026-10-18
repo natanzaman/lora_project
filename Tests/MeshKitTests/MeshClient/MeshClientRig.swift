@@ -141,6 +141,8 @@ final class MeshClientRig: @unchecked Sendable {
     /// test adds its own entries.
     let deliveryLog = DeliveryOrderLog()
     private let ids = SessionIdSource()
+    /// On like `MeshClient`'s public init (rule 17): every new link sets the node's clock.
+    var setsRadioClock = true
 
     /// `scenario`: the node is configured for crew A by default.
     init(
@@ -190,7 +192,7 @@ final class MeshClientRig: @unchecked Sendable {
         let ids = ids
         return Session(
             transport: transport, clock: clock, config: SessionConfig(heartbeatIntervalMs: 0),
-            random: { 0.5 }, idSource: { ids.take() })
+            random: { 0.5 }, idSource: { ids.take() }, setsRadioClock: setsRadioClock)
     }
 
     func client(config: MeshClientConfig = MeshClientConfig()) -> MeshClient {

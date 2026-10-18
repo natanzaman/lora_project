@@ -115,7 +115,7 @@ public actor MeshClient {
         let sessionConfig = Self.forcingReconnect(config).session
         self.init(
             discovery: discovery, storage: storage, clock: clock, config: config,
-            makeSession: { Session(transport: $0, clock: clock, config: sessionConfig) })
+            makeSession: { Session(transport: $0, clock: clock, config: sessionConfig, setsRadioClock: true) })
     }
 
     /// Tests build their sessions themselves (scripted ids and jitter, no heartbeat), and may wrap

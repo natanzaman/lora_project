@@ -212,6 +212,13 @@ extension SimulatedNode {
 
     // MARK: Admin (AdminModule.cpp)
 
+    /// The UTC seconds of every `set_time_only` the phone wrote, oldest first (rule 17). The node
+    /// takes it and answers only with its QueueStatus; the simulation keeps its own clock.
+    public var radioClockSets: [UInt32] {
+        adminMessages.compactMap { if case .setTimeOnly(let secs)? = $0.payloadVariant { return secs } else { return nil } }
+    }
+
+
     /// A local admin message: QueueStatus, then the firmware's effect (MeshService sends a
     /// QueueStatus for every client packet, including ones to itself).
     private func acceptAdmin(_ p: MeshPacket, data: DataMessage, status: MockTransport.Reply) -> [MockTransport.Reply] {
