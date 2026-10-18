@@ -11,6 +11,7 @@
 - Rule 17 (radio clock) + rule 10: "I'm okay with doing both." Then, on keeping rule 10 for now and deleting it if phone tests show stamps are always GPS time: "all of that sounds pretty good".
 - Fable review and triage: "add a Fable review after task one ... anything that's labeled as should fix probably should just be automatically fixed as long as it's not a real like policy question or something like that, that really I should go over. Otherwise, just do them. And then the not so should fixes or the nits, like give them back to me. We'll review them before we, we should fix them or not. And then ... if we're good, we'll go on to ... making the tag and then moving it to Festi. But only task one, once task one is ... fully complete. And then we'll go to the next task from there."
 - Accepted the other recommendations in the draft ("all of these sound pretty good").
+- Layout, models, Fable: one hub + one session per task with subagents; the Task 1 model table (now in the plan's "Session" section); Fable review after Task 1 and after Task 2 (not per step); Haiku for long commands. Natan: "if some of them can be done with Sonnet without, you know, losing anything. And I think, I think that's good." 
 - Still standing from chat 10: festy goes 0.3.0 → 0.4.1 directly; 0.4.1 vs 0.5.0 rule in the plan.
 
 ## Commits (all on main, all pushed)
@@ -34,8 +35,7 @@
 
 ## Decisions needed from Natan
 1. Say the location policy draft is ready (Status `ready`). Blocks Task 1.
-2. Hub layout. Recommendation: **one hub (this one) + one session per task**, each session using subagents for its work. Why: one report recipient and one place that merges, gates, pushes and tags; ~USD 0.9 per extra hub start avoided; the hub stays small by clearing between tasks; matches the global rule "a project hub stays one session across the plan". Hub-per-task would need hub-to-hub handoffs and split who owns main.
-3. Archive the rules fork (local_4c0ee412) from the sidebar (still open from chat 10).
+2. Archive the rules fork (local_4c0ee412) from the sidebar (still open from chat 10).
 
 ## Next hub chat (in order)
 1. Read this file and `docs/briefs/release-0.4.1-plan.md`.

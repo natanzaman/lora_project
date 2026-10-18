@@ -2,6 +2,8 @@
 
 Written by lora hub chat 9, 2026-10-17. Status: **plan, not started.** Report recipient for every task: the lora hub, local_257350c5.
 
+Layout (Natan, 2026-10-17): one hub (local_257350c5) and one session per task; each session uses subagents for its work. Fable reviews: once after Task 1 (before the tag) and once after Task 2, not per step (each review starts with an empty cache, so per-step reviews repeat the start-up cost and miss cross-step interactions).
+
 ## Purpose
 festy_app gets crew texting and locations from MeshKit. 0.4.0 (fable-40 Phase 2) is tagged. Next, in Natan's order (2026-10-17): (1) MeshKit 0.4.1 with the unified location policy (2E) and the fixes that belong with it; (2) festy adopts that release; (3) the phone tests. Steering: real bugs only, fix where the bug lives (MeshKit bugs in MeshKit), rebase on main before push or merge, the hub merges, gates, pushes and tags.
 
@@ -35,7 +37,22 @@ MeshKit is pre-1.0 and has bumped the minor version for breaking changes (0.3.0 
 
 ### Session
 - "(fable-40) P2E: unified location policy (0.4.1)", worktree branch/name `lora-fable40-p2e-location-policy`, from main.
-- Orchestrator Opus medium; implementer Opus high (state machine for what the map shows; FR-1 is transport lifecycle); exit review Opus high (`meshkit-code-reviewer`) from the brief + diff; fix re-check for serious findings.
+- Models (Natan, 2026-10-17: "if some of them can be done with Sonnet without, you know, losing anything ... that's good"):
+
+| Part | Model, effort | Why |
+|---|---|---|
+| P2E brief and outline | Hub (Opus high) | Judgment; hub has the context |
+| Orchestrator | Opus medium | Splits and coordinates; little design |
+| Location policy + selector (rules 1–17, what the map shows) | Opus high implementer | State machine |
+| F40-FR-1 reconnect bound | Opus high implementer | Transport lifecycle |
+| Radio clock on connect (rule 17) | Opus medium implementer | Small connect-path glue; order vs the handshake matters |
+| F40-FR-6, F40-FR-7, parallel flake (one batch) | Sonnet medium implementer | Small, fully specified; one run, not three |
+| Docs (festy-integration 0.4.1, decisions.md) | Sonnet medium | Written from the diff |
+| `tools/check.sh`, soak runs, waits, failed-log reading | Haiku (`waiter`, `meshkit-verifier`) | Mechanical; keeps long output out of Opus |
+| Exit review | Opus high `meshkit-code-reviewer`, fresh context, brief + diff | Standing rule |
+| Fix re-check | Opus medium `meshkit-code-reviewer` | Small diff |
+
+- Commands: a command with long output or a long wait (the gate, soak runs, builds) goes to Haiku, which returns only the result lines. A short command (git status, a grep, one quick test) stays in the agent that needs it: a Haiku agent start costs more than the call, and implementers run their own tests because they need the failures to fix them.
 - Done: `tools/check.sh` ALL CHECKS PASSED on the branch rebased on main; review findings fixed; handoff; one report to the hub. Hub: merge `--no-ff`, gate, push. **No tag yet**: the Fable review below comes first.
 
 ### Fable review (after the merge, before the tag)
@@ -49,6 +66,7 @@ Natan, 2026-10-17: "add a Fable review after task one".
 
 ## Task 2: festy adopts the new release (festy_app)
 Kickoff: `docs/briefs/festy-adopt-0.4.1-kickoff.md` (retargeted to 0.4.1: one jump from festy's 0.3.0 pin, includes the 0.4.0 breaking changes plus 0.4.1, and festy then deletes its own `MyLocationDirector` policy in favour of the MeshKit one). Starts after Task 1's tag (Fable review done, Natan's go).
+- Fable review after Task 2 too (Natan, 2026-10-17): read-only, Fable high, scoped to festy's adoption diff (crew switching, pairing storage, location wiring: where the fable-40 review found FR-2/FR-3). Same triage as Task 1. Task 3 starts only after it.
 
 ## Task 3: phone tests (Natan, with a hub or test chat)
 After Task 2 builds on a phone. Checklist to write then, from: festy invite/PIN after the store swap; receipt `want_ack` under load; coarse accuracy vs firmware; real BLE state restore; background reconnect after a same-launch pairing (F40-FR-1, now fixed: verify); the 2E policy on the map (switch hold, aging marker, "last seen" after 15 min, arrow/finder → phone); whether the radio sends its own position on every 120 s fix; whether position timestamps are always GPS time (decides whether rule 10 can go); whether firmware accepts the phone's time (rule 17) while it has GPS time. Hardware steps as a numbered list; never print invites or PINs; never confirm an SOS.
