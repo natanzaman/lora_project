@@ -823,9 +823,11 @@ public actor MeshClient {
         guard let keyId = pairing.crewKeyId else { return [] }
         do {
             let url = storage.deliveryURL(keyId)
+            let asideBefore = Self.quarantinedCopies(of: url)
             if let snapshot = try await FileDeliveryStore(url: url, clock: clock).load() { return snapshot.outbound }
-            // A corrupt file was just moved aside and reads as empty: say so (FR-6).
-            if AtomicJSONFile(url: url, clock: clock).hasQuarantinedFile() {
+            // A corrupt file was just moved aside by this read and reads as empty: say so, once (FR-6).
+            // A copy kept from an earlier read is not news.
+            if !Self.quarantinedCopies(of: url).subtracting(asideBefore).isEmpty {
                 emit(.storageFailed(file: .deliveryQueue, operation: .load, code: DiagnosticCode("quarantined")))
             }
             return []
@@ -841,10 +843,15 @@ public actor MeshClient {
         let manager = FileManager.default
         try? manager.removeItem(at: url)
         let directory = url.deletingLastPathComponent()
-        let prefix = url.lastPathComponent + ".corrupt-"
-        guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return }
-        for name in names where name.hasPrefix(prefix) {
+        for name in Self.quarantinedCopies(of: url) {
             try? manager.removeItem(at: directory.appendingPathComponent(name))
         }
+    }
+
+    /// The names of the moved-aside corrupt copies of `url` (`AtomicJSONFile.quarantine()`).
+    private static func quarantinedCopies(of url: URL) -> Set<String> {
+        let prefix = url.lastPathComponent + ".corrupt-"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? []
+        return Set(names.filter { $0.hasPrefix(prefix) })
     }
 }

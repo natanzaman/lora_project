@@ -142,6 +142,29 @@ final class SessionRadioClockTests: XCTestCase {
         await rig.stop()
     }
 
+    /// A config re-read leaves `.ready`, which drops a timed hold: the owed write is tried while the
+    /// re-read runs, refused `notReady`, and must still go out once the re-read completes.
+    func testAWriteOwedToATimedHoldSurvivesTheConfigReReadThatDropsTheHold() async throws {
+        let rig = await SessionRig.make(setsRadioClock: true)
+        await rig.session.holdSends(node: rig.ownNum)
+        await rig.startAndWaitReady()
+        await sessionAssertTrue(await rig.events.waitForLog("radio clock waits for the restart hold"))
+        await rig.session.holdSends(node: rig.ownNum, untilMs: rig.clock.nowMs() + 3_000)
+        rig.node.neverComplete = true
+        try await rig.session.refreshConfig()
+        await sessionAssertTrue(await rig.waitForHandshakes(2))
+        await rig.settle()
+        XCTAssertTrue(clockSets(rig.node.packetsReceived).isEmpty, "not while the re-read runs")
+
+        let nonce = try sessionUnwrap(rig.wantConfigNonces.last)
+        rig.emit([.fromRadio(Fixtures.configComplete(nonce: nonce))])
+        await sessionWaitFor { clockSets(rig.node.packetsReceived).count == 1 }
+        await rig.settle()
+        XCTAssertEqual(clockSets(rig.node.packetsReceived).count, 1)
+        XCTAssertFalse(rig.events.hasLog(containing: "radio clock not set"))
+        await rig.stop()
+    }
+
     func testOffByDefault() async throws {
         let rig = await SessionRig.make()
         await rig.startAndWaitReady()

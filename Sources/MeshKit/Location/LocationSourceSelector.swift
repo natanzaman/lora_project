@@ -256,12 +256,14 @@ public actor LocationSourceSelector {
         let thisRun = run
         holdWakeTask = Task { [weak self] in
             do { try await clock.sleep(untilMs: deadline) } catch { return }
-            await self?.holdEnded(run: thisRun)
+            await self?.holdEnded(run: thisRun, deadline: deadline)
         }
     }
 
-    private func holdEnded(run thisRun: Int) async {
-        guard run == thisRun else { return }
+    private func holdEnded(run thisRun: Int, deadline: Int64) async {
+        // A wake that fired after it was cancelled or replaced (a newer switch armed its own) does
+        // nothing: clearing here would drop the newer wake's task, which `stop()` could then not cancel.
+        guard run == thisRun, holdWakeMs == deadline else { return }
         holdWakeTask = nil
         holdWakeMs = nil
         await recheck(run: thisRun)
@@ -325,7 +327,8 @@ public actor LocationSourceSelector {
             phoneRunning = true
             await phone.start()
         }
-        guard started else { return }
+        // After an abandoned switch to the radio the phone was already active: nothing changed.
+        guard started, currentActive != .phone else { return }
         currentActive = .phone
         activeOutput.yield(.phone)
     }

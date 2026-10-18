@@ -318,6 +318,32 @@ final class LocationSourceSelectorTests: XCTestCase {
         XCTAssertEqual(active, .phone)
     }
 
+    func testRule04AnOldGpsStampOnALivePacketKeepsThePhone() async {
+        // The real node source: my radio sends its last fix (lost lock indoors) with a fresh send time.
+        let clock = ManualClock()
+        let feed = LocationPositionFeed(myNodeNum: 7)
+        let node = feed.makeSource(clock: clock)
+        let phone = LocationFakeSource(kind: .phone, tracker: LocationRunTracker())
+        let availability = AvailabilityFeed()
+        let selector = LocationSourceSelector(
+            node: node, phone: phone, nodeAvailability: availability.stream, clock: clock)
+        let nodeOut = LocationCollector(await node.fixes())
+        await selector.start()
+        availability.yield(true)
+        let handled = await eventually { availability.handledAll }
+        XCTAssertTrue(handled)
+        let now = clock.nowMs()
+        feed.emit(locationPosition(7, fixTimeMs: now - 1_000, receivedAtMs: now, gpsTimestampMs: now - 20 * 60_000))
+        let emitted = await eventually { nodeOut.items.count == 1 }
+        XCTAssertTrue(emitted)
+        XCTAssertEqual(nodeOut.items.first?.fixTimeMs, now - 20 * 60_000)
+        for _ in 0..<100 { await Task.yield() }
+        let active = await selector.active()
+        XCTAssertEqual(active, .phone, "an old GPS fix moved my location to the radio")
+        XCTAssertEqual(phone.calls, ["start"])
+        await selector.stop()
+    }
+
     func testRule14PhoneDeniedLetsTheRadioFeedWithTheArrowOpen() async {
         let rig = Rig(navigating: true, phoneDenied: true)
         await rig.startOnNode()
@@ -632,6 +658,81 @@ final class LocationSourceSelectorTests: XCTestCase {
         XCTAssertEqual(changes.items, [.none, .phone])
     }
 
+    func testAnAbandonedSwitchToTheRadioDoesNotRepeatThePhone() async {
+        let rig = Rig()
+        let changes = LocationCollector(await rig.selector.activeChanges())
+        await rig.startOnPhone()
+        rig.phone.closeStopGate()
+        rig.availability.yield(true)
+        await rig.waitHandled()
+        rig.node.emit(rig.nodeFix())
+        let parked = await eventually { rig.phone.stopIsWaiting }
+        XCTAssertTrue(parked)
+        // Back to the phone while its GPS stops: the switch to the radio is abandoned.
+        await rig.selector.setAllowed(false)
+        rig.phone.openStopGate()
+        let restarted = await eventually { rig.phone.calls == ["start", "stop", "start"] }
+        XCTAssertTrue(restarted, "got \(rig.phone.calls)")
+        await rig.settle()
+        let active = await rig.selector.active()
+        XCTAssertEqual(active, .phone)
+        XCTAssertEqual(changes.items, [.none, .phone], "the phone never stopped feeding")
+        rig.assertNoRedundantCalls()
+    }
+
+    /// The hold's wake for an older switch fires, but runs only after a newer switch armed its own:
+    /// it must not drop the newer wake, which `stop()` then could not cancel.
+    func testASupersededHoldWakeKeepsTheNewerOne() async {
+        let manual = ManualClock()
+        let clock = LatchedWakeClock(manual)
+        let node = LocationFakeSource(kind: .node, tracker: LocationRunTracker())
+        let phone = LocationFakeSource(kind: .phone, tracker: LocationRunTracker())
+        let availability = AvailabilityFeed()
+        let selector = LocationSourceSelector(
+            node: node, phone: phone, nodeAvailability: availability.stream, clock: clock)
+        func waitActive(_ expected: Active) async {
+            let ok = await eventually { await selector.active() == expected }
+            XCTAssertTrue(ok, "never \(expected)")
+        }
+        func connect(_ value: Bool) async {
+            availability.yield(value)
+            let ok = await eventually { availability.handledAll }
+            XCTAssertTrue(ok)
+        }
+        await selector.start()
+        await connect(true)
+        node.emit(LocationFix(lat: 1, lng: 2, fixTimeMs: manual.nowMs(), source: .node, nodeNum: 7))
+        await waitActive(.node)
+        let t0 = manual.nowMs()
+        await connect(false)
+        await waitActive(.phone)  // switched at t0
+        let first = t0 + LocationPolicy.switchHoldMs
+        clock.latch(deadline: first)
+        await connect(true)  // held until `first`: its wake is armed
+        let armed = await manual.waitForSleeper(at: first)
+        XCTAssertTrue(armed)
+        for _ in 0..<4 {  // the re-check timer's ticks, the last one at `first`
+            let parked = await manual.waitForSleepers(2)
+            XCTAssertTrue(parked)
+            await manual.advance(byMs: LocationPolicy.recheckIntervalMs)
+        }
+        await waitActive(.node)  // the tick at `first` switched; the wake is parked past its sleep
+        let woke = await eventually { clock.isLatched }
+        XCTAssertTrue(woke)
+        await connect(false)
+        await waitActive(.phone)  // switched at `first`
+        await connect(true)
+        let second = first + LocationPolicy.switchHoldMs
+        let rearmed = await manual.waitForSleeper(at: second)
+        XCTAssertTrue(rearmed)
+
+        clock.releaseLatch()  // the old wake now reaches the selector
+        for _ in 0..<100 { await Task.yield() }
+        _ = await selector.active()
+        await selector.stop()
+        XCTAssertEqual(manual.sleeperCount, 0, "a hold wake outlived stop()")
+    }
+
     func testLateActiveChangesSubscriberStartsAtCurrentValue() async {
         let rig = Rig()
         await rig.startOnNode()
@@ -725,5 +826,50 @@ private final class LocationFakeSender: PacketSender, @unchecked Sendable {
         if case .state(let s) = event { state = s }
         lock.unlock()
         fanOut.yield(event)
+    }
+}
+
+/// A `ManualClock` whose sleep until one chosen deadline, once woken, waits for `releaseLatch()`
+/// before it returns, ignoring cancellation then: a timer that fired but has not acted yet.
+private final class LatchedWakeClock: MeshClock, @unchecked Sendable {
+    private let inner: ManualClock
+    private let lock = NSLock()
+    private var deadline: Int64?
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    init(_ inner: ManualClock) { self.inner = inner }
+
+    func nowMs() -> Int64 { inner.nowMs() }
+
+    func sleep(forMs ms: Int64) async throws { try await inner.sleep(forMs: ms) }
+
+    func sleep(untilMs deadline: Int64) async throws {
+        try await inner.sleep(untilMs: deadline)
+        guard lock.withLock({ self.deadline == deadline }) else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumeNow = lock.withLock { () -> Bool in
+                if released { return true }
+                waiter = continuation
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+
+    func latch(deadline: Int64) {
+        lock.withLock { self.deadline = deadline }
+    }
+
+    /// A sleep is parked at the latch.
+    var isLatched: Bool { lock.withLock { waiter != nil } }
+
+    func releaseLatch() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            defer { waiter = nil }
+            return waiter
+        }
+        continuation?.resume()
     }
 }

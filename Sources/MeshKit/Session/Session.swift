@@ -377,9 +377,11 @@ public actor Session: PacketSender {
             replay = ordered.compactMap { node in
                 guard var position = node.position else { return nil }
                 // A live packet's receive time was "now"; `.replayed` has no such fallback, so a
-                // packet without a node time keeps the trusted time it had as its fix time.
-                if position.origin == .packet, position.fixTimeMs <= 0, let trusted = position.trustedFixTimeMs {
-                    position.fixTimeMs = trusted
+                // packet keeps the rule 10 time it had when it arrived as its fix time: a stamp
+                // clamped to the arrival then (none, or implausible) must not read "last seen" now.
+                if position.origin == .packet, let checked = position.checkedFixTimeMs(nowMs: position.receivedAtMs),
+                   checked > 0 {
+                    position.fixTimeMs = checked
                 }
                 position.origin = .replayed
                 return position
@@ -829,6 +831,8 @@ public actor Session: PacketSender {
         // must not sit until the next QueueStatus or their timeout.
         wakeSlotWaiters()
         scheduleRadioClock(myNodeNum: myNum)
+        // A write owed on this link (refused while a re-read ran) goes now, unless a hold still keeps it.
+        resumeOwedRadioClock()
     }
 
     /// The node restarted but the link stayed up: everything we knew about its
@@ -858,7 +862,13 @@ public actor Session: PacketSender {
     /// `set_time_only` to our own node, like `NodeConfigExecutor`'s admin writes (spec 13.4: a local
     /// client needs no session passkey). Best effort: a failure is logged and the link carries on.
     /// The restart hold (a commit's reboot) is usually still on when the link comes back: then the
-    /// write waits for the hold to end on this link and is tried once more (`isRetry`).
+    /// write waits for the hold to end on this link and is tried once more (`isRetry`). Refused
+    /// `notReady` on the same link (a config re-read is running), it waits for the re-read to complete.
+    ///
+    /// It does not wait for an open `NodeConfigExecutor` transaction (between its begin and commit
+    /// edit): the session does not know one is open, only the restart hold after the commit. The
+    /// write is its own admin message and changes no setting. UNVERIFIED on hardware whether the
+    /// firmware applies it inside an open edit.
     private func sendRadioClock(epoch: Int, node: UInt32, isRetry: Bool = false) async {
         guard epoch == linkEpoch else { return }
         var admin = AdminMessage()
@@ -871,6 +881,14 @@ public actor Session: PacketSender {
         } catch {
             if !isRetry, epoch == linkEpoch, case PacketSendError.nodeRestarting? = error as? PacketSendError {
                 log("radio clock waits for the restart hold")
+                radioClockOwedEpoch = epoch
+                resumeOwedRadioClock()
+                return
+            }
+            // Same link, not ready: a config re-read (`refreshConfig`) is running, or leaving `.ready`
+            // for it dropped a timed hold just as this was tried. Its completion sends it.
+            if epoch == linkEpoch, case PacketSendError.notReady? = error as? PacketSendError {
+                log("radio clock waits for the config re-read")
                 radioClockOwedEpoch = epoch
                 resumeOwedRadioClock()
                 return

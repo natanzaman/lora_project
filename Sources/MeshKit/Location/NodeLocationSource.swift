@@ -78,7 +78,8 @@ public actor NodeLocationSource: LocationSource {
             lat: position.lat, lng: position.lng,
             altitudeM: position.altitudeM,
             accuracyM: position.coarseAccuracyM,
-            fixTimeMs: time, source: .node, nodeNum: mine
+            fixTimeMs: time, source: .node, nodeNum: mine,
+            precisionBits: position.precisionBits > 0 ? position.precisionBits : nil
         ))
     }
 }

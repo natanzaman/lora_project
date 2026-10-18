@@ -110,13 +110,24 @@ public struct NodePosition: Sendable, Equatable, Codable {
     }
 
     /// The time to use when this is my own node's position, as "my location" (rule 10 and festy's
-    /// `MeshSeedPolicy`): `checkedFixTimeMs(nowMs:)`, and a NodeDB position (`.nodeInfo`, `.replayed`)
-    /// must also be at most `storedFixMaxAgeMs` old, else nil. `NodeLocationSource` uses it.
+    /// `MeshSeedPolicy`): `checkedFixTimeMs(nowMs:)`, except
+    /// - `.packet`: a GPS stamp no later than the upper bound decides alone, however old. A radio that
+    ///   lost lock keeps sending its last fix with a fresh send time; clamping its old stamp to the
+    ///   arrival would hold "my location" on the radio (rules 4, 10). A packet with no stamp at all
+    ///   (no GPS stamp, no node time) is nil: its arrival says nothing about when the fix was taken.
+    /// - `.nodeInfo`, `.replayed`: must also be at most `storedFixMaxAgeMs` old, else nil.
+    /// `NodeLocationSource` uses it.
     public func myFixTimeMs(nowMs: Int64) -> Int64? {
-        guard let time = checkedFixTimeMs(nowMs: nowMs) else { return nil }
         switch origin {
-        case .packet: return time
-        case .nodeInfo, .replayed: return time >= nowMs - Self.storedFixMaxAgeMs ? time : nil
+        case .packet:
+            let arrival = receivedAtMs > 0 ? receivedAtMs : nowMs
+            let upper = min(arrival, nowMs) + Self.stampFutureToleranceMs
+            if let gps = gpsTimestampMs, gps > 0, gps <= upper { return gps }
+            guard (gpsTimestampMs ?? 0) > 0 || fixTimeMs > 0 else { return nil }
+            return checkedFixTimeMs(nowMs: nowMs)
+        case .nodeInfo, .replayed:
+            guard let time = checkedFixTimeMs(nowMs: nowMs) else { return nil }
+            return time >= nowMs - Self.storedFixMaxAgeMs ? time : nil
         }
     }
 

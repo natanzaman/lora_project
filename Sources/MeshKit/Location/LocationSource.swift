@@ -20,10 +20,13 @@ public struct LocationFix: Sendable, Equatable, Codable {
     public var source: LocationSourceKind
     /// Set for node fixes.
     public var nodeNum: UInt32?
+    /// The node's Meshtastic position precision (bits kept of lat/lng), for node fixes that report
+    /// one; nil otherwise. Rule 6 checks it rather than `accuracyM`, which depends on the latitude.
+    public var precisionBits: UInt32?
 
     public init(
         lat: Double, lng: Double, altitudeM: Double? = nil, accuracyM: Double? = nil,
-        fixTimeMs: Int64 = 0, source: LocationSourceKind, nodeNum: UInt32? = nil
+        fixTimeMs: Int64 = 0, source: LocationSourceKind, nodeNum: UInt32? = nil, precisionBits: UInt32? = nil
     ) {
         self.lat = lat
         self.lng = lng
@@ -32,6 +35,7 @@ public struct LocationFix: Sendable, Equatable, Codable {
         self.fixTimeMs = fixTimeMs
         self.source = source
         self.nodeNum = nodeNum
+        self.precisionBits = precisionBits
     }
 }
 

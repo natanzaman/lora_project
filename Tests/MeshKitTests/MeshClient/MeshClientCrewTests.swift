@@ -138,7 +138,11 @@ final class MeshClientCrewTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? MeshClientError, .noCrew)
         }
-        let stored = await rig.memoryPairing?.state
+        // The pairing is saved off the actor (`persistPairing`): wait for the crew-less save to land.
+        let store = rig.pairingStore
+        let saved = await eventually { (try? await store.load()).map { $0.crewKeyId == nil } ?? false }
+        XCTAssertTrue(saved, "the crew-less pairing was never saved")
+        let stored = try await store.load()
         XCTAssertNil(stored?.crewKeyId)
         XCTAssertNil(stored?.crewName)
         XCTAssertEqual(stored?.pairedPeripheralId, nodeID)
@@ -194,5 +198,29 @@ final class MeshClientCrewTests: XCTestCase {
         }
         XCTAssertTrue(reported)
         await client.stop()
+    }
+
+    // F40-FR-6: reported by the read that moved the file aside, not again by every later read.
+    func testACorruptQueueFileIsReportedOnceNotOnEveryRead() async throws {
+        let rig = MeshClientRig(pairing: PairingState(crewName: "Crew A", crewKeyId: crewA.crewKey.keyId))
+        try Data("not json".utf8).write(to: rig.deliveryURL(crewA.crewKey.keyId))
+        let client = rig.client()
+        let events = await client.events()
+        await client.start(crew: crewA)
+        for _ in 0..<3 {
+            let queue = await client.outbound()
+            XCTAssertEqual(queue, [])
+        }
+        let more = await client.outboundEvents()
+        XCTAssertEqual(more, [])
+        // `stop()` finishes the stream after everything emitted so far, so the count is final.
+        await client.stop()
+        var quarantined = 0
+        for await event in events {
+            if case .storageFailed(.deliveryQueue, .load, let code) = event, code == DiagnosticCode("quarantined") {
+                quarantined += 1
+            }
+        }
+        XCTAssertEqual(quarantined, 1)
     }
 }

@@ -119,4 +119,24 @@ final class SessionPositionOriginTests: XCTestCase {
         XCTAssertEqual(replayed.trustedFixTimeMs, liveTrusted)
         await rig.stop()
     }
+
+    // F40-FR-7: a live stamp clamped to the arrival (rule 10) must not read "last seen <old>" once replayed.
+    func testReplayedLivePacketWithAnImplausibleStampKeepsTheCheckedTimeItHad() async throws {
+        let rig = await SessionRig.make()
+        await rig.startAndWaitReady()
+        // A node clock a day behind the phone's.
+        let stale = UInt32(rig.clock.nowMs() / 1000) - 86_400
+        hear(rig, Fixtures.positionPacket(from: friendB, id: 48, time: stale))
+        await sessionWaitFor { rig.positionStream.items.contains { $0.nodeNum == friendB } }
+        let live = try XCTUnwrap(rig.positionStream.items.first { $0.nodeNum == friendB })
+        let now = rig.clock.nowMs()
+        XCTAssertEqual(live.checkedFixTimeMs(nowMs: now), live.receivedAtMs, "clamped to the arrival live")
+
+        let replay = SessionCollector(await rig.session.positions(replayCurrent: true))
+        await sessionWaitFor { replay.items.contains { $0.nodeNum == friendB } }
+        let replayed = try XCTUnwrap(replay.items.first { $0.nodeNum == friendB })
+        XCTAssertEqual(replayed.origin, .replayed)
+        XCTAssertEqual(replayed.checkedFixTimeMs(nowMs: now), live.checkedFixTimeMs(nowMs: now))
+        await rig.stop()
+    }
 }

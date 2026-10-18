@@ -22,7 +22,8 @@ public struct LocationPolicy: Sendable, Equatable {
         case crewMatch
         /// E: the radio's own fix is at most `freshFixMs` old (rules 4, 10).
         case freshFix
-        /// F: the radio's own fix is no less accurate than `maxAccuracyM` (rule 6).
+        /// F: the radio's own fix keeps at least `minPrecisionBits`, or when it reports no precision,
+        /// is no less accurate than `maxAccuracyM` (rule 6).
         case accurateFix
         /// G: no arrow or finder is open (rule 8); skipped while the phone's location is denied or off (rule 14).
         case notNavigating
@@ -63,7 +64,11 @@ public struct LocationPolicy: Sendable, Equatable {
     /// fix every 120 s, so this allows one missed fix before switching.
     public static let freshFixMs: Int64 = 5 * 60_000
     /// F: a radio fix with a larger `accuracyM` is not usable (rule 6); nil (full precision) passes.
+    /// Used only when the fix carries no `precisionBits`.
     public static let maxAccuracyM: Double = 60
+    /// F: a radio fix with fewer precision bits is not usable (rule 6: "precision under 19 bits"),
+    /// whatever its latitude; 19 bits is a cell about 91 m on a side.
+    public static let minPrecisionBits: UInt32 = 19
     /// Phone → radio is never taken sooner than this after the last switch (rule 7). Radio → phone is
     /// never held.
     public static let switchHoldMs: Int64 = 60_000
@@ -130,6 +135,8 @@ public struct LocationPolicy: Sendable, Equatable {
 
     private static func isAccurate(_ fix: LocationFix?) -> Bool {
         guard let fix else { return false }
+        // The bits decide alone: the `accuracyM` they give grows towards the equator (64.5 m at 19 bits).
+        if let bits = fix.precisionBits, bits > 0 { return bits >= minPrecisionBits }
         guard let accuracy = fix.accuracyM else { return true }
         // NaN fails; a negative value means "unknown" and passes like nil.
         return accuracy <= maxAccuracyM

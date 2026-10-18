@@ -156,6 +156,47 @@ final class LocationPolicyTests: XCTestCase {
         XCTAssertEqual(Policy.unmet(inputs, nowMs: now), [])
     }
 
+    func testRule06PrecisionBitsDecideAloneWhenTheFixCarriesThem() {
+        XCTAssertEqual(Policy.minPrecisionBits, 19)
+        var inputs = eligible()
+        var fix = nodeFix(accuracyM: 64.5)
+        fix.precisionBits = 19
+        inputs.nodeFix = fix
+        XCTAssertEqual(Policy.unmet(inputs, nowMs: now), [])
+        fix.precisionBits = 18
+        fix.accuracyM = nil
+        inputs.nodeFix = fix
+        XCTAssertEqual(Policy.unmet(inputs, nowMs: now), [.accurateFix])
+        fix.precisionBits = 32
+        inputs.nodeFix = fix
+        XCTAssertEqual(Policy.unmet(inputs, nowMs: now), [])
+    }
+
+    func testRule06NineteenBitsPassAndEighteenFailAtAnyLatitude() async {
+        // Rule 6 is "precision under 19 bits", not a latitude-dependent radius: 19 bits is 64.5 m of
+        // half-diagonal at the equator. Through the real node source, as the selector sees it.
+        let clock = ManualClock(startMs: now)
+        let feed = LocationPositionFeed(myNodeNum: 7)
+        let source = feed.makeSource(clock: clock)
+        await source.start()
+        let got = LocationCollector(await source.fixes())
+        let cases: [(lat: Double, bits: UInt32, passes: Bool)] = [
+            (0, 19, true), (0, 18, false), (29, 19, true), (29, 18, false), (48, 19, true), (48, 18, false)]
+        for (i, c) in cases.enumerated() {
+            feed.emit(locationPosition(
+                7, lat: c.lat, fixTimeMs: now - Int64(cases.count - i), receivedAtMs: now, precisionBits: c.bits))
+        }
+        let ok = await eventually { got.items.count == cases.count }
+        XCTAssertTrue(ok)
+        for (c, fix) in zip(cases, got.items) {
+            var inputs = eligible()
+            inputs.nodeFix = fix
+            XCTAssertEqual(
+                Policy.unmet(inputs, nowMs: now), c.passes ? [] : [.accurateFix], "\(c.bits) bits at lat \(c.lat)")
+        }
+        await source.stop()
+    }
+
     func testRule07SixtySecondHoldBeforePhoneToRadioOnly() {
         XCTAssertEqual(Policy.switchHoldMs, 60_000)
         var policy = onNode()

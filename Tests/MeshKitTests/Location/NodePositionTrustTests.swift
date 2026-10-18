@@ -106,6 +106,23 @@ final class NodePositionTrustTests: XCTestCase {
         }
     }
 
+    func testRule10MyOwnLivePacketWithAnOldGpsStampIsNotFresh() {
+        // A radio that lost lock indoors keeps sending its last fix with a fresh send time: the GPS
+        // stamp decides alone for my own node, so "my location" does not freeze on the radio.
+        let p = position(fix: now - 1_000, gps: now - 20 * 60_000)
+        let time = p.myFixTimeMs(nowMs: now)
+        XCTAssertEqual(time, now - 20 * 60_000)
+        XCTAssertLessThanOrEqual(time ?? Int64.min, now - LocationPolicy.freshFixMs)
+        XCTAssertEqual(p.checkedFixTimeMs(nowMs: now), now - 1_000, "crew markers keep the clamp")
+        // A plausible GPS stamp still decides.
+        XCTAssertEqual(position(fix: now - 1_000, gps: now - 2_000).myFixTimeMs(nowMs: now), now - 2_000)
+    }
+
+    func testRule10MyOwnLivePacketWithoutAnyStampIsNil() {
+        XCTAssertNil(position(fix: 0, gps: nil, arrival: now - 5).myFixTimeMs(nowMs: now))
+        XCTAssertEqual(position(fix: 0, gps: nil, arrival: now - 5).checkedFixTimeMs(nowMs: now), now - 5)
+    }
+
     func testRule10AnUnknownArrivalCountsAsNow() {
         let p = locationPosition(1, fixTimeMs: now - 1_000, receivedAtMs: 0)
         XCTAssertEqual(p.checkedFixTimeMs(nowMs: now), now - 1_000)
