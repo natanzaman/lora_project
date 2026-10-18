@@ -1,6 +1,6 @@
 # Location policy: combined draft (Natan's to edit)
 
-Status: **ready** (Natan, 2026-10-17, chat 12: "The location policy draft is ready."). Once he's done, the hub writes the 2E brief (`docs/briefs/fable40-p2e.md`) from this file, for MeshKit 0.4.1 (`docs/briefs/release-0.4.1-plan.md`, Task 1). The demo and festy both adopt the policy.
+Status: **implemented (P2E, MeshKit 0.5.0)**, from the version Natan marked ready (2026-10-17, chat 12: "The location policy draft is ready."); brief `docs/briefs/fable40-p2e.md`. The demo adopted it in P2E; festy adopts it in Task 2. Sections below that say 0.4.1 are the plan as written before the 0.5.0 verdict.
 
 How to edit: change any cell in place, add rows, or strike them out, or write under "Natan's changes". The **Recommended** column is the hub's suggestion; it becomes the policy unless you change it. When you're done, set Status to `ready` (or just tell the hub).
 
