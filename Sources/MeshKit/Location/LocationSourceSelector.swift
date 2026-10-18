@@ -1,11 +1,22 @@
 import Foundation
 
-/// Decides which source feeds "my location": the node's GPS whenever a node is paired
-/// and ready, the phone's GPS only when there is no node. This keeps the phone GPS
-/// off all day. Never runs both sources at once.
+/// Runs `LocationPolicy` (the location policy of record) on live inputs: "my location" comes from the
+/// phone's GPS at launch and from the paired radio's GPS while all of A-G hold. The policy is checked
+/// on every input change, every `LocationPolicy.recheckIntervalMs` on `clock` (rule 11), and at the
+/// moment the hold before phone → radio ends (rule 7), when only the hold keeps the phone.
 ///
-/// Single use: `nodeAvailability` is a one-shot stream, so create a new selector
-/// rather than restarting a stopped one.
+/// The node source is started with the selector and stays started until `stop()`. Starting it only
+/// subscribes to the radio's own positions (the radio's GPS runs regardless), and the policy needs
+/// them while the phone feeds, to know E and F. `Active` is the source that feeds "my location":
+/// the phone source, which turns the phone's GPS on, runs only while the phone is active, and the
+/// radio's fixes are passed on only while the radio is, so two GPS never feed at once (rule 13).
+///
+/// The map never goes blank (rules 12, 15): `latest()` / `shownFixChanges()` keep the last fix through
+/// a switch, marked `.aging` until the new source's first fix, and `.lastSeen` once it is older than
+/// `LocationPolicy.lastSeenAfterMs`. `myLocation()` yields only new fixes from the feeding source.
+///
+/// Single use: `nodeAvailability` is a one-shot stream, so create a new selector rather than
+/// restarting a stopped one.
 public actor LocationSourceSelector {
     public enum Active: Sendable, Equatable { case none, node, phone }
 
@@ -13,47 +24,61 @@ public actor LocationSourceSelector {
     private let phone: LocationSource
     private let nodeAvailability: AsyncStream<Bool>
     private let clock: MeshClock
-    private let handoverDelayMs: Int64
-    private let nodePaired: Bool
+
+    private var policy = LocationPolicy()
+    private var inputs: LocationPolicy.Inputs
 
     private let queue = LocationSerialQueue()
     private let activeOutput = LocationFanOut<Active>()
     private let fixOutput = LocationFanOut<LocationFix>()
+    private let shownOutput = LocationFanOut<ShownLocationFix?>()
 
     private var started = false
+    /// Bumped on every start and stop, so work begun by an earlier run cannot act after it.
+    private var run = 0
     private var currentActive: Active = .none
-    private var newest: LocationFix?
-    /// Latest availability seen; false until the node says otherwise.
-    private var nodeAvailable = false
+    private var shown: ShownLocationFix?
+    /// The radio fix last passed on while the radio feeds; nil after a switch away, so the radio's
+    /// latest fix is passed on again as its first fix when it feeds again.
+    private var lastFedNodeFix: LocationFix?
     private var nodeRunning = false
     private var phoneRunning = false
 
     private var availabilityTask: Task<Void, Never>?
-    private var handoverTask: Task<Void, Never>?
-    /// Invalidates a pending handover (cancelled, or superseded) even if its sleep already finished.
-    private var handoverToken = 0
-    /// Which source's fixes are accepted right now. Set before the source starts
-    /// (its first fix may arrive during `start()`), cleared before the old one stops.
-    private var acceptToken: Int?
-    private var pumpToken = 0
-    private var pumpTask: Task<Void, Never>?
+    private var nodeTask: Task<Void, Never>?
+    private var recheckTask: Task<Void, Never>?
+    /// Wakes the policy when the hold before phone → radio ends (rule 7); `holdWakeMs` is its deadline.
+    private var holdWakeTask: Task<Void, Never>?
+    private var holdWakeMs: Int64?
+    /// Which phone pump's fixes are accepted right now. Set before the phone starts (its first fix
+    /// may arrive during `start()`), cleared before it stops.
+    private var phoneAcceptToken: Int?
+    private var phonePumpToken = 0
+    private var phonePumpTask: Task<Void, Never>?
 
+    /// `allowed` (rule 1), `nodePaired`, `crewMatch`, `navigating` (rule 8) and `phoneDenied`
+    /// (rule 14) are the host's inputs; change them with the setters. "Connected" comes from
+    /// `nodeAvailability`, the radio's fix from `node`.
     public init(
-        node: LocationSource, phone: LocationSource, nodeAvailability: AsyncStream<Bool>,
-        clock: MeshClock, handoverDelayMs: Int64 = 15_000, nodePaired: Bool = true
+        node: LocationSource, phone: LocationSource, nodeAvailability: AsyncStream<Bool>, clock: MeshClock,
+        allowed: Bool = true, nodePaired: Bool = true, crewMatch: Bool = true, navigating: Bool = false,
+        phoneDenied: Bool = false
     ) {
         self.node = node
         self.phone = phone
         self.nodeAvailability = nodeAvailability
         self.clock = clock
-        self.handoverDelayMs = handoverDelayMs
-        self.nodePaired = nodePaired
+        inputs = LocationPolicy.Inputs(
+            allowed: allowed, nodePaired: nodePaired, nodeConnected: false, crewMatch: crewMatch,
+            nodeFix: nil, navigating: navigating, phoneDenied: phoneDenied)
     }
 
     deinit {
         availabilityTask?.cancel()
-        handoverTask?.cancel()
-        pumpTask?.cancel()
+        nodeTask?.cancel()
+        recheckTask?.cancel()
+        holdWakeTask?.cancel()
+        phonePumpTask?.cancel()
     }
 
     /// `true` while the sender is `.ready`, `false` while `.unavailable`; repeats are dropped.
@@ -80,28 +105,52 @@ public actor LocationSourceSelector {
         }
     }
 
+    /// Starts on the phone (rule 2) and starts watching the radio's fixes.
     public func start() async {
         guard !started else { return }
         started = true
-        nodeAvailable = false
+        run += 1
+        let thisRun = run
+        inputs.nodeConnected = false
+        // Subscribe before the node starts, so a fix it delivers at once is not missed.
+        let nodeFixes = await node.fixes()
+        guard started, run == thisRun else { return }
+        nodeTask = Task { [weak self] in
+            for await fix in nodeFixes {
+                guard let self else { return }
+                await self.nodeFixArrived(fix, run: thisRun)
+            }
+        }
         let stream = nodeAvailability
         availabilityTask = Task { [weak self] in
             for await available in stream {
                 guard let self else { return }
-                await self.handle(available: available)
+                await self.availabilityChanged(available, run: thisRun)
             }
         }
-        // Until the node says it is ready we treat it as absent: the delay clock
-        // starts now, so launching before the BLE link is up does not wake the phone GPS.
-        await handle(available: false)
+        let clock = clock
+        recheckTask = Task { [weak self] in
+            while true {
+                do { try await clock.sleep(forMs: LocationPolicy.recheckIntervalMs) } catch { return }
+                guard let self else { return }
+                await self.recheck(run: thisRun)
+            }
+        }
+        await queue.run { [self] in await self.startNode(run: thisRun) }
+        await reevaluate()
     }
 
     public func stop() async {
         guard started else { return }
         started = false
+        run += 1
         availabilityTask?.cancel()
         availabilityTask = nil
-        cancelHandover()
+        nodeTask?.cancel()
+        nodeTask = nil
+        recheckTask?.cancel()
+        recheckTask = nil
+        cancelHoldWake()
         await queue.run { [self] in await self.teardown() }
     }
 
@@ -112,110 +161,195 @@ public actor LocationSourceSelector {
         activeOutput.subscribe(initial: currentActive)
     }
 
+    /// Every new fix from the source feeding "my location" (what to share). An aging or old fix is
+    /// never yielded again; draw from `shownFixChanges()`.
     public func myLocation() async -> AsyncStream<LocationFix> {
         fixOutput.subscribe()
     }
 
-    public func latest() -> LocationFix? { newest }
+    /// The fix to draw and how; nil before the first fix and after `stop()`.
+    public func latest() -> ShownLocationFix? { shown }
 
-    // MARK: - Availability handling
+    /// First element is the current value; then every change of the shown fix or its state.
+    public func shownFixChanges() -> AsyncStream<ShownLocationFix?> {
+        shownOutput.subscribe(initial: shown)
+    }
 
-    private func handle(available: Bool) async {
+    // MARK: - Host inputs (each re-checks the policy)
+
+    /// A: the host allows the radio as "my location" (rule 1).
+    public func setAllowed(_ value: Bool) async {
+        inputs.allowed = value
+        await reevaluate()
+    }
+
+    /// B: a radio is paired.
+    public func setNodePaired(_ value: Bool) async {
+        inputs.nodePaired = value
+        await reevaluate()
+    }
+
+    /// D: the radio is set up for this crew.
+    public func setCrewMatch(_ value: Bool) async {
+        inputs.crewMatch = value
+        await reevaluate()
+    }
+
+    /// G: an arrow or finder is open on screen (rule 8).
+    public func setNavigating(_ value: Bool) async {
+        inputs.navigating = value
+        await reevaluate()
+    }
+
+    /// The phone's location permission is denied or location is off (rule 14).
+    public func setPhoneDenied(_ value: Bool) async {
+        inputs.phoneDenied = value
+        await reevaluate()
+    }
+
+    // MARK: - Inputs from the sources and the clock
+
+    private func availabilityChanged(_ available: Bool, run thisRun: Int) async {
+        guard started, run == thisRun else { return }
+        inputs.nodeConnected = available
+        await reevaluate()
+    }
+
+    private func nodeFixArrived(_ fix: LocationFix, run thisRun: Int) async {
+        guard started, run == thisRun else { return }
+        inputs.nodeFix = fix
+        await reevaluate()
+    }
+
+    private func recheck(run thisRun: Int) async {
+        guard started, run == thisRun else { return }
+        await reevaluate()
+    }
+
+    /// Decides, then moves the sources to the decision and passes on the radio's fix if it feeds.
+    private func reevaluate() async {
         guard started else { return }
-        nodeAvailable = available
-        if available {
-            cancelHandover()
-            await queue.run { [self] in await self.switchTo(.node) }
-        } else if currentActive == .phone {
-            // Already on the phone; nothing to wait for.
-            cancelHandover()
-        } else if !nodePaired && currentActive == .none {
-            // No node was ever paired: nothing to wait for.
-            await queue.run { [self] in await self.switchTo(.phone) }
-        } else if handoverTask == nil {
-            scheduleHandover()
+        let now = clock.nowMs()
+        policy.decide(inputs, nowMs: now)
+        refreshShownState(nowMs: now)
+        armHoldWake(nowMs: now)
+        if Self.active(for: policy.source) != currentActive {
+            await queue.run { [self] in await self.applyDecision() }
         }
+        feedNodeFixIfFeeding()
     }
 
-    private func scheduleHandover() {
-        handoverToken += 1
-        let token = handoverToken
-        let delay = handoverDelayMs
+    /// When only the hold (rule 7) keeps the phone, re-checks at the moment it ends rather than on the
+    /// next timer tick; any other state cancels the wake.
+    private func armHoldWake(nowMs: Int64) {
+        guard started, policy.source == .phone, let last = policy.lastSwitchMs,
+              LocationPolicy.unmet(inputs, nowMs: nowMs).isEmpty
+        else {
+            cancelHoldWake()
+            return
+        }
+        let deadline = last + LocationPolicy.switchHoldMs
+        guard deadline > nowMs, deadline != holdWakeMs else { return }
+        holdWakeTask?.cancel()
+        holdWakeMs = deadline
         let clock = clock
-        handoverTask = Task { [weak self] in
-            do { try await clock.sleep(forMs: delay) } catch { return }
-            await self?.handoverElapsed(token: token)
+        let thisRun = run
+        holdWakeTask = Task { [weak self] in
+            do { try await clock.sleep(untilMs: deadline) } catch { return }
+            await self?.holdEnded(run: thisRun)
         }
     }
 
-    private func cancelHandover() {
-        handoverToken += 1
-        handoverTask?.cancel()
-        handoverTask = nil
+    private func holdEnded(run thisRun: Int) async {
+        guard run == thisRun else { return }
+        holdWakeTask = nil
+        holdWakeMs = nil
+        await recheck(run: thisRun)
     }
 
-    private func handoverElapsed(token: Int) async {
-        guard token == handoverToken else { return }
-        await queue.run { [self] in
-            // Re-checked inside the queue: the node may have returned while we waited our turn.
-            guard await self.handoverStillWanted(token: token) else { return }
-            await self.switchTo(.phone)
-        }
+    private func cancelHoldWake() {
+        holdWakeTask?.cancel()
+        holdWakeTask = nil
+        holdWakeMs = nil
     }
 
-    private func handoverStillWanted(token: Int) -> Bool {
-        guard token == handoverToken, started, !nodeAvailable else { return false }
-        handoverTask = nil
-        return true
+    private static func active(for source: LocationSourceKind) -> Active {
+        source == .node ? .node : .phone
     }
 
     // MARK: - Transitions (always run inside `queue`, one at a time)
 
-    private func switchTo(_ target: Active) async {
-        guard started, target != currentActive else { return }
-        // The facts may have changed while this waited in the queue.
-        if target == .node && !nodeAvailable { return }
-        if target == .phone && nodeAvailable { return }
+    /// Moves the sources to the policy's latest decision; the decision may change during a
+    /// transition's awaits, so it loops until they agree.
+    private func applyDecision() async {
+        while started {
+            let target = Self.active(for: policy.source)
+            // A switch to the radio abandoned after the phone stopped leaves `.phone` with the phone off.
+            guard target != currentActive || (target == .phone && !phoneRunning) else { return }
+            if target == .node { await switchToNode() } else { await switchToPhone() }
+        }
+    }
 
-        beginTransition()
-        // Stop the old source first so the two are never running together.
-        if target == .node { await stopPhone() } else { await stopNode() }
+    private func startNode(run thisRun: Int) async {
+        guard started, run == thisRun, !nodeRunning else { return }
+        nodeRunning = true
+        await node.start()
+    }
+
+    private func switchToNode() async {
+        // Stop the phone's GPS first, so the two never feed together.
+        endPhonePump()
+        await stopPhone()
+        // The decision may have gone back to the phone while it stopped: then do not publish `.node`.
+        guard started, policy.source == .node else { return }
+        currentActive = .node
+        activeOutput.yield(.node)
+        feedNodeFixIfFeeding()
+    }
+
+    private func switchToPhone() async {
+        lastFedNodeFix = nil
+        let stream = await phone.fixes()
         guard started else { return }
-
-        let source: LocationSource = target == .node ? node : phone
-        let stream = await source.fixes()
-        pumpToken += 1
-        let token = pumpToken
-        acceptToken = token
-        pumpTask = Task { [weak self] in
+        endPhonePump()
+        phonePumpToken += 1
+        let token = phonePumpToken
+        phoneAcceptToken = token
+        phonePumpTask = Task { [weak self] in
             for await fix in stream {
                 guard let self else { return }
-                await self.deliver(fix, token: token)
+                await self.phoneFixArrived(fix, token: token)
             }
         }
-        if target == .node { nodeRunning = true } else { phoneRunning = true }
-        await source.start()
-
-        currentActive = target
-        activeOutput.yield(target)
+        if !phoneRunning {
+            phoneRunning = true
+            await phone.start()
+        }
+        guard started else { return }
+        currentActive = .phone
+        activeOutput.yield(.phone)
     }
 
     private func teardown() async {
-        beginTransition()
+        endPhonePump()
+        lastFedNodeFix = nil
         await stopNode()
         await stopPhone()
         if currentActive != .none {
             currentActive = .none
             activeOutput.yield(.none)
         }
+        if shown != nil {
+            shown = nil
+            shownOutput.yield(nil)
+        }
     }
 
-    /// Late fixes from the outgoing source are dropped from here on, and `latest()` clears.
-    private func beginTransition() {
-        acceptToken = nil
-        pumpTask?.cancel()
-        pumpTask = nil
-        newest = nil
+    /// Late fixes from the phone pump are dropped from here on.
+    private func endPhonePump() {
+        phoneAcceptToken = nil
+        phonePumpTask?.cancel()
+        phonePumpTask = nil
     }
 
     private func stopNode() async {
@@ -230,9 +364,38 @@ public actor LocationSourceSelector {
         await phone.stop()
     }
 
-    private func deliver(_ fix: LocationFix, token: Int) {
-        guard acceptToken == token else { return }
-        newest = fix
+    // MARK: - Output
+
+    private func phoneFixArrived(_ fix: LocationFix, token: Int) {
+        // Once the policy has left the phone, its fixes no longer feed, even before it is stopped.
+        guard started, phoneAcceptToken == token, policy.source == .phone else { return }
+        deliver(fix)
+    }
+
+    /// Passes on the radio's latest fix once, while the radio feeds and the policy keeps it there.
+    private func feedNodeFixIfFeeding() {
+        guard started, policy.source == .node, currentActive == .node,
+              let fix = inputs.nodeFix, fix != lastFedNodeFix else { return }
+        lastFedNodeFix = fix
+        deliver(fix)
+    }
+
+    private func deliver(_ fix: LocationFix) {
+        let next = ShownLocationFix(
+            fix: fix, state: LocationPolicy.fixState(of: fix, source: policy.source, nowMs: clock.nowMs()))
+        if next != shown {
+            shown = next
+            shownOutput.yield(next)
+        }
         fixOutput.yield(fix)
+    }
+
+    private func refreshShownState(nowMs: Int64) {
+        guard let current = shown else { return }
+        let state = LocationPolicy.fixState(of: current.fix, source: policy.source, nowMs: nowMs)
+        guard state != current.state else { return }
+        let next = ShownLocationFix(fix: current.fix, state: state)
+        shown = next
+        shownOutput.yield(next)
     }
 }

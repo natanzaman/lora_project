@@ -1,12 +1,14 @@
 import XCTest
 @testable import MeshKit
 
+/// `LocationSourceSelector` running `LocationPolicy` on live inputs: rules 11, 12, 13 and 15 live here,
+/// and the rules the pure policy decides are checked end to end (`LocationPolicyTests` has one per rule).
 final class LocationSourceSelectorTests: XCTestCase {
     private typealias Active = LocationSourceSelector.Active
 
     /// The availability stream, counting what the selector has taken. Its `for await` asks for the
-    /// next value only after `handle(available:)` for the previous one returned, so a pull past
-    /// the last yielded value means every yielded value was handled.
+    /// next value only after the selector handled the previous one, so a pull past the last
+    /// yielded value means every yielded value was handled.
     private final class AvailabilityFeed: @unchecked Sendable {
         private let lock = NSLock()
         private var yielded = 0
@@ -41,63 +43,85 @@ final class LocationSourceSelectorTests: XCTestCase {
     private struct Rig {
         let node: LocationFakeSource
         let phone: LocationFakeSource
-        let tracker: LocationRunTracker
         let clock: ManualClock
         let availability: AvailabilityFeed
         let selector: LocationSourceSelector
 
-        init(paired: Bool = true, delayMs: Int64 = 15_000, yieldsInCalls: Int = 0) {
-            tracker = LocationRunTracker()
-            node = LocationFakeSource(kind: .node, tracker: tracker, yieldsInCalls: yieldsInCalls)
-            phone = LocationFakeSource(kind: .phone, tracker: tracker, yieldsInCalls: yieldsInCalls)
+        init(
+            allowed: Bool = true, paired: Bool = true, crewMatch: Bool = true, navigating: Bool = false,
+            phoneDenied: Bool = false, yieldsInCalls: Int = 0
+        ) {
+            // Separate trackers: the node source is watched the whole run, the phone's GPS only while it feeds.
+            node = LocationFakeSource(kind: .node, tracker: LocationRunTracker(), yieldsInCalls: yieldsInCalls)
+            phone = LocationFakeSource(kind: .phone, tracker: LocationRunTracker(), yieldsInCalls: yieldsInCalls)
             clock = ManualClock()
             availability = AvailabilityFeed()
             selector = LocationSourceSelector(
                 node: node, phone: phone, nodeAvailability: availability.stream, clock: clock,
-                handoverDelayMs: delayMs, nodePaired: paired
-            )
+                allowed: allowed, nodePaired: paired, crewMatch: crewMatch, navigating: navigating,
+                phoneDenied: phoneDenied)
+        }
+
+        func nodeFix(ageMs: Int64 = 0, accuracyM: Double? = nil, lat: Double = 10) -> LocationFix {
+            LocationFix(
+                lat: lat, lng: 1, accuracyM: accuracyM, fixTimeMs: clock.nowMs() - ageMs, source: .node, nodeNum: 7)
+        }
+
+        func phoneFix(ageMs: Int64 = 0, lat: Double = 20) -> LocationFix {
+            LocationFix(lat: lat, lng: 2, accuracyM: 5, fixTimeMs: clock.nowMs() - ageMs, source: .phone)
         }
 
         func waitActive(_ expected: Active) async -> Bool {
             await eventually { await selector.active() == expected }
         }
 
-        /// Waits until the selector has handled every value yielded so far, transition included.
-        /// Before an `advance`: a handover armed by a `false` must not fire before the `true`
-        /// queued behind it is handled.
+        func waitShown(_ fix: LocationFix, _ state: LocationFixState) async -> Bool {
+            await eventually { await selector.latest() == ShownLocationFix(fix: fix, state: state) }
+        }
+
+        /// Waits until the selector has handled every availability value yielded so far.
         func waitHandled(file: StaticString = #filePath, line: UInt = #line) async {
             let ok = await eventually { availability.handledAll }
             XCTAssertTrue(ok, "the selector did not handle every availability value", file: file, line: line)
         }
 
-        /// Gives queued transitions a chance to run when asserting "nothing happened".
+        /// Gives queued work a chance to run when asserting "nothing happened".
         func settle() async {
             for _ in 0..<100 { await Task.yield() }
         }
 
-        func assertNeverBothRunning(file: StaticString = #filePath, line: UInt = #line) {
-            XCTAssertLessThanOrEqual(tracker.peak, 1, "both sources ran at once", file: file, line: line)
+        /// One re-check period on the selector's timer (its only sleeper).
+        func tick(file: StaticString = #filePath, line: UInt = #line) async {
+            let parked = await clock.waitForSleepers(1)
+            XCTAssertTrue(parked, "the re-check timer is not armed", file: file, line: line)
+            await clock.advance(byMs: LocationPolicy.recheckIntervalMs)
+        }
+
+        func assertNoRedundantCalls(file: StaticString = #filePath, line: UInt = #line) {
             XCTAssertEqual(node.redundantCalls, 0, "node got a redundant start/stop", file: file, line: line)
             XCTAssertEqual(phone.redundantCalls, 0, "phone got a redundant start/stop", file: file, line: line)
         }
 
-        /// Starts with the node ready and waits for `.node`.
-        func startOnNode() async {
+        /// Starts and waits for the phone (rule 2).
+        func startOnPhone(file: StaticString = #filePath, line: UInt = #line) async {
             await selector.start()
-            availability.yield(true)
-            let ok = await waitActive(.node)
-            XCTAssertTrue(ok)
+            let ok = await waitActive(.phone)
+            XCTAssertTrue(ok, file: file, line: line)
         }
 
-        /// Starts with the node missing and walks the clock past the delay to reach `.phone`.
-        func startOnPhone(delayMs: Int64 = 15_000) async {
-            await selector.start()
-            availability.yield(false)
-            let parked = await clock.waitForSleepers(1)
-            XCTAssertTrue(parked)
-            await clock.advance(byMs: delayMs)
-            let ok = await waitActive(.phone)
-            XCTAssertTrue(ok)
+        /// Starts, connects the radio and gives it a fresh fix: the radio feeds at once (no switch yet).
+        @discardableResult
+        func startOnNode(file: StaticString = #filePath, line: UInt = #line) async -> LocationFix {
+            await startOnPhone(file: file, line: line)
+            availability.yield(true)
+            await waitHandled(file: file, line: line)
+            let fix = nodeFix()
+            node.emit(fix)
+            let ok = await waitActive(.node)
+            XCTAssertTrue(ok, file: file, line: line)
+            let shown = await waitShown(fix, .live)
+            XCTAssertTrue(shown, "the radio's latest fix is its first fix", file: file, line: line)
+            return fix
         }
     }
 
@@ -111,243 +135,236 @@ final class LocationSourceSelectorTests: XCTestCase {
         XCTAssertNil(latest)
         XCTAssertEqual(rig.node.calls, [])
         XCTAssertEqual(rig.phone.calls, [])
-    }
-
-    // MARK: - Start
-
-    func testStartsWithNodeAvailablePhoneNeverStarted() async {
-        let rig = Rig()
-        await rig.startOnNode()
-        XCTAssertEqual(rig.node.calls, ["start"])
-        XCTAssertEqual(rig.phone.calls, [])
-        // Even after the handover delay would have elapsed, the phone stays off.
-        await rig.clock.advance(byMs: 60_000)
-        let active = await rig.selector.active()
-        XCTAssertEqual(active, .node)
-        XCTAssertEqual(rig.phone.calls, [])
-        rig.assertNeverBothRunning()
-    }
-
-    func testNodeBecomesActiveImmediatelyWithoutAdvancingClock() async {
-        let rig = Rig()
-        await rig.selector.start()
-        rig.availability.yield(true)
-        let ok = await rig.waitActive(.node)
-        XCTAssertTrue(ok)
-    }
-
-    func testStartsWithoutNodePairedWaitsForDelayBeforePhone() async {
-        let rig = Rig(paired: true)
-        await rig.selector.start()
-        rig.availability.yield(false)
-        let parked = await rig.clock.waitForSleepers(1)
-        XCTAssertTrue(parked)
-        await rig.clock.advance(byMs: 14_999)
-        await rig.settle()
-        var active = await rig.selector.active()
-        XCTAssertEqual(active, .none)
-        XCTAssertEqual(rig.phone.calls, [], "phone GPS must stay off during the delay")
-        await rig.clock.advance(byMs: 1)
-        let ok = await rig.waitActive(.phone)
-        XCTAssertTrue(ok)
-        active = await rig.selector.active()
-        XCTAssertEqual(active, .phone)
-        XCTAssertEqual(rig.phone.calls, ["start"])
-        XCTAssertEqual(rig.node.calls, [], "the node source was never started, so it is never stopped")
-        rig.assertNeverBothRunning()
-    }
-
-    func testStartWithNoAvailabilityValueStillHandsOverToPhoneAfterDelay() async {
-        // Before the first availability element the node is treated as absent.
-        let rig = Rig(paired: true)
-        await rig.selector.start()
-        let parked = await rig.clock.waitForSleepers(1)
-        XCTAssertTrue(parked)
-        await rig.clock.advance(byMs: 15_000)
-        let ok = await rig.waitActive(.phone)
-        XCTAssertTrue(ok)
-    }
-
-    func testCustomHandoverDelay() async {
-        let rig = Rig(delayMs: 3_000)
-        await rig.selector.start()
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 2_999)
-        await rig.settle()
-        XCTAssertEqual(rig.phone.calls, [])
-        await rig.clock.advance(byMs: 1)
-        let ok = await rig.waitActive(.phone)
-        XCTAssertTrue(ok)
-    }
-
-    func testUnpairedGoesToPhoneImmediatelyWithoutDelay() async {
-        let rig = Rig(paired: false)
-        await rig.selector.start()
-        let active = await rig.selector.active()
-        XCTAssertEqual(active, .phone)
-        XCTAssertEqual(rig.phone.calls, ["start"])
         XCTAssertEqual(rig.clock.sleeperCount, 0)
-        rig.availability.yield(false)
-        await rig.waitHandled()
-        // A handover would register its timer from its own task: give it time to show.
-        await rig.settle()
-        // Negative assertion: under load it can miss a late-armed handover (a false pass), never fail falsely.
-        XCTAssertEqual(rig.clock.sleeperCount, 0)
-        XCTAssertEqual(rig.phone.calls, ["start"])
-        rig.assertNeverBothRunning()
     }
 
-    func testUnpairedSwitchesToNodeTheMomentOneIsAvailable() async {
-        let rig = Rig(paired: false)
-        await rig.selector.start()
-        rig.availability.yield(true)
-        let ok = await rig.waitActive(.node)
-        XCTAssertTrue(ok)
-        XCTAssertEqual(rig.phone.calls, ["start", "stop"])
-        XCTAssertEqual(rig.node.calls, ["start"])
-        rig.assertNeverBothRunning()
-    }
-
-    func testUnpairedButNodeAlreadyAvailableAtStart() async {
-        let rig = Rig(paired: false)
+    func testRule02StartsOnThePhoneEvenWithTheRadioReady() async {
+        let rig = Rig()
         rig.availability.yield(true)  // buffered before start
         await rig.selector.start()
-        let ok = await rig.waitActive(.node)
-        XCTAssertTrue(ok)
-        // The phone may or may not have been started first; either way never both.
-        await rig.settle()
-        XCTAssertEqual(rig.tracker.currentlyRunning, 1)
-        rig.assertNeverBothRunning()
+        let active = await rig.selector.active()
+        XCTAssertEqual(active, .phone)
+        XCTAssertEqual(rig.phone.calls, ["start"])
+        // The radio is watched from the start, but feeds nothing without a fix.
         XCTAssertEqual(rig.node.calls, ["start"])
+        await rig.waitHandled()
+        await rig.settle()
+        let still = await rig.selector.active()
+        XCTAssertEqual(still, .phone)
+        rig.assertNoRedundantCalls()
     }
 
     func testStartIsIdempotent() async {
         let rig = Rig()
         await rig.selector.start()
         await rig.selector.start()
-        rig.availability.yield(true)
-        let ok = await rig.waitActive(.node)
-        XCTAssertTrue(ok)
+        XCTAssertEqual(rig.phone.calls, ["start"])
         XCTAssertEqual(rig.node.calls, ["start"])
     }
 
-    // MARK: - Node -> phone
+    // MARK: - Switching
 
-    func testNodeToPhoneOnlyAfterDelay() async {
+    func testRule03PhoneToRadioWhenAllOfAToGHold() async {
+        let rig = Rig()
+        let out = LocationCollector(await rig.selector.myLocation())
+        let fix = await rig.startOnNode()
+        XCTAssertEqual(rig.phone.calls, ["start", "stop"])
+        XCTAssertEqual(rig.node.calls, ["start"])
+        let ok = await eventually { out.items == [fix] }
+        XCTAssertTrue(ok, "got \(out.items)")
+        rig.assertNoRedundantCalls()
+    }
+
+    func testRadioFixIsNotPassedOnWhileThePhoneFeeds() async {
+        let rig = Rig(allowed: false)
+        let out = LocationCollector(await rig.selector.myLocation())
+        await rig.startOnPhone()
+        rig.availability.yield(true)
+        await rig.waitHandled()
+        rig.node.emit(rig.nodeFix(lat: 99))
+        let sentinel = rig.phoneFix()
+        rig.phone.emit(sentinel)
+        let ok = await eventually { out.items.contains(sentinel) }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(out.items, [sentinel], "a radio fix fed while the phone feeds")
+        let active = await rig.selector.active()
+        XCTAssertEqual(active, .phone)
+    }
+
+    func testRule01AllowedSwitchesBothWays() async {
+        let rig = Rig(allowed: false)
+        await rig.startOnPhone()
+        rig.availability.yield(true)
+        await rig.waitHandled()
+        rig.node.emit(rig.nodeFix())
+        await rig.settle()
+        var active = await rig.selector.active()
+        XCTAssertEqual(active, .phone)
+        await rig.selector.setAllowed(true)
+        active = await rig.selector.active()
+        XCTAssertEqual(active, .node)
+        await rig.selector.setAllowed(false)
+        active = await rig.selector.active()
+        XCTAssertEqual(active, .phone)
+    }
+
+    func testRule05RadioToPhoneAtOnceOnDisconnect() async {
         let rig = Rig()
         await rig.startOnNode()
         rig.availability.yield(false)
-        let parked = await rig.clock.waitForSleepers(1)
-        XCTAssertTrue(parked)
-        await rig.clock.advance(byMs: 14_999)
+        let ok = await rig.waitActive(.phone)  // no clock advance: no grace, no handover delay
+        XCTAssertTrue(ok)
+        XCTAssertEqual(rig.phone.calls, ["start", "stop", "start"])
+        XCTAssertEqual(rig.node.calls, ["start"], "the radio stays watched")
+        rig.assertNoRedundantCalls()
+    }
+
+    func testEachHostInputLeavesTheRadioAtOnce() async {
+        let changes: [(String, @Sendable (LocationSourceSelector) async -> Void)] = [
+            ("allowed (rule 1)", { await $0.setAllowed(false) }),
+            ("paired (B)", { await $0.setNodePaired(false) }),
+            ("crew (D)", { await $0.setCrewMatch(false) }),
+            ("navigating (rule 8)", { await $0.setNavigating(true) }),
+        ]
+        for (name, change) in changes {
+            let rig = Rig()
+            await rig.startOnNode()
+            await change(rig.selector)
+            let active = await rig.selector.active()
+            XCTAssertEqual(active, .phone, name)
+            rig.assertNoRedundantCalls()
+            await rig.selector.stop()
+        }
+    }
+
+    func testRule06InaccurateRadioFixLeavesTheRadioAndIsNotPassedOn() async {
+        let rig = Rig()
+        let out = LocationCollector(await rig.selector.myLocation())
+        let good = await rig.startOnNode()
+        rig.node.emit(rig.nodeFix(accuracyM: 100, lat: 50))
+        let ok = await rig.waitActive(.phone)
+        XCTAssertTrue(ok)
+        await rig.settle()
+        XCTAssertEqual(out.items, [good], "an inaccurate radio fix became my location")
+        let latest = await rig.selector.latest()
+        XCTAssertEqual(latest, ShownLocationFix(fix: good, state: .aging))
+    }
+
+    func testRule07HoldBeforeReturningToTheRadio() async {
+        let rig = Rig()
+        await rig.startOnNode()  // the first switch, at t0: no switch before it, so no hold
+        rig.availability.yield(false)
+        var ok = await rig.waitActive(.phone)  // switched back at t0
+        XCTAssertTrue(ok)
+        rig.availability.yield(true)
+        await rig.waitHandled()
         await rig.settle()
         var active = await rig.selector.active()
-        XCTAssertEqual(active, .node, "node stays active until the delay elapses")
-        XCTAssertEqual(rig.phone.calls, [])
-        XCTAssertEqual(rig.node.calls, ["start"])
-        await rig.clock.advance(byMs: 1)
+        XCTAssertEqual(active, .phone, "held right after a switch")
+        for second in [15, 30, 45] {
+            await rig.tick()
+            await rig.settle()
+            active = await rig.selector.active()
+            XCTAssertEqual(active, .phone, "held at \(second) s")
+        }
+        await rig.tick()  // 60 s since the last switch
+        ok = await rig.waitActive(.node)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(rig.phone.calls, ["start", "stop", "start", "stop"])
+        rig.assertNoRedundantCalls()
+    }
+
+    func testRule07ReturnsToTheRadioTheMomentTheHoldEndsNotOnTheNextTick() async {
+        let rig = Rig()
+        await rig.startOnPhone()
+        let armed = await rig.clock.waitForSleepers(1)  // the re-check timer: ticks at 15, 30, 45, 60, 75 s
+        XCTAssertTrue(armed)
+        await rig.clock.advance(byMs: 7_000)
+        rig.availability.yield(true)
+        await rig.waitHandled()
+        rig.node.emit(rig.nodeFix())
+        var ok = await rig.waitActive(.node)  // switched at 7 s
+        XCTAssertTrue(ok)
+        rig.availability.yield(false)
+        ok = await rig.waitActive(.phone)  // switched back at 7 s: the hold ends at 67 s
+        XCTAssertTrue(ok)
+        rig.availability.yield(true)
+        await rig.waitHandled()
+        let both = await rig.clock.waitForSleepers(2)  // the timer and the hold's wake
+        XCTAssertTrue(both)
+        await rig.clock.advance(byMs: 59_999)
+        await rig.settle()
+        var active = await rig.selector.active()
+        XCTAssertEqual(active, .phone, "held at 66.999 s")
+        await rig.clock.advance(byMs: 1)  // 67 s, between two ticks
+        ok = await rig.waitActive(.node)
+        XCTAssertTrue(ok, "the radio waited for the next tick")
+        active = await rig.selector.active()
+        XCTAssertEqual(active, .node)
+        rig.assertNoRedundantCalls()
+    }
+
+    func testRule11AStaleRadioFixIsNoticedOnTheTimer() async {
+        let rig = Rig()
+        await rig.startOnNode()  // its fix is taken at t0, when the timer was armed
+        for _ in 1...20 { await rig.tick() }  // 300 s: still fresh (rule 4)
+        await rig.settle()
+        var active = await rig.selector.active()
+        XCTAssertEqual(active, .node)
+        await rig.tick()  // 315 s
         let ok = await rig.waitActive(.phone)
         XCTAssertTrue(ok)
         active = await rig.selector.active()
         XCTAssertEqual(active, .phone)
-        XCTAssertEqual(rig.node.calls, ["start", "stop"])
-        XCTAssertEqual(rig.phone.calls, ["start"])
-        rig.assertNeverBothRunning()
     }
 
-    func testBlipShorterThanDelayNeverStartsPhone() async {
-        let rig = Rig()
+    func testRule14PhoneDeniedLetsTheRadioFeedWithTheArrowOpen() async {
+        let rig = Rig(navigating: true, phoneDenied: true)
         await rig.startOnNode()
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 5_000)
+        await rig.selector.setPhoneDenied(false)
+        let active = await rig.selector.active()
+        XCTAssertEqual(active, .phone, "with the permission back, G applies again")
+    }
+
+    func testRule14PhoneDeniedDoesNotSkipAToF() async {
+        let rig = Rig(allowed: false, phoneDenied: true)
+        await rig.startOnPhone()
         rig.availability.yield(true)
-        let cancelled = await eventually { rig.clock.sleeperCount == 0 }
-        XCTAssertTrue(cancelled, "the pending handover must be cancelled")
-        await rig.clock.advance(byMs: 60_000)
+        await rig.waitHandled()
+        rig.node.emit(rig.nodeFix())
         await rig.settle()
         let active = await rig.selector.active()
-        XCTAssertEqual(active, .node)
-        XCTAssertEqual(rig.phone.calls, [])
-        XCTAssertEqual(rig.node.calls, ["start"], "no restart on a blip")
-        rig.assertNeverBothRunning()
+        XCTAssertEqual(active, .phone)
     }
 
-    func testBlipAtLaunchBeforeLinkIsUpNeverStartsPhone() async {
+    // MARK: - Rule 13: one source feeds at a time
+
+    func testRule13PhoneGpsStopsBeforeTheRadioFeeds() async {
         let rig = Rig()
-        await rig.selector.start()
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 10_000)  // BLE link still coming up
+        let out = LocationCollector(await rig.selector.myLocation())
+        await rig.startOnPhone()
+        rig.phone.closeStopGate()
         rig.availability.yield(true)
+        await rig.waitHandled()
+        let fix = rig.nodeFix()
+        rig.node.emit(fix)
+        let parked = await eventually { rig.phone.stopIsWaiting }
+        XCTAssertTrue(parked)
+        await rig.settle()
+        var active = await rig.selector.active()
+        XCTAssertEqual(active, .phone, "the radio fed before the phone's GPS was off")
+        XCTAssertTrue(out.items.isEmpty, "a fix was fed while the phone was stopping")
+        rig.phone.openStopGate()
         let ok = await rig.waitActive(.node)
         XCTAssertTrue(ok)
-        await rig.clock.advance(byMs: 60_000)
-        XCTAssertEqual(rig.phone.calls, [])
+        XCTAssertFalse(rig.phone.running)
+        active = await rig.selector.active()
+        XCTAssertEqual(active, .node)
+        let fed = await eventually { out.items == [fix] }
+        XCTAssertTrue(fed)
     }
 
-    func testDelayRestartsAfterEachNewOutage() async {
-        let rig = Rig()
-        await rig.startOnNode()
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 14_000)
-        rig.availability.yield(true)
-        let cancelled = await eventually { rig.clock.sleeperCount == 0 }
-        XCTAssertTrue(cancelled)
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 14_000)  // 28 s in total, but only 14 s of this outage
-        await rig.settle()
-        XCTAssertEqual(rig.phone.calls, [])
-        await rig.clock.advance(byMs: 1_000)
-        let ok = await rig.waitActive(.phone)
-        XCTAssertTrue(ok)
-    }
-
-    func testRepeatedUnavailableDoesNotRestartTheDelay() async {
-        let rig = Rig()
-        await rig.startOnNode()
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 10_000)
-        rig.availability.yield(false)
-        await rig.waitHandled()
-        await rig.clock.advance(byMs: 5_000)
-        let ok = await rig.waitActive(.phone)
-        XCTAssertTrue(ok)
-    }
-
-    // MARK: - Phone -> node
-
-    func testPhoneToNodeImmediatelyAndPhoneStopped() async {
-        let rig = Rig()
-        await rig.startOnPhone()
-        rig.availability.yield(true)
-        let ok = await rig.waitActive(.node)  // no clock advance needed
-        XCTAssertTrue(ok)
-        XCTAssertEqual(rig.phone.calls, ["start", "stop"])
-        XCTAssertEqual(rig.node.calls, ["start"])
-        XCTAssertEqual(rig.tracker.currentlyRunning, 1)
-        rig.assertNeverBothRunning()
-    }
-
-    func testPhoneActiveIgnoresFurtherUnavailable() async {
-        let rig = Rig()
-        await rig.startOnPhone()
-        rig.availability.yield(false)
-        await rig.waitHandled()
-        // A handover would register its timer from its own task: give it time to show.
-        await rig.settle()
-        // Negative assertion: under load it can miss a late-armed handover (a false pass), never fail falsely.
-        XCTAssertEqual(rig.clock.sleeperCount, 0)
-        XCTAssertEqual(rig.phone.calls, ["start"])
-    }
-
-    // MARK: - Flapping and re-entrancy
-
-    func testRapidFlappingFromNodeEndsOnNodeWithPhoneNeverStarted() async {
+    func testRule13RapidFlappingNeverLeavesThePhoneRunningUnderTheRadio() async {
         let rig = Rig(yieldsInCalls: 5)
         await rig.startOnNode()
         for _ in 0..<5 {
@@ -355,96 +372,91 @@ final class LocationSourceSelectorTests: XCTestCase {
             rig.availability.yield(true)
         }
         await rig.waitHandled()
-        await rig.clock.advance(byMs: 60_000)
         await rig.settle()
-        let active = await rig.selector.active()
-        XCTAssertEqual(active, .node)
-        XCTAssertEqual(rig.phone.calls, [])
-        XCTAssertEqual(rig.node.calls, ["start"])
-        rig.assertNeverBothRunning()
-    }
-
-    func testRapidFlappingFromPhoneEndsOnNode() async {
-        let rig = Rig(yieldsInCalls: 5)
-        await rig.startOnPhone()
-        // true/false/true quickly: transitions are serialized and the last value wins.
-        rig.availability.yield(true)
-        rig.availability.yield(false)
-        rig.availability.yield(true)
+        var active = await rig.selector.active()
+        XCTAssertEqual(active, .phone, "held after the first drop")
+        XCTAssertTrue(rig.phone.running)
+        for _ in 0..<4 { await rig.tick() }
         let ok = await rig.waitActive(.node)
         XCTAssertTrue(ok)
-        await rig.waitHandled()
-        await rig.clock.advance(byMs: 60_000)
         await rig.settle()
-        let active = await rig.selector.active()
+        active = await rig.selector.active()
         XCTAssertEqual(active, .node)
-        XCTAssertEqual(rig.tracker.currentlyRunning, 1)
-        XCTAssertEqual(rig.phone.calls, ["start", "stop"])
+        XCTAssertFalse(rig.phone.running)
         XCTAssertEqual(rig.node.calls, ["start"])
-        rig.assertNeverBothRunning()
+        rig.assertNoRedundantCalls()
     }
 
-    func testRapidFlappingEndingUnavailableHandsOverOnce() async {
-        let rig = Rig(yieldsInCalls: 5)
-        await rig.startOnPhone()
-        rig.availability.yield(true)
-        rig.availability.yield(false)
-        rig.availability.yield(true)
-        rig.availability.yield(false)
-        let nodeUp = await rig.waitActive(.node)
-        XCTAssertTrue(nodeUp)
-        await rig.waitHandled()
-        let parked = await rig.clock.waitForSleepers(1)
-        XCTAssertTrue(parked)
-        await rig.clock.advance(byMs: 15_000)
-        let ok = await rig.waitActive(.phone)
+    // MARK: - Rules 12 and 15: the map never goes blank
+
+    func testRule12RadioToPhoneKeepsTheLastFixAgingUntilThePhonesFirst() async {
+        let rig = Rig()
+        let fix = await rig.startOnNode()
+        let shown = LocationCollector(await rig.selector.shownFixChanges())
+        await rig.selector.setAllowed(false)
+        let aging = ShownLocationFix(fix: fix, state: .aging)
+        var latest = await rig.selector.latest()
+        XCTAssertEqual(latest, aging, "the switch blanked the fix or kept it live")
+        let phoneFix = rig.phoneFix()
+        rig.phone.emit(phoneFix)
+        let ok = await rig.waitShown(phoneFix, .live)
         XCTAssertTrue(ok)
-        XCTAssertEqual(rig.tracker.currentlyRunning, 1)
-        rig.assertNeverBothRunning()
+        latest = await rig.selector.latest()
+        XCTAssertEqual(latest?.fix, phoneFix)
+        let expected: [ShownLocationFix?] = [
+            ShownLocationFix(fix: fix, state: .live), aging, ShownLocationFix(fix: phoneFix, state: .live),
+        ]
+        let sequence = await eventually { shown.items == expected }
+        XCTAssertTrue(sequence, "got \(shown.items)")
     }
 
-    func testSwitchingBothWaysRepeatedly() async {
-        let rig = Rig(yieldsInCalls: 3)
-        await rig.selector.start()
-        for round in 1...3 {
-            rig.availability.yield(true)
-            var ok = await rig.waitActive(.node)
-            XCTAssertTrue(ok, "round \(round) node")
-            rig.availability.yield(false)
-            _ = await rig.clock.waitForSleepers(1)
-            await rig.clock.advance(byMs: 15_000)
-            ok = await rig.waitActive(.phone)
-            XCTAssertTrue(ok, "round \(round) phone")
-        }
-        XCTAssertEqual(rig.node.calls, ["start", "stop", "start", "stop", "start", "stop"])
-        // The phone only ever starts after an outage, and stops when the node returns.
-        XCTAssertEqual(rig.phone.calls, ["start", "stop", "start", "stop", "start"])
-        rig.assertNeverBothRunning()
-    }
-
-    func testStopDuringPendingTransitionLeavesBothStopped() async {
-        let rig = Rig(yieldsInCalls: 20)
-        await rig.selector.start()
+    func testRule12PhoneToRadioShowsTheRadiosLatestFixAtOnce() async {
+        let rig = Rig()
+        await rig.startOnPhone()
+        let phoneFix = rig.phoneFix()
+        rig.phone.emit(phoneFix)
+        var ok = await rig.waitShown(phoneFix, .live)
+        XCTAssertTrue(ok)
+        let shown = LocationCollector(await rig.selector.shownFixChanges())
         rig.availability.yield(true)
-        async let stopping: Void = rig.selector.stop()
-        _ = await stopping
-        let active = await rig.selector.active()
-        XCTAssertEqual(active, .none)
-        XCTAssertEqual(rig.tracker.currentlyRunning, 0)
-        rig.assertNeverBothRunning()
+        await rig.waitHandled()
+        let nodeFix = rig.nodeFix()
+        rig.node.emit(nodeFix)
+        ok = await rig.waitShown(nodeFix, .live)
+        XCTAssertTrue(ok)
+        let expected: [ShownLocationFix?] = [
+            ShownLocationFix(fix: phoneFix, state: .live), ShownLocationFix(fix: phoneFix, state: .aging),
+            ShownLocationFix(fix: nodeFix, state: .live),
+        ]
+        ok = await eventually { shown.items == expected }
+        XCTAssertTrue(ok, "got \(shown.items)")
+    }
+
+    func testRule15ShownFixReadsLastSeenOnTheTimer() async {
+        let rig = Rig()
+        await rig.startOnPhone()
+        let old = rig.phoneFix(ageMs: LocationPolicy.lastSeenAfterMs - 10_000)
+        rig.phone.emit(old)
+        var ok = await rig.waitShown(old, .live)
+        XCTAssertTrue(ok)
+        await rig.tick()
+        ok = await rig.waitShown(old, .lastSeen)
+        XCTAssertTrue(ok, "an old position is kept and labelled, never hidden")
     }
 
     // MARK: - Stop
 
-    func testStopStopsRunningNodeAndGoesToNone() async {
+    func testStopStopsBothSourcesAndGoesToNone() async {
         let rig = Rig()
         await rig.startOnNode()
         await rig.selector.stop()
         let active = await rig.selector.active()
         XCTAssertEqual(active, .none)
         XCTAssertEqual(rig.node.calls, ["start", "stop"])
-        XCTAssertEqual(rig.phone.calls, [])
-        XCTAssertEqual(rig.tracker.currentlyRunning, 0)
+        XCTAssertEqual(rig.phone.calls, ["start", "stop"])
+        XCTAssertFalse(rig.phone.running)
+        XCTAssertFalse(rig.node.running)
+        rig.assertNoRedundantCalls()
     }
 
     func testStopStopsRunningPhone() async {
@@ -454,22 +466,17 @@ final class LocationSourceSelectorTests: XCTestCase {
         let active = await rig.selector.active()
         XCTAssertEqual(active, .none)
         XCTAssertEqual(rig.phone.calls, ["start", "stop"])
-        XCTAssertEqual(rig.node.calls, [])
-        XCTAssertEqual(rig.tracker.currentlyRunning, 0)
+        XCTAssertEqual(rig.node.calls, ["start", "stop"])
     }
 
-    func testStopCancelsPendingHandover() async {
+    func testStopEndsTheRecheckTimer() async {
         let rig = Rig()
-        await rig.startOnNode()
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
+        await rig.startOnPhone()
+        let armed = await rig.clock.waitForSleepers(1)
+        XCTAssertTrue(armed)
         await rig.selector.stop()
-        await rig.clock.advance(byMs: 60_000)
-        await rig.settle()
-        let active = await rig.selector.active()
-        XCTAssertEqual(active, .none)
-        XCTAssertEqual(rig.phone.calls, [], "a stopped selector must not turn the phone GPS on")
-        XCTAssertEqual(rig.node.calls, ["start", "stop"])
+        let ended = await eventually { rig.clock.sleeperCount == 0 }
+        XCTAssertTrue(ended)
     }
 
     func testStopIsIdempotentAndHarmlessBeforeStart() async {
@@ -481,140 +488,119 @@ final class LocationSourceSelectorTests: XCTestCase {
         await rig.selector.stop()
         await rig.selector.stop()
         XCTAssertEqual(rig.node.calls, ["start", "stop"])
+        XCTAssertEqual(rig.phone.calls, ["start", "stop"])
     }
 
-    func testAvailabilityAfterStopIsIgnored() async {
+    func testInputsAfterStopAreIgnored() async {
         let rig = Rig()
-        await rig.startOnNode()
+        await rig.startOnPhone()
         await rig.selector.stop()
         rig.availability.yield(true)
-        rig.availability.yield(false)
+        rig.node.emit(rig.nodeFix())
+        rig.phone.emit(rig.phoneFix())
+        await rig.selector.setAllowed(true)
+        await rig.clock.advance(byMs: 60_000)
         await rig.settle()
         let active = await rig.selector.active()
         XCTAssertEqual(active, .none)
+        let latest = await rig.selector.latest()
+        XCTAssertNil(latest)
         XCTAssertEqual(rig.node.calls, ["start", "stop"])
-        XCTAssertEqual(rig.phone.calls, [])
+        XCTAssertEqual(rig.phone.calls, ["start", "stop"])
     }
 
     func testStopClearsLatest() async {
         let rig = Rig()
         await rig.startOnNode()
-        rig.node.emit(locationFix(.node, timeMs: 5))
-        let got = await eventually { await rig.selector.latest() != nil }
-        XCTAssertTrue(got)
+        let shown = LocationCollector(await rig.selector.shownFixChanges())
         await rig.selector.stop()
         let latest = await rig.selector.latest()
         XCTAssertNil(latest)
+        let ok = await eventually { shown.items.count == 2 && shown.items.last == .some(nil) }
+        XCTAssertTrue(ok)
+    }
+
+    func testStopDuringPendingTransitionLeavesBothStopped() async {
+        let rig = Rig(yieldsInCalls: 20)
+        await rig.selector.start()
+        rig.availability.yield(true)
+        rig.node.emit(rig.nodeFix())
+        async let stopping: Void = rig.selector.stop()
+        _ = await stopping
+        let active = await rig.selector.active()
+        XCTAssertEqual(active, .none)
+        await rig.settle()
+        XCTAssertFalse(rig.phone.running)
+        XCTAssertFalse(rig.node.running)
+        rig.assertNoRedundantCalls()
     }
 
     // MARK: - Fixes
 
-    func testMyLocationYieldsActiveSourceFixes() async {
+    func testMyLocationYieldsTheFeedingSourcesFixes() async {
         let rig = Rig()
         let out = LocationCollector(await rig.selector.myLocation())
-        await rig.startOnNode()
-        let nodeFix = locationFix(.node, lat: 10, timeMs: 100)
-        rig.node.emit(nodeFix)
-        var ok = await eventually { out.items.count == 1 }
-        XCTAssertTrue(ok)
-        XCTAssertEqual(out.items, [nodeFix])
-        let latest = await rig.selector.latest()
-        XCTAssertEqual(latest, nodeFix)
-
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 15_000)
-        ok = await rig.waitActive(.phone)
-        XCTAssertTrue(ok)
-        let phoneFix = locationFix(.phone, lat: 20, timeMs: 200)
+        let nodeFix = await rig.startOnNode()
+        await rig.clock.advance(byMs: 1)
+        let newer = rig.nodeFix(lat: 12)
+        rig.node.emit(newer)
+        var ok = await eventually { out.items == [nodeFix, newer] }
+        XCTAssertTrue(ok, "got \(out.items)")
+        await rig.selector.setNavigating(true)
+        let phoneFix = rig.phoneFix()
         rig.phone.emit(phoneFix)
-        ok = await eventually { out.items.count == 2 }
-        XCTAssertTrue(ok)
-        XCTAssertEqual(out.items, [nodeFix, phoneFix])
-        let latest2 = await rig.selector.latest()
-        XCTAssertEqual(latest2, phoneFix)
+        ok = await eventually { out.items == [nodeFix, newer, phoneFix] }
+        XCTAssertTrue(ok, "got \(out.items)")
     }
 
-    func testLateFixesFromOldSourceAreDropped() async {
+    func testLateFixesFromTheStoppedPhoneAreDropped() async {
         let rig = Rig()
         let out = LocationCollector(await rig.selector.myLocation())
-        await rig.startOnNode()
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 15_000)
-        var ok = await rig.waitActive(.phone)
+        await rig.startOnPhone()
+        let first = rig.phoneFix(lat: 1)
+        rig.phone.emit(first)
+        var ok = await eventually { out.items == [first] }
         XCTAssertTrue(ok)
-
-        rig.node.emit(locationFix(.node, lat: 99, timeMs: 999))  // late fix from the stopped node
-        let good = locationFix(.phone, lat: 1, timeMs: 1_000)
-        rig.phone.emit(good)  // sentinel: ordered after the late one
-        ok = await eventually { out.items.contains(good) }
-        XCTAssertTrue(ok)
-        XCTAssertEqual(out.items, [good], "node fix leaked after the switch")
-        let latest = await rig.selector.latest()
-        XCTAssertEqual(latest, good)
-
-        // And the other way: a late phone fix after switching back to the node.
         rig.availability.yield(true)
+        await rig.waitHandled()
+        let nodeFix = rig.nodeFix()
+        rig.node.emit(nodeFix)
         ok = await rig.waitActive(.node)
         XCTAssertTrue(ok)
-        rig.phone.emit(locationFix(.phone, lat: 98, timeMs: 2_000))
-        let nodeGood = locationFix(.node, lat: 2, timeMs: 3_000)
-        rig.node.emit(nodeGood)
-        ok = await eventually { out.items.contains(nodeGood) }
+        rig.phone.emit(rig.phoneFix(lat: 98))  // late fix from the stopped phone
+        await rig.clock.advance(byMs: 1)
+        let sentinel = rig.nodeFix(lat: 3)
+        rig.node.emit(sentinel)
+        ok = await eventually { out.items.contains(sentinel) }
         XCTAssertTrue(ok)
-        XCTAssertEqual(out.items, [good, nodeGood], "phone fix leaked after the switch")
-    }
-
-    func testLatestClearsWhenActiveSourceChanges() async {
-        let rig = Rig()
-        await rig.startOnNode()
-        rig.node.emit(locationFix(.node, timeMs: 10))
-        var ok = await eventually { await rig.selector.latest() != nil }
-        XCTAssertTrue(ok)
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 15_000)
-        ok = await rig.waitActive(.phone)
-        XCTAssertTrue(ok)
-        let latest = await rig.selector.latest()
-        XCTAssertNil(latest, "the node's fix must not be reported as the phone's latest")
-    }
-
-    func testLatestIsNewestOfActiveSource() async {
-        let rig = Rig()
-        await rig.startOnNode()
-        rig.node.emit(locationFix(.node, lat: 1, timeMs: 10))
-        let second = locationFix(.node, lat: 2, timeMs: 20)
-        rig.node.emit(second)
-        let ok = await eventually { await rig.selector.latest() == second }
-        XCTAssertTrue(ok)
+        XCTAssertEqual(out.items, [first, nodeFix, sentinel], "phone fix leaked after the switch")
     }
 
     func testMultipleMyLocationSubscribersEachGetEveryFix() async {
         let rig = Rig()
         let a = LocationCollector(await rig.selector.myLocation())
         let b = LocationCollector(await rig.selector.myLocation())
-        await rig.startOnNode()
-        let fix = locationFix(.node, timeMs: 1)
-        rig.node.emit(fix)
+        await rig.startOnPhone()
+        let fix = rig.phoneFix(lat: 1)
+        rig.phone.emit(fix)
         let ok = await eventually { a.items == [fix] && b.items == [fix] }
         XCTAssertTrue(ok)
         b.cancel()
-        let fix2 = locationFix(.node, timeMs: 2)
-        rig.node.emit(fix2)
+        let fix2 = rig.phoneFix(lat: 2)
+        rig.phone.emit(fix2)
         let ok2 = await eventually { a.items == [fix, fix2] }
         XCTAssertTrue(ok2)
     }
 
     func testSubscribingLateMissesEarlierFixes() async {
         let rig = Rig()
-        await rig.startOnNode()
-        rig.node.emit(locationFix(.node, timeMs: 1))
-        _ = await eventually { await rig.selector.latest() != nil }
+        await rig.startOnPhone()
+        let early = rig.phoneFix(lat: 1)
+        rig.phone.emit(early)
+        _ = await rig.waitShown(early, .live)
         let late = LocationCollector(await rig.selector.myLocation())
-        let fix = locationFix(.node, timeMs: 2)
-        rig.node.emit(fix)
+        let fix = rig.phoneFix(lat: 2)
+        rig.phone.emit(fix)
         let ok = await eventually { late.items == [fix] }
         XCTAssertTrue(ok)
     }
@@ -626,32 +612,24 @@ final class LocationSourceSelectorTests: XCTestCase {
         let changes = LocationCollector(await rig.selector.activeChanges())
         let ok0 = await eventually { changes.items == [.none] }
         XCTAssertTrue(ok0, "first element is the current value")
-
-        await rig.selector.start()
-        rig.availability.yield(true)
-        _ = await rig.waitActive(.node)
-        rig.availability.yield(false)
-        _ = await rig.clock.waitForSleepers(1)
-        await rig.clock.advance(byMs: 15_000)
-        _ = await rig.waitActive(.phone)
-        rig.availability.yield(true)
-        _ = await rig.waitActive(.node)
+        await rig.startOnNode()
+        await rig.selector.setAllowed(false)
         await rig.selector.stop()
-        let ok = await eventually { changes.items == [.none, .node, .phone, .node, .none] }
+        let ok = await eventually { changes.items == [.none, .phone, .node, .phone, .none] }
         XCTAssertTrue(ok, "got \(changes.items)")
     }
 
     func testActiveChangesDoesNotRepeatTheSameValue() async {
         let rig = Rig()
         let changes = LocationCollector(await rig.selector.activeChanges())
-        await rig.selector.start()
-        rig.availability.yield(true)
-        rig.availability.yield(true)
-        rig.availability.yield(true)
-        _ = await rig.waitActive(.node)
+        await rig.startOnPhone()
+        rig.availability.yield(false)
+        rig.availability.yield(false)
+        await rig.selector.setNavigating(true)
         await rig.waitHandled()
+        await rig.tick()
         await rig.settle()
-        XCTAssertEqual(changes.items, [.none, .node])
+        XCTAssertEqual(changes.items, [.none, .phone])
     }
 
     func testLateActiveChangesSubscriberStartsAtCurrentValue() async {
@@ -659,16 +637,6 @@ final class LocationSourceSelectorTests: XCTestCase {
         await rig.startOnNode()
         let late = LocationCollector(await rig.selector.activeChanges())
         let ok = await eventually { late.items == [.node] }
-        XCTAssertTrue(ok)
-    }
-
-    func testMultipleActiveChangesSubscribers() async {
-        let rig = Rig()
-        let a = LocationCollector(await rig.selector.activeChanges())
-        let b = LocationCollector(await rig.selector.activeChanges())
-        await rig.selector.start()
-        rig.availability.yield(true)
-        let ok = await eventually { a.items == [.none, .node] && b.items == [.none, .node] }
         XCTAssertTrue(ok)
     }
 
@@ -711,7 +679,7 @@ final class LocationSourceSelectorTests: XCTestCase {
 
     func testSelectorDrivenByPacketSender() async {
         let tracker = LocationRunTracker()
-        let node = LocationFakeSource(kind: .node, tracker: tracker)
+        let node = LocationFakeSource(kind: .node, tracker: LocationRunTracker())
         let phone = LocationFakeSource(kind: .phone, tracker: tracker)
         let clock = ManualClock()
         let sender = LocationFakeSender(initial: .unavailable)
@@ -722,15 +690,15 @@ final class LocationSourceSelectorTests: XCTestCase {
         )
         await selector.start()
         sender.emit(.state(.ready(myNodeNum: 1)))
+        node.emit(LocationFix(lat: 1, lng: 2, fixTimeMs: clock.nowMs(), source: .node, nodeNum: 1))
         var ok = await eventually { await selector.active() == .node }
         XCTAssertTrue(ok)
         sender.emit(.state(.unavailable))
-        _ = await clock.waitForSleepers(1)
-        await clock.advance(byMs: 15_000)
         ok = await eventually { await selector.active() == .phone }
         XCTAssertTrue(ok)
-        XCTAssertLessThanOrEqual(tracker.peak, 1)
+        XCTAssertEqual(phone.calls, ["start", "stop", "start"])
         await selector.stop()
+        XCTAssertEqual(tracker.currentlyRunning, 0)
     }
 }
 

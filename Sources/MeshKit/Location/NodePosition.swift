@@ -68,6 +68,58 @@ public struct NodePosition: Sendable, Equatable, Codable {
         }
     }
 
+    /// Rule 10: a live packet's stamp is trusted from this long before the packet arrived.
+    public static let stampPastToleranceMs: Int64 = 15 * 60_000
+    /// Rule 10: ... up to this long after the earlier of its arrival and now. A node clock without
+    /// GPS lock may run ahead, and an old fix must not look fresh.
+    public static let stampFutureToleranceMs: Int64 = 60_000
+    /// Rule 10, my own seed only: my node's NodeDB position older than this does not stand in for
+    /// "my location" (festy's `MeshSeedPolicy`). Crew positions keep their age (rule 15).
+    public static let storedFixMaxAgeMs: Int64 = 10 * 60_000
+
+    /// When the fix was taken, checked against the phone's clock (rule 10); nil when it cannot be
+    /// trusted. Pure: `nowMs` is the phone's clock. For any node, so hosts use it for crew markers:
+    /// an old position keeps its time and reads "last seen" (rule 15), never "just now".
+    ///
+    /// No stamp may be later than `min(receivedAtMs, nowMs) + stampFutureToleranceMs` (an arrival of
+    /// 0, unknown, counts as now).
+    /// - `.packet`: the GPS stamp if plausible, else the node time if plausible, else `receivedAtMs`
+    ///   (the arrival really is "now" for a live packet). Plausible also means no earlier than
+    ///   `receivedAtMs - stampPastToleranceMs`.
+    /// - `.nodeInfo`, `.replayed`: the node may have held it for hours, so there is no earlier bound
+    ///   and `receivedAtMs` never stands in. The GPS stamp decides alone when present, else the node
+    ///   time; nil when it is missing or later than the bound.
+    ///
+    /// `trustedFixTimeMs` keeps its 0.4.0 meaning (no clock check); this is the stricter reading.
+    /// For my own "my location" fix use `myFixTimeMs(nowMs:)`.
+    public func checkedFixTimeMs(nowMs: Int64) -> Int64? {
+        let arrival = receivedAtMs > 0 ? receivedAtMs : nowMs
+        let upper = min(arrival, nowMs) + Self.stampFutureToleranceMs
+        let gps = gpsTimestampMs.flatMap { $0 > 0 ? $0 : nil }
+        switch origin {
+        case .packet:
+            let lower = arrival - Self.stampPastToleranceMs
+            func plausible(_ t: Int64) -> Bool { t > 0 && t >= lower && t <= upper }
+            if let gps, plausible(gps) { return gps }
+            if plausible(fixTimeMs) { return fixTimeMs }
+            return arrival
+        case .nodeInfo, .replayed:
+            guard let stamp = gps ?? (fixTimeMs > 0 ? fixTimeMs : nil), stamp <= upper else { return nil }
+            return stamp
+        }
+    }
+
+    /// The time to use when this is my own node's position, as "my location" (rule 10 and festy's
+    /// `MeshSeedPolicy`): `checkedFixTimeMs(nowMs:)`, and a NodeDB position (`.nodeInfo`, `.replayed`)
+    /// must also be at most `storedFixMaxAgeMs` old, else nil. `NodeLocationSource` uses it.
+    public func myFixTimeMs(nowMs: Int64) -> Int64? {
+        guard let time = checkedFixTimeMs(nowMs: nowMs) else { return nil }
+        switch origin {
+        case .packet: return time
+        case .nodeInfo, .replayed: return time >= nowMs - Self.storedFixMaxAgeMs ? time : nil
+        }
+    }
+
     /// Radius in metres of the circle around the reported point that holds the cell a reduced
     /// `precisionBits` leaves; nil for 0 (unspecified) or 32 and above (full precision, no claim).
     ///

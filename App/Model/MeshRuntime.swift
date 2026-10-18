@@ -132,10 +132,11 @@ final class MeshRuntime {
     var selector: LocationSourceSelector?
     var locationTasks: [Task<Void, Never>] = []
     var locationGeneration = 0
-    /// Whether the phone's location was refused when the selector was built (P3-12 fallback to the node).
+    /// The phone-denied value last given to the selector (rule 14: the radio may feed with the arrow open).
     var selectorBuiltDenied = false
     var activeSource: LocationSourceSelector.Active = .none
-    var lastFix: LocationFix?
+    /// "My location" as the selector says to draw it (live, aging through a switch, or last seen).
+    var shownFix: ShownLocationFix?
 
     var saveTail: Task<Void, Never>?
     var bluetoothTask: Task<Void, Never>?

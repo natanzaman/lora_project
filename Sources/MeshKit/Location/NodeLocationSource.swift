@@ -1,12 +1,14 @@
 import Foundation
 
 /// "My location" from the paired node's GPS: filters the Session's stream of every
-/// `NodePosition` (mine and friends') down to my own node.
+/// `NodePosition` (mine and friends') down to my own node. A fix's time is the rule 10 time
+/// (`NodePosition.myFixTimeMs(nowMs:)`, read with `clock`): a position without one is dropped.
 public actor NodeLocationSource: LocationSource {
     public nonisolated let kind: LocationSourceKind = .node
 
     private let positions: @Sendable () async -> AsyncStream<NodePosition>
     private let myNodeNum: @Sendable () async -> UInt32?
+    private let clock: MeshClock
     private let queue = LocationSerialQueue()
     private let output = LocationFanOut<LocationFix>()
 
@@ -18,10 +20,12 @@ public actor NodeLocationSource: LocationSource {
 
     public init(
         positions: @escaping @Sendable () async -> AsyncStream<NodePosition>,
-        myNodeNum: @escaping @Sendable () async -> UInt32?
+        myNodeNum: @escaping @Sendable () async -> UInt32?,
+        clock: MeshClock = SystemClock()
     ) {
         self.positions = positions
         self.myNodeNum = myNodeNum
+        self.clock = clock
     }
 
     deinit { task?.cancel() }
@@ -64,9 +68,10 @@ public actor NodeLocationSource: LocationSource {
         // Positions seen before our node number is known are ignored, not buffered.
         guard let mine = await myNodeNum() else { return }
         guard gen == generation, position.nodeNum == mine else { return }
-        // A NodeDB copy with no node time is dropped (R3): its receive time is when the dump arrived,
-        // so it would pass a fix of unknown age off as fresh "my location".
-        guard let time = position.trustedFixTimeMs else { return }
+        // Rule 10: a NodeDB copy with no plausible, recent stamp is dropped (R3): its receive time is
+        // when the dump arrived, so it would pass a fix of unknown age off as fresh "my location". A
+        // stamp from a node clock running ahead is not trusted either.
+        guard let time = position.myFixTimeMs(nowMs: clock.nowMs()) else { return }
         if let last = lastEmitted, last.nodeNum == mine, time <= last.timeMs { return }
         lastEmitted = (mine, time)
         output.yield(LocationFix(
