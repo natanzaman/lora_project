@@ -36,10 +36,19 @@ MeshKit is pre-1.0 and has bumped the minor version for breaking changes (0.3.0 
 ### Session
 - "(fable-40) P2E: unified location policy (0.4.1)", worktree branch/name `lora-fable40-p2e-location-policy`, from main.
 - Orchestrator Opus medium; implementer Opus high (state machine for what the map shows; FR-1 is transport lifecycle); exit review Opus high (`meshkit-code-reviewer`) from the brief + diff; fix re-check for serious findings.
-- Done: `tools/check.sh` ALL CHECKS PASSED on the branch rebased on main; review findings fixed; handoff; one report to the hub. Hub: merge `--no-ff`, gate, push, annotated tag `0.4.1` (or `0.5.0`), push the tag.
+- Done: `tools/check.sh` ALL CHECKS PASSED on the branch rebased on main; review findings fixed; handoff; one report to the hub. Hub: merge `--no-ff`, gate, push. **No tag yet**: the Fable review below comes first.
+
+### Fable review (after the merge, before the tag)
+Natan, 2026-10-17: "add a Fable review after task one".
+1. Hub writes `docs/briefs/release-0.4.1-fable-review-brief.md` (scope `0.4.0..main`, the 0.4.1 plan, the location policy draft, the P2E handoff) and launches a read-only reviewer subagent on Fable, high effort, like the fable-40 final review (`docs/briefs/fable40-final-review.md`). Findings use blocker / should-fix / minor, written to `docs/briefs/release-0.4.1-fable-review.md`.
+2. Triage (Natan's rule):
+   - **Blocker and should-fix**: fixed without asking, unless the finding is a real policy or product question; those go to Natan. Fixes: one `implementer` (Opus high for the location state machine or transport lifecycle, Sonnet for docs and simple fixes) in a worktree `lora-0-4-1-review-fixes`, regression test first; `code-reviewer` fix re-check (Opus medium) for each blocker or serious should-fix; hub merges, gates, pushes.
+   - **Minor and nits**: not fixed; listed to Natan, who decides which to fix before the tag.
+   - Hub reports to Natan: review passed or not, what was fixed (commits), the policy questions, the minor list.
+3. Natan's go → hub tags `0.4.1` (or `0.5.0`) and pushes the tag. Only then Task 2 starts: Task 1 must be fully complete first.
 
 ## Task 2: festy adopts the new release (festy_app)
-Kickoff: `docs/briefs/festy-adopt-0.4.1-kickoff.md` (retargeted to 0.4.1: one jump from festy's 0.3.0 pin, includes the 0.4.0 breaking changes plus 0.4.1, and festy then deletes its own `MyLocationDirector` policy in favour of the MeshKit one). Starts after Task 1's tag.
+Kickoff: `docs/briefs/festy-adopt-0.4.1-kickoff.md` (retargeted to 0.4.1: one jump from festy's 0.3.0 pin, includes the 0.4.0 breaking changes plus 0.4.1, and festy then deletes its own `MyLocationDirector` policy in favour of the MeshKit one). Starts after Task 1's tag (Fable review done, Natan's go).
 
 ## Task 3: phone tests (Natan, with a hub or test chat)
 After Task 2 builds on a phone. Checklist to write then, from: festy invite/PIN after the store swap; receipt `want_ack` under load; coarse accuracy vs firmware; real BLE state restore; background reconnect after a same-launch pairing (F40-FR-1, now fixed: verify); the 2E policy on the map (switch hold, aging marker, "last seen" after 15 min, arrow/finder → phone); whether the radio sends its own position on every 120 s fix; whether position timestamps are always GPS time (decides whether rule 10 can go); whether firmware accepts the phone's time (rule 17) while it has GPS time. Hardware steps as a numbered list; never print invites or PINs; never confirm an SOS.

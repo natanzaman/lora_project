@@ -20,6 +20,8 @@ festy_app uses MeshKit for off-grid crew texting and locations. MeshKit `0.4.0` 
 4. Pairing storage: `FilePairingStateStore` only if nothing else festy reads lives in that file; it writes only the pairing keys and two writers on one URL quarantine each other. Otherwise keep one writer (wrap festy's own store, as the demo's `DemoPairingStore`) or give pairing its own URL.
 5. Location: move festy onto MeshKit's policy (`LocationSourceSelector` with the 2E policy) and delete the policy in `festy_app/App/Mesh/MyLocationDirector.swift` (keep only host wiring).
 6. Snapshot v4: a 0.4.0 build rewrites the delivery file as v4, which a 0.3.0 build moves aside (downgrade loses the queue). Note it in festy's release notes.
+7. Location policy rule 15 (`docs/briefs/location-policy-draft.md`, Natan 2026-10-17): never hide an old position, mine or a crew member's; after 15 min label it "last seen <time>" (simple label; richer style later). Crew markers are festy's map.
+8. Share a radio fix with festy's ± estimate (`MeshAccuracy`) instead of `horizontalAccuracy: -1` (`App/CrewModel.swift` `publishNodeFix`), so crew members and the arrival check get an accuracy.
 
 ## Done when
 - festy builds with 0 warnings and its own test command passes (run it yourself); `swift package resolve` shows MeshKit 0.4.1.
