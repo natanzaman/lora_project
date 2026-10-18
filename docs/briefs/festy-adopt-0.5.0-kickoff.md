@@ -12,7 +12,7 @@ festy_app uses MeshKit for off-grid crew texting and locations; MeshKit is built
 
 ## Read first
 - `~/lora_project/docs/festy-integration.md`: "0.4.0 breaking changes" (finished list; each item says what festy does), "Cross-cutting 0.4.0 notes", and "0.5.0 changes" with its **"What festy must do in Task 2"** list (items 0-5). That list is the location scope.
-- `~/lora_project/decisions.md`: "Deferred findings" F40-FR-1, F40-FR-4, F40-2B-6; P2E entries and "0.5.0 Fable review triage".
+- `~/lora_project/decisions.md`: "Deferred findings" F40-FR-4, F40-2B-6 (F40-FR-1 is fixed in 0.5.0; background reconnect is a Task 3 phone test); P2E entries and "0.5.0 Fable review triage".
 - `~/lora_project/docs/briefs/location-policy-draft.md` (rules 1-17; rule 15 "last seen").
 
 ## Scope
@@ -30,4 +30,4 @@ festy_app uses MeshKit for off-grid crew texting and locations; MeshKit is built
 - Opus high review findings fixed (fix re-check for serious ones); committed on the branch (not merged to festy main: the lora hub asks Natan); handoff written; one report (SendMessage) to local_257350c5 with the handoff path and a 3-5 line result.
 
 ## Not covered (Task 3, phone tests)
-- Invite/PIN after the store swap, receipt `want_ack` under load, real BLE restore, background reconnect (F40-FR-1), the location policy on the map, firmware accepting `set_time_only`, own-position cadence and GPS stamps (decisions.md UNVERIFIED list).
+- Invite/PIN after the store swap, receipt `want_ack` under load, real BLE restore, background reconnect (F40-FR-1), the location policy on the map, firmware accepting `set_time_only`, own-position cadence and GPS stamps (decisions.md UNVERIFIED list), and a fixed-position node whose `Position.timestamp` is set once now reading "last seen <days>" (RV-3).
