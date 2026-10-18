@@ -8,7 +8,7 @@ festy_app gets crew texting and locations from MeshKit. 0.4.0 (fable-40 Phase 2)
 ## Task 1: MeshKit 0.4.1 (lora_project)
 
 ### Precondition (Natan)
-- Edit `docs/briefs/location-policy-draft.md` (rows, or "Natan's changes"), then set Status `ready` or tell the hub. Unchanged since `da3f8be`. Open questions in it: accept the *new* rows (accuracy gate, "fresh" 4 min vs 5 min, aging marker on radio → phone)? Which accuracy is "accurate enough" (e.g. reject a fix whose `accuracyM` is coarse, from `coarseAccuracyM`)?
+- `docs/briefs/location-policy-draft.md` was rewritten 2026-10-17 (chat 11) as a festy vs MeshKit comparison, 17 rules with a recommended value each; Natan decided rules 10, 15 and 17 in chat. Natan sets Status `ready` (or tells the hub).
 - From the edited table the hub writes `docs/briefs/fable40-p2e.md` and sends Natan a short outline for a yes.
 
 ### In scope
@@ -16,6 +16,7 @@ festy_app gets crew texting and locations from MeshKit. 0.4.0 (fable-40 Phase 2)
 |---|---|---|
 | 2E policy | One pure policy type in `Sources/MeshKit/Location/`. Inputs: phone fix, node fix + accuracy, link state, crew match, time since last switch, arrow/finder open, time since reconnect. Output: chosen source + aging flag. One test per table row. `LocationSourceSelector` uses it. | draft table; chat 7 handoff "2E brief" |
 | F40-2A-1 | Accuracy gate (closed by 2E). | decisions.md |
+| Radio clock | Rule 17: on every connect, send the phone's clock to the paired radio (admin `set_time_only`, in `Sources/MeshProto`, unused today). Outside `Sources/MeshKit/Location/` (session/connect code): the brief names the files. | location-policy-draft.md rule 17 |
 | F40-FR-7 | `positions(replayCurrent: true)` keeps the stored origin's trusted time (`Session.swift` ~356-366, `NodePosition.swift` ~58-66; `SessionPositionTests`). | decisions.md |
 | F40-FR-1 | BLE connect bound only on a transport's first connect (`BLETransport.swift:276`, `BLENodeDiscovery.swift:75-84`); tests with fake central + manual clock (second connect still pending at 21 s; pair, drop, +25 s still connecting). Own commit, may be its own worktree `lora-fable40-fr1-reconnect-bound`. | decisions.md; final review FR-1 |
 | F40-FR-6 | Emit `.storageFailed(file: .deliveryQueue, operation: .load, code: "quarantined")` when the no-engine read finds a quarantined file. Small, additive. | decisions.md |
@@ -41,4 +42,4 @@ MeshKit is pre-1.0 and has bumped the minor version for breaking changes (0.3.0 
 Kickoff: `docs/briefs/festy-adopt-0.4.1-kickoff.md` (retargeted to 0.4.1: one jump from festy's 0.3.0 pin, includes the 0.4.0 breaking changes plus 0.4.1, and festy then deletes its own `MyLocationDirector` policy in favour of the MeshKit one). Starts after Task 1's tag.
 
 ## Task 3: phone tests (Natan, with a hub or test chat)
-After Task 2 builds on a phone. Checklist to write then, from: festy invite/PIN after the store swap; receipt `want_ack` under load; coarse accuracy vs firmware; real BLE state restore; background reconnect after a same-launch pairing (F40-FR-1, now fixed: verify); the 2E policy on the map (switch hold, aging marker, arrow/finder → phone). Hardware steps as a numbered list; never print invites or PINs; never confirm an SOS.
+After Task 2 builds on a phone. Checklist to write then, from: festy invite/PIN after the store swap; receipt `want_ack` under load; coarse accuracy vs firmware; real BLE state restore; background reconnect after a same-launch pairing (F40-FR-1, now fixed: verify); the 2E policy on the map (switch hold, aging marker, "last seen" after 15 min, arrow/finder → phone); whether the radio sends its own position on every 120 s fix; whether position timestamps are always GPS time (decides whether rule 10 can go); whether firmware accepts the phone's time (rule 17) while it has GPS time. Hardware steps as a numbered list; never print invites or PINs; never confirm an SOS.
