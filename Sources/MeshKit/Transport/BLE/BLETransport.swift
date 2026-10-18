@@ -24,9 +24,11 @@ import Foundation
 /// iOS: background use needs `UIBackgroundModes` `bluetooth-central`, and the
 /// app must create its central with the same restore identifier early in
 /// launch so the system can hand back a node it kept connected
-/// (`BLETransport.restored`). A background reconnect wants
-/// `connectTimeoutMs = nil`, so the connect request waits until the node is
-/// back in range.
+/// (`BLETransport.restored`). A background reconnect needs a connect request
+/// that waits until the node is back in range: `connectTimeoutMs` bounds only
+/// the connect before this transport's first link came up, so every later
+/// connect (a lost-link reconnect) waits without it. A transport that never had
+/// a link, such as a relaunch's, wants `connectTimeoutMs = nil` for that.
 public final class BLETransport: MeshTransport, @unchecked Sendable {
     public let peripheralID: BLEPeripheralID
     public let events: AsyncStream<TransportEvent>
@@ -98,6 +100,9 @@ public final class BLETransport: MeshTransport, @unchecked Sendable {
     private var nextWriteID = 0
     /// The last teardown's `peripheral.disconnect()`; a redial waits for it.
     private var closing: Task<Void, Never>?
+    /// A link came up once: every later connect is a reconnect, which waits for
+    /// the node without `connectTimeoutMs` (in the background iOS may never run that timer).
+    private var hadLink = false
 
     public init(
         central: any BLECentral, peripheralID: BLEPeripheralID,
@@ -233,7 +238,7 @@ public final class BLETransport: MeshTransport, @unchecked Sendable {
             } catch {
                 throw SetupFailure(Self.radioMessage(error))
             }
-            let p = try await dial()
+            let p = try await dial(timeoutMs: locked { hadLink } ? nil : config.connectTimeoutMs)
             peripheral = p
             guard adopt(p, generation: generation) else { throw CancellationError() }
             try await setupStep("discovering the Meshtastic service") {
@@ -269,11 +274,11 @@ public final class BLETransport: MeshTransport, @unchecked Sendable {
         case timerStopped
     }
 
-    /// `central.connect`, bounded by `connectTimeoutMs`. The request itself never
-    /// expires, so a timeout cancels it; a handle that still slips through is closed.
-    private func dial() async throws -> any BLEPeripheral {
+    /// `central.connect`, bounded by `timeoutMs` when there is one. The request itself
+    /// never expires, so a timeout cancels it; a handle that still slips through is closed.
+    private func dial(timeoutMs: Int64?) async throws -> any BLEPeripheral {
         let central = central, id = peripheralID, clock = clock
-        guard let ms = config.connectTimeoutMs else { return try await central.connect(id) }
+        guard let ms = timeoutMs else { return try await central.connect(id) }
         let (peripheral, failure, timedOut) = await withTaskGroup(of: DialStep.self) {
             group -> ((any BLEPeripheral)?, Error?, Bool) in
             group.addTask {
@@ -342,6 +347,7 @@ public final class BLETransport: MeshTransport, @unchecked Sendable {
             guard isAttempt(generation) else { return false }
             let link = Link(generation: generation, peripheral: peripheral, info: info)
             phase = .connected(link)
+            hadLink = true
             continuation.yield(.state(.connected))
             // Both start under the lock: no data can precede `.connected`.
             startEventsLocked(link)

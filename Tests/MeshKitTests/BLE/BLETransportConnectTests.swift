@@ -291,6 +291,50 @@ final class BLETransportConnectTests: XCTestCase {
         rig.assertGrammar()
     }
 
+    /// F40-FR-1: `connectTimeoutMs` bounds a transport's connects only until its first link came
+    /// up (a handle whose setup failed is not one); a lost-link reconnect then waits for the node.
+    func testConnectTimeoutBoundsOnlyConnectsBeforeTheFirstLink() async throws {
+        let rig = BLERig()
+        let timeout = try XCTUnwrap(rig.config.connectTimeoutMs)
+        var broken = FakeBLEPeripheral.Setup()
+        broken.services = [BLEUUID("180A"): [BLEUUID("2A29")]]
+        rig.central.setup = broken
+        let failedSetup = await bleThrown { try await rig.transport.connect() }
+        XCTAssertNotNil(bleConnectFailure(failedSetup), "\(String(describing: failedSetup))")
+        rig.central.setup = FakeBLEPeripheral.Setup()
+
+        rig.central.defaultConnect = .hang
+        let bounded = BLEPending { try await rig.transport.connect() }
+        let timedOut = await rig.advance(until: { bounded.isFinished }, maxMs: timeout + 1_000)
+        XCTAssertTrue(timedOut, "a connect before any link came up must give up after connectTimeoutMs")
+        XCTAssertNotNil(bleConnectFailure(bounded.error), "\(String(describing: bounded.error))")
+        XCTAssertEqual(rig.central.cancelledConnects, 1)
+
+        rig.central.defaultConnect = .succeed
+        let h = try await rig.connectAndSettle()
+        h.dropLink(reason: "out of range")
+        await rig.waitDisconnects(3)
+        rig.central.defaultConnect = .hang
+        let reconnect = BLEPending { try await rig.transport.connect() }
+        let dialled = await eventually { rig.central.hangingConnects == 1 }
+        XCTAssertTrue(dialled)
+        let gaveUp = await rig.advance(until: { reconnect.isFinished }, maxMs: timeout + 1_000)
+        XCTAssertFalse(gaveUp, "a reconnect after a link came up must wait without connectTimeoutMs")
+        XCTAssertEqual(rig.central.cancelledConnects, 1)
+        for _ in 0..<6 { await rig.clock.advance(byMs: 600_000) }
+        await rig.settle()
+        XCTAssertFalse(reconnect.isFinished)
+        XCTAssertEqual(rig.central.hangingConnects, 1)
+
+        await rig.transport.disconnect()
+        let error = await reconnect.wait()
+        XCTAssertNotNil(bleConnectFailure(error), "\(String(describing: error))")
+        XCTAssertEqual(rig.central.cancelledConnects, 2)
+        await rig.settle()
+        XCTAssertEqual(rig.disconnects.count, 4, "\(rig.all.map(bleDescribe))")
+        rig.assertGrammar()
+    }
+
     func testDisconnectDuringSetupCancelsTheConnect() async throws {
         var setup = FakeBLEPeripheral.Setup()
         setup.holdAll = [.discover]

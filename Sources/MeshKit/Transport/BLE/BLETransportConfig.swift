@@ -10,7 +10,9 @@ public struct BLETransportConfig: Sendable, Equatable {
     /// How long connect() waits for the radio to report poweredOn. Not applied while it reports
     /// poweredOff: the wait then lasts until the user switches Bluetooth on or the caller cancels.
     public var bluetoothReadyTimeoutMs: Int64
-    /// nil = wait for the node indefinitely (iOS background reconnect: a CoreBluetooth connect request never expires).
+    /// Bounds only connects made before this transport's first link came up (F40-FR-1); every reconnect after
+    /// that waits for the node. nil = wait indefinitely from the start (iOS background reconnect: a CoreBluetooth
+    /// connect request never expires).
     public var connectTimeoutMs: Int64?
     /// Discovery, subscribe, and every read/write until the first FromRadio read of a link succeeds. Long because the first encrypted access shows the OS pairing dialog and waits for the user to type the PIN.
     public var setupTimeoutMs: Int64

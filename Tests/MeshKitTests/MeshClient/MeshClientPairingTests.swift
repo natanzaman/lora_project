@@ -175,6 +175,40 @@ final class MeshClientPairingTests: XCTestCase {
         await client.stop()
     }
 
+    // 11 (F40-FR-1)
+    /// A node paired in this launch gets the 20 s first-connect bound (`firstPairing: true`); a
+    /// lost-link reconnect on the same transport must not keep it (in the background iOS may never
+    /// run that timer), so it stays pending while the node is out of range.
+    func testAReconnectAfterPairingWaitsForTheNodeWithoutTheConnectBound() async throws {
+        let rig = MeshClientRig()
+        let central = FakeBLECentral()
+        let meshNode = FakeMeshtasticNode(node: MockNode(), central: central)
+        let ble = BLENodeDiscovery(central: central, clock: rig.clock)
+        let transport = try XCTUnwrap(
+            ble.transport(for: BLERig.peripheralID.description, crew: nil, firstPairing: true))
+        rig.discovery.override(id: nodeID, with: transport)
+        let (client, events) = await rig.readyClient(crew: nil)
+
+        central.defaultConnect = .hang
+        try XCTUnwrap(central.current).dropLink(reason: "out of range")
+        let redialled = await rig.drive(stepMs: 250, maxSteps: 200) { central.hangingConnects == 1 }
+        XCTAssertTrue(redialled, "the session never redialled; links: \(events.links)")
+        _ = await rig.drive(stepMs: 500, maxSteps: 50) { false }
+        await rig.settle()
+        XCTAssertEqual(central.cancelledConnects, 0, "the reconnect gave up after the first-connect bound")
+        XCTAssertEqual(central.connectCalls, 2)
+        XCTAssertEqual(central.hangingConnects, 1)
+        let session = await client.currentSession()
+        let state = await session?.state()
+        XCTAssertEqual(state, .connecting)
+        guard case .reconnecting? = events.links.last else {
+            return XCTFail("expected a pending reconnect, links: \(events.links)")
+        }
+        XCTAssertTrue(events.failures.isEmpty)
+        await client.stop()
+        withExtendedLifetime(meshNode) {}
+    }
+
     // 12
     func testAfterUnpairTheOldSessionsEventsAreNotForwarded() async throws {
         let rig = MeshClientRig()
