@@ -50,6 +50,7 @@ The policy is checked on every input change and every 15 s (rule 11). The two GP
 | 14 | *new:* phone location permission denied, or location off | Not handled | Not handled | Radio allowed even with arrow/finder open (G is skipped); A–F still apply | Accuracy: otherwise someone with a working radio but no phone permission has no "my location" at all |
 | 15 | *new:* old positions (mine and every crew member's) | No marker | No marker | Never hide an old position. After 15 min, label it plainly: "last seen <time>". A richer style can come later (Natan, 2026-10-17) | Clarity: people stay findable from their last position, and nobody mistakes it for a live one. 15 min matches festy's oldest-stamp limit (rule 10). Crew members' markers are drawn by festy's map, so that part is festy's change |
 | 16 | *new:* lag while moving | Not handled | Not handled | Accept it; no rule. Shorten the radio's 120 s fix interval only if the phone tests show a problem | A "fresh" radio fix can be up to 120 s old: about 170 m behind at walking pace (1.4 m/s). Rule 8 already gives the phone's GPS where it matters; a shorter interval costs radio battery |
+| 17 | *new:* set the radio's clock on connect | Not done | Not done (Meshtastic's admin `set_time_only` is in MeshKit's protos, unused) | On every connect, MeshKit sends the phone's clock (UTC seconds) to the paired radio. Keep rule 10 as well (Natan, 2026-10-17) | Accuracy: fixes the cause of wrong stamps on my radio. Rule 10 still catches stamps written before the clock was set (the radio's stored list) and stamps from crew radios whose own phone never set them. Phone clock, not Firebase: works offline. Not verified: whether firmware accepts it while the radio has GPS time |
 
 ## To add (in the rules above)
 
@@ -57,6 +58,7 @@ The policy is checked on every input change and every 15 s (rule 11). The two GP
 2. **Rule 14, phone permission denied.** Why: no "my location" at all otherwise, even with a working radio.
 3. **Rule 15, old positions stay, labelled "last seen <time>" after 15 min.** Why: an old position is still useful for finding someone, but must not look live.
 4. **Rule 16, lag while moving: accepted, measured on phones.** Why: a known cost of the radio's GPS, so it's a decision, not a surprise.
+5. **Rule 17, set the radio's clock on connect (and keep rule 10).** Why: radios without a GPS lock have no correct time; this fixes my own radio's clock at the source, and rule 10 covers what it can't.
 
 ## To remove or improve
 
