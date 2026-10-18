@@ -31,6 +31,10 @@ Purpose: MeshKit gives festy off-grid crew texting and locations. P2E puts one t
 - Review done: 2 bugs (1 own-fix GPS stamp makes stale fix fresh; 4 rule-17 write lost on notReady), 4 minor (2 rule 6 latitude, 3 FR-6 repeat, 5 FR-7 partial, 6 selector housekeeping), all confirmed; verdict 0.5.0 confirmed; no persisted change. Full triage and fix brief: `docs/briefs/fable40-p2e-review-fixes.md` (also the challenges for the hub). Rule 6 is fixed to the draft's "under 19 bits" wording, so Natan question 1 below is answered by the draft unless he disagrees.
 - Fix implementer (meshkit-implementer, Opus high, `.build-impl-1`) launched for items 1-7 incl. the flake; its report arrives in this chat. The first gate (Haiku waiter at 8faf0a1) may overlap its edits: ignore that result, the final gate runs after the fixes.
 
+## First gate result (8faf0a1, Haiku waiter)
+- `PASS swift build, 0 warnings / PASS swift test x3 / PASS iOS Simulator build / PASS xcodegen reproducible / PASS demo app build / FAIL Python venv missing at <worktree>/tools/ref_python/.venv/bin/python / PASS field report tests: Ran 34 tests / PASS secret scan / CHECKS FAILED`.
+- Cause: the worktree had no venv. Fixed by a symlink `tools/ref_python/.venv -> /Users/natanzamanzadeh/lora_project/tools/ref_python/.venv` (no new venv). It shows as untracked (`.venv/` ignore pattern does not match a symlink): **remove it (`rm tools/ref_python/.venv`) after the final gate** so `git status` is clean.
+
 ## Next steps
 1. When the fix report arrives: check `git diff --stat` (only the brief's files), commit the fixes; send items 1 and 4 (fix diff + finding) to meshkit-code-reviewer, Opus medium, as a fix re-check (no tests, no CLAUDE.md/decisions.md). Re-soak the flake 18× (Haiku meshkit-verifier, command in the review-fix brief item 7).
 2. Fill the flake entry in decisions.md, commit docs. Rebase on origin/main, full gate via Haiku waiter (`tools/check.sh > .build-check/gate-p2e.txt 2>&1`).
