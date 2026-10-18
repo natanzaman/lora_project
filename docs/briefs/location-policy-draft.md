@@ -1,6 +1,6 @@
 # Location policy: combined draft (Natan's to edit)
 
-Status: **draft, waiting on Natan's edits.** Once he's done, the hub writes the 2E brief (`docs/briefs/fable40-p2e.md`) from this file, for MeshKit 0.4.1 (`docs/briefs/release-0.4.1-plan.md`, Task 1). The demo and festy both adopt the policy.
+Status: **ready** (Natan, 2026-10-17, chat 12: "The location policy draft is ready."). Once he's done, the hub writes the 2E brief (`docs/briefs/fable40-p2e.md`) from this file, for MeshKit 0.4.1 (`docs/briefs/release-0.4.1-plan.md`, Task 1). The demo and festy both adopt the policy.
 
 How to edit: change any cell in place, add rows, or strike them out, or write under "Natan's changes". The **Recommended** column is the hub's suggestion; it becomes the policy unless you change it. When you're done, set Status to `ready` (or just tell the hub).
 
