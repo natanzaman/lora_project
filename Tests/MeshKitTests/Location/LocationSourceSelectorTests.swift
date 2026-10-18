@@ -344,6 +344,31 @@ final class LocationSourceSelectorTests: XCTestCase {
         await selector.stop()
     }
 
+    func testRule04AFutureGpsStampOnALivePacketKeepsThePhone() async {
+        // My radio's RTC ran fast when it took its last fix; the send time is now correct. The future
+        // stamp is rejected and the send time must not stand in, so the node yields nothing.
+        let clock = ManualClock()
+        let feed = LocationPositionFeed(myNodeNum: 7)
+        let node = feed.makeSource(clock: clock)
+        let phone = LocationFakeSource(kind: .phone, tracker: LocationRunTracker())
+        let availability = AvailabilityFeed()
+        let selector = LocationSourceSelector(
+            node: node, phone: phone, nodeAvailability: availability.stream, clock: clock)
+        let nodeOut = LocationCollector(await node.fixes())
+        await selector.start()
+        availability.yield(true)
+        let handled = await eventually { availability.handledAll }
+        XCTAssertTrue(handled)
+        let now = clock.nowMs()
+        feed.emit(locationPosition(7, fixTimeMs: now - 1_000, receivedAtMs: now, gpsTimestampMs: now + 2 * 60_000))
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertTrue(nodeOut.items.isEmpty, "a future GPS stamp read as a fresh fix")
+        let active = await selector.active()
+        XCTAssertEqual(active, .phone, "a future GPS stamp moved my location to the radio")
+        XCTAssertEqual(phone.calls, ["start"])
+        await selector.stop()
+    }
+
     func testRule14PhoneDeniedLetsTheRadioFeedWithTheArrowOpen() async {
         let rig = Rig(navigating: true, phoneDenied: true)
         await rig.startOnNode()

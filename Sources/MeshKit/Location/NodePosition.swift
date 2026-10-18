@@ -111,10 +111,12 @@ public struct NodePosition: Sendable, Equatable, Codable {
 
     /// The time to use when this is my own node's position, as "my location" (rule 10 and festy's
     /// `MeshSeedPolicy`): `checkedFixTimeMs(nowMs:)`, except
-    /// - `.packet`: a GPS stamp no later than the upper bound decides alone, however old. A radio that
-    ///   lost lock keeps sending its last fix with a fresh send time; clamping its old stamp to the
-    ///   arrival would hold "my location" on the radio (rules 4, 10). A packet with no stamp at all
-    ///   (no GPS stamp, no node time) is nil: its arrival says nothing about when the fix was taken.
+    /// - `.packet`: a present GPS stamp decides alone, in both directions: no later than the upper
+    ///   bound it is the time however old, later than it the position is nil. A radio that lost lock
+    ///   keeps sending its last fix with a fresh send time; letting the send time or the arrival stand
+    ///   in for an old or future-dated stamp would hold "my location" on the radio (rules 4, 10).
+    ///   Without a GPS stamp it is `checkedFixTimeMs(nowMs:)` when the node sent a time, else nil: the
+    ///   arrival alone says nothing about when the fix was taken.
     /// - `.nodeInfo`, `.replayed`: must also be at most `storedFixMaxAgeMs` old, else nil.
     /// `NodeLocationSource` uses it.
     public func myFixTimeMs(nowMs: Int64) -> Int64? {
@@ -122,8 +124,8 @@ public struct NodePosition: Sendable, Equatable, Codable {
         case .packet:
             let arrival = receivedAtMs > 0 ? receivedAtMs : nowMs
             let upper = min(arrival, nowMs) + Self.stampFutureToleranceMs
-            if let gps = gpsTimestampMs, gps > 0, gps <= upper { return gps }
-            guard (gpsTimestampMs ?? 0) > 0 || fixTimeMs > 0 else { return nil }
+            if let gps = gpsTimestampMs, gps > 0 { return gps <= upper ? gps : nil }
+            guard fixTimeMs > 0 else { return nil }
             return checkedFixTimeMs(nowMs: nowMs)
         case .nodeInfo, .replayed:
             guard let time = checkedFixTimeMs(nowMs: nowMs) else { return nil }

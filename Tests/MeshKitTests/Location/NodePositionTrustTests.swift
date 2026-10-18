@@ -118,6 +118,17 @@ final class NodePositionTrustTests: XCTestCase {
         XCTAssertEqual(position(fix: now - 1_000, gps: now - 2_000).myFixTimeMs(nowMs: now), now - 2_000)
     }
 
+    func testRule10MyOwnLivePacketWithAFutureGpsStampIsNil() {
+        // The radio's RTC ran fast at fix time and was corrected later: the send time is plausible,
+        // the stamp is not. A present stamp decides alone, so the send time must not stand in as fresh.
+        let p = position(fix: now - 1_000, gps: now + 2 * 60_000, arrival: now)
+        XCTAssertNil(p.myFixTimeMs(nowMs: now))
+        XCTAssertEqual(p.checkedFixTimeMs(nowMs: now), now - 1_000, "crew markers keep the clamp")
+        // The upper bound itself is still accepted.
+        XCTAssertEqual(position(fix: now - 1_000, gps: now + future).myFixTimeMs(nowMs: now), now + future)
+        XCTAssertNil(position(fix: now - 1_000, gps: now + future + 1).myFixTimeMs(nowMs: now))
+    }
+
     func testRule10MyOwnLivePacketWithoutAnyStampIsNil() {
         XCTAssertNil(position(fix: 0, gps: nil, arrival: now - 5).myFixTimeMs(nowMs: now))
         XCTAssertEqual(position(fix: 0, gps: nil, arrival: now - 5).checkedFixTimeMs(nowMs: now), now - 5)
