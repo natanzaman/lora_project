@@ -27,8 +27,12 @@ Purpose: MeshKit gives festy off-grid crew texting and locations. P2E puts one t
 ## Decisions needed (Natan)
 1. Rule 6: 60 m on `accuracyM` vs "under 19 bits". MeshKit's estimate gives 19 bits = 64.5 m at the equator (passes only above ~31° lat). Recommend: keep 60 m (crew channel is 32 bits; moot in practice).
 
+## Exit review (done) and fix round (running)
+- Review done: 2 bugs (1 own-fix GPS stamp makes stale fix fresh; 4 rule-17 write lost on notReady), 4 minor (2 rule 6 latitude, 3 FR-6 repeat, 5 FR-7 partial, 6 selector housekeeping), all confirmed; verdict 0.5.0 confirmed; no persisted change. Full triage and fix brief: `docs/briefs/fable40-p2e-review-fixes.md` (also the challenges for the hub). Rule 6 is fixed to the draft's "under 19 bits" wording, so Natan question 1 below is answered by the draft unless he disagrees.
+- Fix implementer (meshkit-implementer, Opus high, `.build-impl-1`) launched for items 1-7 incl. the flake; its report arrives in this chat. The first gate (Haiku waiter at 8faf0a1) may overlap its edits: ignore that result, the final gate runs after the fixes.
+
 ## Next steps
-1. Read the gate result and the exit review. Triage findings; one meshkit-implementer (Opus high for selector/transport/session state, else Sonnet medium) gets all confirmed findings + the flake, regression test first, `.build-impl-1`. Fix re-check (Opus medium) for serious ones.
+1. When the fix report arrives: check `git diff --stat` (only the brief's files), commit the fixes; send items 1 and 4 (fix diff + finding) to meshkit-code-reviewer, Opus medium, as a fix re-check (no tests, no CLAUDE.md/decisions.md). Re-soak the flake 18× (Haiku meshkit-verifier, command in the review-fix brief item 7).
 2. Fill the flake entry in decisions.md, commit docs. Rebase on origin/main, full gate via Haiku waiter (`tools/check.sh > .build-check/gate-p2e.txt 2>&1`).
 3. Finalize this handoff (CLAUDE.md format: exit review table, subagents, UNVERIFIED), commit, `git status` clean, one SendMessage to local_257350c5.
 
