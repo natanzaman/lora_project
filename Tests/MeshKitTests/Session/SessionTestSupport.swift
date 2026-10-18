@@ -178,7 +178,7 @@ final class SessionRig: @unchecked Sendable {
 
     private init(
         config: SessionConfig, ids: SessionIdSource, random: SessionRandomSource,
-        installNode: Bool, sendGate: SendGate?
+        installNode: Bool, sendGate: SendGate?, setsRadioClock: Bool
     ) async {
         let transport = MockTransport()
         let node = MockNode()
@@ -198,7 +198,7 @@ final class SessionRig: @unchecked Sendable {
         let session = Session(
             transport: sendGate.map { GatedTransport(inner: transport, gate: $0) } ?? transport,
             clock: clock, config: config,
-            random: { random.value }, idSource: { ids.take() })
+            random: { random.value }, idSource: { ids.take() }, setsRadioClock: setsRadioClock)
         self.transport = transport
         self.node = node
         self.clock = clock
@@ -214,9 +214,11 @@ final class SessionRig: @unchecked Sendable {
     static func make(
         config: SessionConfig = SessionRig.quietConfig, ids: SessionIdSource = SessionIdSource(),
         random: SessionRandomSource = SessionRandomSource(0.5), installNode: Bool = true,
-        sendGate: SendGate? = nil
+        sendGate: SendGate? = nil, setsRadioClock: Bool = false
     ) async -> SessionRig {
-        await SessionRig(config: config, ids: ids, random: random, installNode: installNode, sendGate: sendGate)
+        await SessionRig(
+            config: config, ids: ids, random: random, installNode: installNode, sendGate: sendGate,
+            setsRadioClock: setsRadioClock)
     }
 
     // MARK: Driving

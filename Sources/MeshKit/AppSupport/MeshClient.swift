@@ -115,7 +115,7 @@ public actor MeshClient {
         let sessionConfig = Self.forcingReconnect(config).session
         self.init(
             discovery: discovery, storage: storage, clock: clock, config: config,
-            makeSession: { Session(transport: $0, clock: clock, config: sessionConfig) })
+            makeSession: { Session(transport: $0, clock: clock, config: sessionConfig, setsRadioClock: true) })
     }
 
     /// Tests build their sessions themselves (scripted ids and jitter, no heartbeat), and may wrap
@@ -822,7 +822,15 @@ public actor MeshClient {
     private func storedQueue() async -> [OutboundMessage] {
         guard let keyId = pairing.crewKeyId else { return [] }
         do {
-            return try await FileDeliveryStore(url: storage.deliveryURL(keyId), clock: clock).load()?.outbound ?? []
+            let url = storage.deliveryURL(keyId)
+            let asideBefore = Self.quarantinedCopies(of: url)
+            if let snapshot = try await FileDeliveryStore(url: url, clock: clock).load() { return snapshot.outbound }
+            // A corrupt file was just moved aside by this read and reads as empty: say so, once (FR-6).
+            // A copy kept from an earlier read is not news.
+            if !Self.quarantinedCopies(of: url).subtracting(asideBefore).isEmpty {
+                emit(.storageFailed(file: .deliveryQueue, operation: .load, code: DiagnosticCode("quarantined")))
+            }
+            return []
         } catch {
             emit(.storageFailed(file: .deliveryQueue, operation: .load, code: DiagnosticCode(describing: error)))
             return []
@@ -835,10 +843,15 @@ public actor MeshClient {
         let manager = FileManager.default
         try? manager.removeItem(at: url)
         let directory = url.deletingLastPathComponent()
-        let prefix = url.lastPathComponent + ".corrupt-"
-        guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return }
-        for name in names where name.hasPrefix(prefix) {
+        for name in Self.quarantinedCopies(of: url) {
             try? manager.removeItem(at: directory.appendingPathComponent(name))
         }
+    }
+
+    /// The names of the moved-aside corrupt copies of `url` (`AtomicJSONFile.quarantine()`).
+    private static func quarantinedCopies(of url: URL) -> Set<String> {
+        let prefix = url.lastPathComponent + ".corrupt-"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? []
+        return Set(names.filter { $0.hasPrefix(prefix) })
     }
 }

@@ -3,8 +3,9 @@ import Foundation
 import MeshKit
 
 /// The phone's GPS for `PhoneLocationSource`. "When in use" only: the app never asks for
-/// background location (the node supplies the position while it is paired). Started and stopped
-/// by `LocationSourceSelector`, which is what keeps the phone GPS off while a node is ready.
+/// background location (the node supplies the position while it feeds). Started and stopped by
+/// `LocationSourceSelector`: on at launch, off only while MeshKit's location policy lets the paired
+/// node feed "my location".
 ///
 /// The manager lives on the main thread (its delegate callbacks arrive there).
 final class CoreLocationProvider: NSObject, PhoneLocationProvider, CLLocationManagerDelegate, @unchecked Sendable {

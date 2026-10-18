@@ -474,6 +474,9 @@ extension MeshRuntime {
         }
         let match = await ctx.session.crewMatchHolds()
         guard context === ctx else { return }
+        // D of the location policy: the radio feeds "my location" only once it is set up for this crew.
+        await selector?.setCrewMatch(match == true)
+        guard context === ctx else { return }
         let me = ctx.nodes.values.first(where: { $0.isMe }) ?? ctx.myNum.flatMap { ctx.nodes[$0] }
         model.status = StatusSummary.make(
             session: ctx.sessionState, me: me, myNode: ctx.myNode, active: activeSource, crewMatch: match, nowMs: now)
@@ -531,10 +534,9 @@ extension MeshRuntime {
     func applyLocationPermission(_ ctx: RuntimeContext?) {
         let permission = services.mode.isSimulated ? nil : phonePermission()
         let denied = permission == .denied || permission == .restricted
-        var nodeReady = false
-        if let ctx, case .ready = ctx.sessionState { nodeReady = true }
-        // With the phone refused, the node feeds the dot whatever the preference says.
-        let feeding = nodeReady && (appState.locationPreference == .node || denied)
+        // The location policy decides who feeds the dot; with the phone refused the radio may feed even
+        // with the arrow open (rule 14), but only when the preference allows it (rule 1).
+        let feeding = activeSource == .node
         let source = LocationSourceText.sourceInUse(active: activeSource, phoneDenied: denied, nodeFeeding: feeding)
         model.locationDenied = denied
         logLocationPermission(permission)
@@ -550,9 +552,10 @@ extension MeshRuntime {
         } else {
             model.removeBanner(id: "location.denied")
         }
-        // The choice (or return) of the phone's permission changes which source can work: rebuild.
-        if denied != selectorBuiltDenied, appState.locationPreference == .phone, ctx != nil {
-            Task { await restartLocation() }
+        // The choice (or return) of the phone's permission is a policy input (rule 14).
+        if denied != selectorBuiltDenied, let selector {
+            selectorBuiltDenied = denied
+            Task { await selector.setPhoneDenied(denied) }
         }
     }
 
@@ -592,19 +595,23 @@ extension MeshRuntime {
         let permission = services.mode.isSimulated ? nil : phonePermission()
         let denied = permission == .denied || permission == .restricted
         selectorBuiltDenied = denied
-        // Phone chosen but refused: use the node's position for the dot (P3-12 fallback).
-        if let session, appState.locationPreference == .node || denied {
-            let node = NodeLocationSource(
-                positions: { await session.positions() }, myNodeNum: { await session.myNode()?.nodeNum })
-            return LocationSourceSelector(
-                node: node, phone: phone, nodeAvailability: await LocationSourceSelector.availability(from: session),
-                clock: clock, nodePaired: true)
+        // MeshKit's location policy decides (rules 1-15): the preference is rule 1's "allowed"; without a
+        // session there is no radio (B fails), so the phone feeds. The crew match follows in `refreshStatus`.
+        let node: NodeLocationSource
+        let availability: AsyncStream<Bool>
+        if let session {
+            node = NodeLocationSource(
+                positions: { await session.positions() }, myNodeNum: { await session.myNode()?.nodeNum },
+                clock: clock)
+            availability = await LocationSourceSelector.availability(from: session)
+        } else {
+            node = NodeLocationSource(positions: { AsyncStream { $0.finish() } }, myNodeNum: { nil }, clock: clock)
+            availability = AsyncStream { $0.finish() }
         }
-        // No node, or the user chose the phone: the node source never becomes available.
-        let node = NodeLocationSource(positions: { AsyncStream { $0.finish() } }, myNodeNum: { nil })
         return LocationSourceSelector(
-            node: node, phone: phone, nodeAvailability: AsyncStream { $0.finish() }, clock: clock,
-            handoverDelayMs: 0, nodePaired: false)
+            node: node, phone: phone, nodeAvailability: availability, clock: clock,
+            allowed: appState.locationPreference == .node, nodePaired: session != nil,
+            crewMatch: model.crewMatch == true, phoneDenied: denied)
     }
 
     func restartLocation() async {
@@ -615,13 +622,13 @@ extension MeshRuntime {
         let old = selector
         selector = nil
         await old?.stop()
-        lastFix = nil
+        shownFix = nil
         model.myLocation = nil
         let next = await makeSelector(session: await client.currentSession())
         guard generation == locationGeneration else { return }
         selector = next
         let active = await next.activeChanges()
-        let fixes = await next.myLocation()
+        let shown = await next.shownFixChanges()
         locationTasks = [
             Task { [weak self] in
                 for await value in active {
@@ -631,9 +638,9 @@ extension MeshRuntime {
                 }
             },
             Task { [weak self] in
-                for await fix in fixes {
+                for await value in shown {
                     if Task.isCancelled { return }
-                    self?.lastFix = fix
+                    self?.shownFix = value
                     self?.refreshMyLocationAge()
                 }
             },
@@ -749,14 +756,24 @@ extension MeshRuntime {
     }
 
     func refreshMyLocationAge() {
-        guard let fix = lastFix else {
+        guard let shown = shownFix else {
             model.myLocation = nil
             return
         }
+        let fix = shown.fix
         let age = max(0, clock.nowMs() - fix.fixTimeMs)
+        let ageText: String
+        switch shown.state {
+        case .live: ageText = fix.fixTimeMs > 0 ? Self.ago(ms: age) : "unknown"
+        // Kept through a switch until the new source's first fix (rule 12).
+        case .aging: ageText = "\(Self.ago(ms: age)), switching source"
+        // Never hidden; labelled with its time (rule 15).
+        case .lastSeen:
+            let time = Date(timeIntervalSince1970: Double(fix.fixTimeMs) / 1000)
+            ageText = "last seen \(time.formatted(date: .omitted, time: .shortened))"
+        }
         model.myLocation = MyLocationInfo(
-            lat: fix.lat, lng: fix.lng, source: fix.source.rawValue, accuracyM: fix.accuracyM,
-            ageText: fix.fixTimeMs > 0 ? Self.ago(ms: age) : "unknown")
+            lat: fix.lat, lng: fix.lng, source: fix.source.rawValue, accuracyM: fix.accuracyM, ageText: ageText)
     }
 
     static func ago(ms: Int64) -> String {

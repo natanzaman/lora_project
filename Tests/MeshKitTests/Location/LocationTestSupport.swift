@@ -83,8 +83,47 @@ final class LocationFakeSource: LocationSource, @unchecked Sendable {
     func stop() async {
         record("stop", expectRunning: true)
         for _ in 0..<yieldsInCalls { await Task.yield() }
+        await waitForStopGate()
         lock.withLock { isRunning = false }
         tracker.ended()
+    }
+
+    private var stopGateClosed = false
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// From now on `stop()` does not finish until `openStopGate()`.
+    func closeStopGate() {
+        lock.withLock { stopGateClosed = true }
+    }
+
+    func openStopGate() {
+        let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            stopGateClosed = false
+            defer { stopWaiters.removeAll() }
+            return stopWaiters
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// A `stop()` is parked at the gate.
+    var stopIsWaiting: Bool {
+        lock.withLock { !stopWaiters.isEmpty }
+    }
+
+    private func waitForStopGate() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let parked = lock.withLock { () -> Bool in
+                guard stopGateClosed else { return false }
+                stopWaiters.append(continuation)
+                return true
+            }
+            if !parked { continuation.resume() }
+        }
+    }
+
+    /// Started and not yet stopped.
+    var running: Bool {
+        lock.withLock { isRunning }
     }
 
     func fixes() async -> AsyncStream<LocationFix> { fanOut.subscribe() }
@@ -174,10 +213,11 @@ final class LocationPositionFeed: @unchecked Sendable {
         return nodeNum
     }
 
-    func makeSource() -> NodeLocationSource {
+    func makeSource(clock: MeshClock) -> NodeLocationSource {
         NodeLocationSource(
             positions: { self.subscribe() },
-            myNodeNum: { self.currentNodeNum() }
+            myNodeNum: { self.currentNodeNum() },
+            clock: clock
         )
     }
 }

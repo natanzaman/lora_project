@@ -2,9 +2,9 @@ import Foundation
 
 /// Where a `LocationFix` came from.
 public enum LocationSourceKind: String, Sendable, Codable, Equatable {
-    /// The paired node's own GPS (the normal case: the phone's GPS stays off).
+    /// The paired node's own GPS, while `LocationPolicy` lets it feed (the phone's GPS is then off).
     case node
-    /// The phone's GPS, used only when there is no node to ask.
+    /// The phone's GPS: at launch, and whenever the radio's position is not usable.
     case phone
 }
 
@@ -20,10 +20,13 @@ public struct LocationFix: Sendable, Equatable, Codable {
     public var source: LocationSourceKind
     /// Set for node fixes.
     public var nodeNum: UInt32?
+    /// The node's Meshtastic position precision (bits kept of lat/lng), for node fixes that report
+    /// one; nil otherwise. Rule 6 checks it rather than `accuracyM`, which depends on the latitude.
+    public var precisionBits: UInt32?
 
     public init(
         lat: Double, lng: Double, altitudeM: Double? = nil, accuracyM: Double? = nil,
-        fixTimeMs: Int64 = 0, source: LocationSourceKind, nodeNum: UInt32? = nil
+        fixTimeMs: Int64 = 0, source: LocationSourceKind, nodeNum: UInt32? = nil, precisionBits: UInt32? = nil
     ) {
         self.lat = lat
         self.lng = lng
@@ -32,11 +35,12 @@ public struct LocationFix: Sendable, Equatable, Codable {
         self.fixTimeMs = fixTimeMs
         self.source = source
         self.nodeNum = nodeNum
+        self.precisionBits = precisionBits
     }
 }
 
-/// Something that can produce "my location". `LocationSourceSelector` starts and
-/// stops these so only one is ever running.
+/// Something that can produce "my location". `LocationSourceSelector` starts the node source for
+/// its whole run (watching the radio's fixes costs nothing) and the phone source only while it feeds.
 public protocol LocationSource: Sendable {
     var kind: LocationSourceKind { get }
     /// Idempotent.

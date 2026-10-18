@@ -397,7 +397,12 @@ extension MeshRuntime {
         appState.locationPreference = preference
         persistState()
         model.locationPreference = preference
-        await restartLocation()
+        // Rule 1's "allowed": an input of the running selector, so the switch hold (rule 7) carries over.
+        if let selector {
+            await selector.setAllowed(preference == .node)
+        } else {
+            await restartLocation()
+        }
     }
 
     // MARK: SOS

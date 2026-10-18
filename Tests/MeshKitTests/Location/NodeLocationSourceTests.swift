@@ -24,7 +24,7 @@ final class NodeLocationSourceTests: XCTestCase {
     }
 
     func testConversionFields() async {
-        let h = LocationFeedHolder(me)
+        let h = LocationFeedHolder(me, nowMs: 1_700_001_000_000)
         await h.source.start()
         let got = LocationCollector(await h.source.fixes())
         h.feed.emit(locationPosition(me, lat: 48.5, lng: -122.25, alt: 120, fixTimeMs: 1_700_000_123_000, receivedAtMs: 1_700_000_999_000))
@@ -50,14 +50,26 @@ final class NodeLocationSourceTests: XCTestCase {
         XCTAssertNil(got.items[0].altitudeM)
     }
 
-    func testFixTimeFallsBackToReceiveTime() async {
+    func testFixTimeFallsBackToReceiveTimeWhenTheNodeTimeIsImplausible() async {
         let h = LocationFeedHolder(me)
         await h.source.start()
         let got = LocationCollector(await h.source.fixes())
-        h.feed.emit(locationPosition(me, fixTimeMs: 0, receivedAtMs: 777, origin: .packet))
+        h.feed.emit(locationPosition(me, fixTimeMs: 9_000_000, receivedAtMs: 777, origin: .packet))
         let ok = await eventually { got.items.count == 1 }
         XCTAssertTrue(ok)
         XCTAssertEqual(got.items[0].fixTimeMs, 777)
+    }
+
+    func testOwnPacketWithoutAnyStampYieldsNoFix() async {
+        // Rule 10, my own node: its arrival says nothing about when the fix was taken.
+        let h = LocationFeedHolder(me)
+        await h.source.start()
+        let got = LocationCollector(await h.source.fixes())
+        h.feed.emit(locationPosition(me, lat: 1, fixTimeMs: 0, receivedAtMs: 777, origin: .packet))
+        h.feed.emit(locationPosition(me, lat: 2, fixTimeMs: 800, receivedAtMs: 800, origin: .packet))  // sentinel
+        let ok = await eventually { got.items.last?.lat == 2 }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(got.items.map(\.lat), [2])
     }
 
     func testNodeDBPositionWithoutTimeYieldsNoFix() async {
@@ -67,7 +79,7 @@ final class NodeLocationSourceTests: XCTestCase {
         let got = LocationCollector(await h.source.fixes())
         h.feed.emit(locationPosition(me, lat: 1, fixTimeMs: 0, receivedAtMs: 777, origin: .nodeInfo))
         h.feed.emit(locationPosition(me, lat: 2, fixTimeMs: 0, receivedAtMs: 778, origin: .replayed))
-        h.feed.emit(locationPosition(me, lat: 3, fixTimeMs: 0, receivedAtMs: 779, origin: .packet))  // sentinel
+        h.feed.emit(locationPosition(me, lat: 3, fixTimeMs: 0, receivedAtMs: 779, gpsTimestampMs: 779, origin: .packet))  // sentinel
         let ok = await eventually { got.items.last?.lat == 3 }
         XCTAssertTrue(ok)
         XCTAssertEqual(got.items.map(\.lat), [3])
@@ -104,7 +116,8 @@ final class NodeLocationSourceTests: XCTestCase {
         let rig = await SessionRig.make()
         rig.node.ownPosition = Fixtures.position(latI: 100_000_000, lngI: 200_000_000, time: 0)
         let source = NodeLocationSource(
-            positions: { await rig.session.positions() }, myNodeNum: { await rig.session.myNode()?.nodeNum })
+            positions: { await rig.session.positions() }, myNodeNum: { await rig.session.myNode()?.nodeNum },
+            clock: rig.clock)
         await source.start()
         let got = LocationCollector(await source.fixes())
         await rig.startAndWaitReady()
@@ -113,14 +126,37 @@ final class NodeLocationSourceTests: XCTestCase {
         await rig.advance(1_000)
         let now = rig.clock.nowMs()
         rig.emit(rig.node.hear(Fixtures.positionPacket(
-            from: Fixtures.ownNodeNum, id: 51, latI: 300_000_000, lngI: 400_000_000, time: 0)))
+            from: Fixtures.ownNodeNum, id: 51, latI: 300_000_000, lngI: 400_000_000, time: UInt32(now / 1_000))))
         let ok = await eventually { got.items.contains { $0.lat > 29 } }
         XCTAssertTrue(ok)
         XCTAssertEqual(got.items.count, 1)
         XCTAssertEqual(got.items.first?.lat ?? 0, 30, accuracy: 1e-9)
-        XCTAssertEqual(got.items.first?.fixTimeMs, now)
+        XCTAssertEqual(got.items.first?.fixTimeMs, now / 1_000 * 1_000)
         await source.stop()
         await rig.stop()
+    }
+
+    func testRule10AStampFromANodeClockRunningAheadReadsAsTheArrival() async {
+        let h = LocationFeedHolder(me)
+        await h.source.start()
+        let got = LocationCollector(await h.source.fixes())
+        let now = h.clock.nowMs()
+        h.feed.emit(locationPosition(me, lat: 1, fixTimeMs: now + 10 * 60_000, receivedAtMs: now, origin: .packet))
+        let ok = await eventually { got.items.count == 1 }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(got.items.map(\.fixTimeMs), [now], "an old fix stamped by a fast clock looked fresh")
+    }
+
+    func testRule10AStoredOwnPositionOlderThanTenMinutesGivesNoFix() async {
+        let h = LocationFeedHolder(me, nowMs: 1_700_000_000_000)
+        await h.source.start()
+        let got = LocationCollector(await h.source.fixes())
+        let now = h.clock.nowMs()
+        h.feed.emit(locationPosition(me, lat: 1, fixTimeMs: now - 10 * 60_000 - 1, receivedAtMs: now, origin: .nodeInfo))
+        h.feed.emit(locationPosition(me, lat: 2, fixTimeMs: now - 10 * 60_000, receivedAtMs: now, origin: .nodeInfo))
+        let ok = await eventually { got.items.last?.lat == 2 }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(got.items.map(\.lat), [2])
     }
 
     func testNewestWinsDropsOlderAndEqual() async {
@@ -138,13 +174,14 @@ final class NodeLocationSourceTests: XCTestCase {
         XCTAssertEqual(got.items.map(\.lat), [1, 4, 6])
     }
 
-    func testNewestWinsUsesReceiveTimeWhenNodeHasNoTime() async {
+    func testNewestWinsUsesReceiveTimeWhenTheNodeTimeIsImplausible() async {
         let h = LocationFeedHolder(me)
         await h.source.start()
         let got = LocationCollector(await h.source.fixes())
-        h.feed.emit(locationPosition(me, lat: 1, fixTimeMs: 0, receivedAtMs: 500))
-        h.feed.emit(locationPosition(me, lat: 2, fixTimeMs: 0, receivedAtMs: 400))  // dropped
-        h.feed.emit(locationPosition(me, lat: 3, fixTimeMs: 0, receivedAtMs: 600))
+        // A node time far ahead of the arrival is not trusted (rule 10): the arrival orders them.
+        h.feed.emit(locationPosition(me, lat: 1, fixTimeMs: 9_000_000, receivedAtMs: 500))
+        h.feed.emit(locationPosition(me, lat: 2, fixTimeMs: 9_000_000, receivedAtMs: 400))  // dropped
+        h.feed.emit(locationPosition(me, lat: 3, fixTimeMs: 9_000_000, receivedAtMs: 600))
         let ok = await eventually { got.items.last?.lat == 3 }
         XCTAssertTrue(ok)
         XCTAssertEqual(got.items.map(\.lat), [1, 3])
@@ -295,10 +332,13 @@ final class NodeLocationSourceTests: XCTestCase {
 
 private struct LocationFeedHolder {
     let feed: LocationPositionFeed
+    let clock: ManualClock
     let source: NodeLocationSource
 
-    init(_ me: UInt32?) {
+    /// The clock starts 10 min after the epoch, so the small stamps these tests use are plausible (rule 10).
+    init(_ me: UInt32?, nowMs: Int64 = 600_000) {
         feed = LocationPositionFeed(myNodeNum: me)
-        source = feed.makeSource()
+        clock = ManualClock(startMs: nowMs)
+        source = feed.makeSource(clock: clock)
     }
 }

@@ -55,7 +55,12 @@ public actor Session: PacketSender {
     /// Every change (set, released, dropped at its time or with the link) goes to `holdFanout`, so
     /// `NodeConfigExecutor` can tell the app without polling.
     private var sendHold: SendHold? {
-        didSet { if sendHold != oldValue { holdFanout.yield(()) } }
+        didSet {
+            if sendHold != oldValue {
+                holdFanout.yield(())
+                resumeOwedRadioClock()
+            }
+        }
     }
     private var lastSenderState: PacketSenderState = .unavailable
     /// The transport reported `.connected` for the current link.
@@ -64,6 +69,14 @@ public actor Session: PacketSender {
     private var failureCount = 0
     /// Bumped whenever a link (or its handshake) ends, to retire heartbeat timers.
     private var linkEpoch = 0
+    /// The `linkEpoch` the radio's clock was last sent on (rule 17): once per link or in-place
+    /// reboot, not again for a config re-read (`refreshConfig`) on the same link.
+    private var radioClockEpoch: Int?
+    private let setsRadioClock: Bool
+    /// The `linkEpoch` whose clock write the restart hold refused: sent once the hold ends on that link.
+    private var radioClockOwedEpoch: Int?
+    /// Wakes `resumeOwedRadioClock` at a timed hold's end (nothing else marks it).
+    private var radioClockTimer: Task<Void, Never>?
 
     // MARK: Handshake state
 
@@ -232,15 +245,18 @@ public actor Session: PacketSender {
     // MARK: Init
 
     /// `random` feeds the reconnect jitter ([0,1)); `idSource` feeds packet ids and
-    /// handshake nonces, so a test can script both.
+    /// handshake nonces, so a test can script both. `setsRadioClock`: after each new link, send
+    /// the node `clock`'s time (location policy rule 17).
     public init(
         transport: MeshTransport, clock: MeshClock, config: SessionConfig = .init(),
         random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
-        idSource: @escaping @Sendable () -> UInt32 = { UInt32.random(in: 1...UInt32.max) }
+        idSource: @escaping @Sendable () -> UInt32 = { UInt32.random(in: 1...UInt32.max) },
+        setsRadioClock: Bool = false
     ) {
         self.transport = transport
         self.clock = clock
         self.config = config
+        self.setsRadioClock = setsRadioClock
         self.random = random
         self.idSource = idSource
     }
@@ -248,6 +264,7 @@ public actor Session: PacketSender {
     deinit {
         // The pump is left alone on purpose: see the type comment.
         handshakeTimer?.cancel()
+        radioClockTimer?.cancel()
         heartbeatTask?.cancel()
         probeTimer?.cancel()
         probeAnswerTimer?.cancel()
@@ -359,6 +376,13 @@ public actor Session: PacketSender {
             let ordered = nodeTable.values.sorted { a, b in a.isMe != b.isMe ? a.isMe : a.num < b.num }
             replay = ordered.compactMap { node in
                 guard var position = node.position else { return nil }
+                // A live packet's receive time was "now"; `.replayed` has no such fallback, so a
+                // packet keeps the rule 10 time it had when it arrived as its fix time: a stamp
+                // clamped to the arrival then (none, or implausible) must not read "last seen" now.
+                if position.origin == .packet, let checked = position.checkedFixTimeMs(nowMs: position.receivedAtMs),
+                   checked > 0 {
+                    position.fixTimeMs = checked
+                }
                 position.origin = .replayed
                 return position
             }
@@ -673,6 +697,9 @@ public actor Session: PacketSender {
     /// alone: an in-place node restart keeps the link.
     private func resetLinkState() {
         linkEpoch += 1
+        radioClockOwedEpoch = nil
+        radioClockTimer?.cancel()
+        radioClockTimer = nil
         handshakeTimer?.cancel()
         handshakeTimer = nil
         heartbeatTask?.cancel()
@@ -803,6 +830,9 @@ public actor Session: PacketSender {
         // An unknown count lets every sender go: waiters parked before a re-read (`refreshConfig`)
         // must not sit until the next QueueStatus or their timeout.
         wakeSlotWaiters()
+        scheduleRadioClock(myNodeNum: myNum)
+        // A write owed on this link (refused while a re-read ran) goes now, unless a hold still keeps it.
+        resumeOwedRadioClock()
     }
 
     /// The node restarted but the link stayed up: everything we knew about its
@@ -815,6 +845,75 @@ public actor Session: PacketSender {
         setState(.handshaking)
         failPending(.linkLost)
         await beginHandshake()
+    }
+
+    // MARK: Radio clock (location policy rule 17)
+
+    /// A radio without a GPS lock has no correct time and stamps its fixes with it, so every new
+    /// link sets it from the phone's clock (works offline). In its own task after the handshake:
+    /// it queues like any packet, and must neither hold up the pump nor jump the senders woken above.
+    private func scheduleRadioClock(myNodeNum: UInt32) {
+        guard setsRadioClock, radioClockEpoch != linkEpoch else { return }
+        radioClockEpoch = linkEpoch
+        let epoch = linkEpoch
+        Task { [weak self] in await self?.sendRadioClock(epoch: epoch, node: myNodeNum) }
+    }
+
+    /// `set_time_only` to our own node, like `NodeConfigExecutor`'s admin writes (spec 13.4: a local
+    /// client needs no session passkey). Best effort: a failure is logged and the link carries on.
+    /// The restart hold (a commit's reboot) is usually still on when the link comes back: then the
+    /// write waits for the hold to end on this link and is tried once more (`isRetry`). Refused
+    /// `notReady` on the same link (a config re-read is running), it waits for the re-read to complete.
+    ///
+    /// It does not wait for an open `NodeConfigExecutor` transaction (between its begin and commit
+    /// edit): the session does not know one is open, only the restart hold after the commit. The
+    /// write is its own admin message and changes no setting. UNVERIFIED on hardware whether the
+    /// firmware applies it inside an open edit.
+    private func sendRadioClock(epoch: Int, node: UInt32, isRetry: Bool = false) async {
+        guard epoch == linkEpoch else { return }
+        var admin = AdminMessage()
+        admin.setTimeOnly = UInt32(clamping: clock.nowMs() / 1000)
+        do {
+            let packet = OutgoingPacket(
+                portNum: Int(PortNum.adminApp.rawValue), payload: try admin.serializedData(), to: node, channel: 0,
+                wantAck: false)
+            _ = try await send(packet, expectingNode: node)
+        } catch {
+            if !isRetry, epoch == linkEpoch, case PacketSendError.nodeRestarting? = error as? PacketSendError {
+                log("radio clock waits for the restart hold")
+                radioClockOwedEpoch = epoch
+                resumeOwedRadioClock()
+                return
+            }
+            // Same link, not ready: a config re-read (`refreshConfig`) is running, or leaving `.ready`
+            // for it dropped a timed hold just as this was tried. Its completion sends it.
+            if epoch == linkEpoch, case PacketSendError.notReady? = error as? PacketSendError {
+                log("radio clock waits for the config re-read")
+                radioClockOwedEpoch = epoch
+                resumeOwedRadioClock()
+                return
+            }
+            log("radio clock not set: \(Self.describe(error))")
+        }
+    }
+
+    /// Sends an owed clock write once the restart hold on our node is gone, else waits for its end:
+    /// a hold change calls this again, and a timed hold arms a timer for its time. Reads `sendHold`
+    /// directly: `activeSendHold()` writes it, and its `didSet` comes back here.
+    private func resumeOwedRadioClock() {
+        guard let owed = radioClockOwedEpoch, owed == linkEpoch, case .ready(let myNum) = sessionState else { return }
+        radioClockTimer?.cancel()
+        radioClockTimer = nil
+        if let hold = sendHold, hold.node == myNum, hold.untilMs.map({ clock.nowMs() < $0 }) ?? true {
+            guard let until = hold.untilMs else { return }  // until released: the release calls back
+            radioClockTimer = Task { [weak self, clock] in
+                do { try await clock.sleep(untilMs: until) } catch { return }
+                await self?.resumeOwedRadioClock()
+            }
+            return
+        }
+        radioClockOwedEpoch = nil
+        Task { [weak self] in await self?.sendRadioClock(epoch: owed, node: myNum, isRetry: true) }
     }
 
     // MARK: Heartbeat
