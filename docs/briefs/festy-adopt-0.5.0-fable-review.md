@@ -1,6 +1,6 @@
 # Fable review: festy Task 2 (festy adopts MeshKit 0.5.0)
 
-Reviewed 2026-10-18 by Fable 5.1 (read-only) from `docs/briefs/festy-adopt-0.5.0-fable-review-brief.md`. festy worktree
+Reviewed 2026-10-18 by Fable 5.1 (read-only) from `docs/archive/briefs/festy-adopt-0.5.0-fable-review-brief.md`. festy worktree
 `/Users/natanzamanzadeh/festy_app/.claude/worktrees/festy-mesh-0-3-0-bump-69a89d`, branch `claude/festy-adopt-meshkit-050-23f14e`,
 head `5c6650c`, diff `main..HEAD` (festy main `214e9e9`). MeshKit API read at tag `0.5.0` (`aa48162`).
 

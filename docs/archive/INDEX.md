@@ -30,3 +30,5 @@ Date | session id | scope | path
 - 2026-10-17 | local_257350c5 | fable-40 hub subagent work before 0.4.0 (F40-2B-6, flake, final review brief, docs pass) | docs/archive/briefs/fable40-flake-session-connect.md
 - 2026-10-17 | local_257350c5 | fable-40 hub subagent work before 0.4.0 (F40-2B-6, flake, final review brief, docs pass) | docs/archive/briefs/fable40-final-review-brief.md
 - 2026-10-17 | local_257350c5 | fable-40 hub subagent work before 0.4.0 (F40-2B-6, flake, final review brief, docs pass) | docs/archive/briefs/fable40-final-docs.md
+- 2026-10-18 | local_8182920f | lora 0.5.0 Task 2 festy adopts MeshKit 0.5.0 | docs/archive/briefs/festy-adopt-0.5.0-kickoff.md
+- 2026-10-18 | local_8182920f | lora 0.5.0 Task 2 festy adopts MeshKit 0.5.0 | docs/archive/briefs/festy-adopt-0.5.0-fable-review-brief.md
