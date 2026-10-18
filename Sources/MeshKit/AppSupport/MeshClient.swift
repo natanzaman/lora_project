@@ -822,7 +822,13 @@ public actor MeshClient {
     private func storedQueue() async -> [OutboundMessage] {
         guard let keyId = pairing.crewKeyId else { return [] }
         do {
-            return try await FileDeliveryStore(url: storage.deliveryURL(keyId), clock: clock).load()?.outbound ?? []
+            let url = storage.deliveryURL(keyId)
+            if let snapshot = try await FileDeliveryStore(url: url, clock: clock).load() { return snapshot.outbound }
+            // A corrupt file was just moved aside and reads as empty: say so (FR-6).
+            if AtomicJSONFile(url: url, clock: clock).hasQuarantinedFile() {
+                emit(.storageFailed(file: .deliveryQueue, operation: .load, code: DiagnosticCode("quarantined")))
+            }
+            return []
         } catch {
             emit(.storageFailed(file: .deliveryQueue, operation: .load, code: DiagnosticCode(describing: error)))
             return []

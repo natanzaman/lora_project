@@ -178,4 +178,21 @@ final class MeshClientCrewTests: XCTestCase {
         XCTAssertEqual(events, [event])
         await client.stop()
     }
+
+    // F40-FR-6
+    func testOutboundWhileUnpairedReportsACorruptQueueFileAsQuarantined() async throws {
+        let rig = MeshClientRig(pairing: PairingState(crewName: "Crew A", crewKeyId: crewA.crewKey.keyId))
+        try Data("not json".utf8).write(to: rig.deliveryURL(crewA.crewKey.keyId))
+        let (client, events) = await rig.startedClient(crew: crewA)
+        let queue = await client.outbound()
+        XCTAssertEqual(queue, [])
+        let reported = await events.wait { items in
+            items.contains {
+                if case .storageFailed(.deliveryQueue, .load, let code) = $0 { return code == DiagnosticCode("quarantined") }
+                return false
+            }
+        }
+        XCTAssertTrue(reported)
+        await client.stop()
+    }
 }

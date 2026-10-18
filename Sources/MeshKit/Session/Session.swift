@@ -376,6 +376,11 @@ public actor Session: PacketSender {
             let ordered = nodeTable.values.sorted { a, b in a.isMe != b.isMe ? a.isMe : a.num < b.num }
             replay = ordered.compactMap { node in
                 guard var position = node.position else { return nil }
+                // A live packet's receive time was "now"; `.replayed` has no such fallback, so a
+                // packet without a node time keeps the trusted time it had as its fix time.
+                if position.origin == .packet, position.fixTimeMs <= 0, let trusted = position.trustedFixTimeMs {
+                    position.fixTimeMs = trusted
+                }
                 position.origin = .replayed
                 return position
             }
