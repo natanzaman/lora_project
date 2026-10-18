@@ -279,6 +279,13 @@ final class LocationPolicyTests: XCTestCase {
         XCTAssertEqual(Policy.fixState(of: phone, source: .node, nowMs: now + Policy.lastSeenAfterMs + 1), .lastSeen)
     }
 
+    // RV-5: a fix without a time has an unknown age, not "last seen 1970".
+    func testRule15AFixWithoutATimeIsNeverLastSeen() {
+        let phone = LocationFix(lat: 1, lng: 2, fixTimeMs: 0, source: .phone)
+        XCTAssertEqual(Policy.fixState(of: phone, source: .phone, nowMs: now), .live)
+        XCTAssertEqual(Policy.fixState(of: phone, source: .node, nowMs: now), .aging)
+    }
+
     func testRule11RecheckIntervalIsFifteenSeconds() {
         XCTAssertEqual(Policy.recheckIntervalMs, 15_000)
     }

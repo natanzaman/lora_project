@@ -862,14 +862,16 @@ public actor Session: PacketSender {
     /// `set_time_only` to our own node, like `NodeConfigExecutor`'s admin writes (spec 13.4: a local
     /// client needs no session passkey). Best effort: a failure is logged and the link carries on.
     /// The restart hold (a commit's reboot) is usually still on when the link comes back: then the
-    /// write waits for the hold to end on this link and is tried once more (`isRetry`). Refused
-    /// `notReady` on the same link (a config re-read is running), it waits for the re-read to complete.
+    /// write waits for the hold to end on this link and is tried again, also when the retry itself
+    /// meets a new hold (a commit written while it queued). It cannot spin: each try waits for the
+    /// hold's end, and only on this link. Refused `notReady` on the same link (a config re-read is
+    /// running), it waits for the re-read to complete.
     ///
     /// It does not wait for an open `NodeConfigExecutor` transaction (between its begin and commit
     /// edit): the session does not know one is open, only the restart hold after the commit. The
     /// write is its own admin message and changes no setting. UNVERIFIED on hardware whether the
     /// firmware applies it inside an open edit.
-    private func sendRadioClock(epoch: Int, node: UInt32, isRetry: Bool = false) async {
+    private func sendRadioClock(epoch: Int, node: UInt32) async {
         guard epoch == linkEpoch else { return }
         var admin = AdminMessage()
         admin.setTimeOnly = UInt32(clamping: clock.nowMs() / 1000)
@@ -879,7 +881,7 @@ public actor Session: PacketSender {
                 wantAck: false)
             _ = try await send(packet, expectingNode: node)
         } catch {
-            if !isRetry, epoch == linkEpoch, case PacketSendError.nodeRestarting? = error as? PacketSendError {
+            if epoch == linkEpoch, case PacketSendError.nodeRestarting? = error as? PacketSendError {
                 log("radio clock waits for the restart hold")
                 radioClockOwedEpoch = epoch
                 resumeOwedRadioClock()
@@ -913,7 +915,7 @@ public actor Session: PacketSender {
             return
         }
         radioClockOwedEpoch = nil
-        Task { [weak self] in await self?.sendRadioClock(epoch: owed, node: myNum, isRetry: true) }
+        Task { [weak self] in await self?.sendRadioClock(epoch: owed, node: myNum) }
     }
 
     // MARK: Heartbeat

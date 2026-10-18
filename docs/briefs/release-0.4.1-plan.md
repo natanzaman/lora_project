@@ -65,7 +65,7 @@ Natan, 2026-10-17: "add a Fable review after task one".
 3. Natan's go → hub tags `0.4.1` (or `0.5.0`) and pushes the tag. Only then Task 2 starts: Task 1 must be fully complete first.
 
 ## Task 2: festy adopts the new release (festy_app)
-Kickoff: `docs/briefs/festy-adopt-0.4.1-kickoff.md` (retargeted to 0.4.1: one jump from festy's 0.3.0 pin, includes the 0.4.0 breaking changes plus 0.4.1, and festy then deletes its own `MyLocationDirector` policy in favour of the MeshKit one). Starts after Task 1's tag (Fable review done, Natan's go).
+Kickoff: `docs/briefs/festy-adopt-0.5.0-kickoff.md` (retargeted to 0.4.1: one jump from festy's 0.3.0 pin, includes the 0.4.0 breaking changes plus 0.4.1, and festy then deletes its own `MyLocationDirector` policy in favour of the MeshKit one). Starts after Task 1's tag (Fable review done, Natan's go).
 - Fable review after Task 2 too (Natan, 2026-10-17): read-only, Fable high, scoped to festy's adoption diff (crew switching, pairing storage, location wiring: where the fable-40 review found FR-2/FR-3). Same triage as Task 1. Task 3 starts only after it.
 
 ## Task 3: phone tests (Natan, with a hub or test chat)

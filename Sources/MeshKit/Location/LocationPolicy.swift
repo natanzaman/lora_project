@@ -1,7 +1,8 @@
 import Foundation
 
 /// Which GPS feeds "my location": the phone's or the paired radio's (the location policy of record,
-/// `docs/briefs/location-policy-draft.md`, rules 1-15). Pure: no clock reads, `nowMs` is an input,
+/// `docs/briefs/location-policy-draft.md`, rules 1-15; rule 17, the radio clock, lives in `Session`,
+/// `setsRadioClock`). Pure: no clock reads, `nowMs` is an input,
 /// so a host or a test can replay any sequence. `LocationSourceSelector` runs it; a host that
 /// drives its own sources can use it directly.
 ///
@@ -39,7 +40,8 @@ public struct LocationPolicy: Sendable, Equatable {
         /// D.
         public var crewMatch: Bool
         /// E and F: the radio's latest own fix, its `fixTimeMs` already trusted per rule 10
-        /// (`NodePosition.checkedFixTimeMs(nowMs:)`); nil while the radio has given none.
+        /// (`NodePosition.myFixTimeMs(nowMs:)`, as `NodeLocationSource` fills it); nil while the radio
+        /// has given none.
         public var nodeFix: LocationFix?
         /// G: an arrow or finder is open on screen and wants the phone's fast updates (rule 8).
         public var navigating: Bool
@@ -118,8 +120,10 @@ public struct LocationPolicy: Sendable, Equatable {
     /// How a shown fix should be drawn while `source` feeds "my location" (rules 12, 15): older than
     /// `lastSeenAfterMs` reads "last seen" whatever its source; else a fix from another source than the
     /// one feeding now (the last fix kept through a switch, until the new source's first) is aging.
+    /// A fix without a time (`fixTimeMs <= 0`) has an unknown age, so it is judged by source alone,
+    /// never "last seen" in 1970.
     public static func fixState(of fix: LocationFix, source: LocationSourceKind, nowMs: Int64) -> LocationFixState {
-        if nowMs - fix.fixTimeMs > lastSeenAfterMs { return .lastSeen }
+        if fix.fixTimeMs > 0, nowMs - fix.fixTimeMs > lastSeenAfterMs { return .lastSeen }
         return fix.source == source ? .live : .aging
     }
 
