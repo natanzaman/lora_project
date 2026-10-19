@@ -21,6 +21,7 @@ Confirming findings:
 - Run a test only to settle a claim about ordering, races, retries or timing, instead of arguing it from the code: one filtered test per such finding, then write it up. Everything else is static reading. When the brief says the gate is running, or the build folder is cold and the claim is not of that kind, review statically and run nothing. Do not hunt for more findings by running tests.
 - If you cannot run commands, say so in the first line of your report.
 
+Start the report with one counts line, exactly: `Findings: N (contract-breaking a, security b, data-loss c, bug d, minor e)`. Label each finding with exactly one of those five words, never should-fix, nit, high or low, so reviews can be compared over time (Natan, 2026-10-19).
 Report numbered findings, most severe first. For each:
 - Severity: contract-breaking (the code breaks the spec, or two spec-following implementations would disagree), security, data-loss, bug (wrong behaviour that is none of those), or minor.
 - File and line.
