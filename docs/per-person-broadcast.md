@@ -1,0 +1,56 @@
+# Per-person broadcast: research and bench test (draft, 2026-10-20)
+
+Status: RESEARCH, nothing built. Question (Natan, 2026-10-20): instead of a user being in several crews, every person sends their own location and events, and everyone who has them as a friend (or shares a crew) receives them. **Natan, 2026-10-20: no cap on the number of friends.** Sources: this chat's own review, plus an independent Fable review that did not read `festy_app/docs/multi-crew-plan.md`. Firmware claims marked (source) were read in `meshtastic/firmware` tag `v2.7.26.54e0d8d`.
+
+## 1. Firmware facts that decide the design
+
+- **The node forwards to the phone every broadcast it hears, plus every packet addressed to it, whether it can decrypt it or not.** (source: `src/modules/RoutingModule.cpp` 36-38 and 86-93, `isPromiscuous`, `encryptedOk`; `MeshService::handleFromRadio`). Already measured: `docs/hardware.md` step 4(b), "The firmware hands packets it cannot decrypt to the client". It withholds only direct packets between two other nodes and broken frames. No setting limits forwarding to "my channels".
+- **A packet the node cannot decrypt reaches the phone with its ciphertext intact,** plus `from`, `id` and the 1-byte channel hash in `channel`. (source: `src/mesh/Router.cpp` 478-505: the node decrypts into a scratch copy, so on failure `p->encrypted` is untouched.)
+- **Channel encryption is AES-CTR with the channel PSK, nonce = packet id (8 bytes LE) + from node (4 bytes LE) + 4 zero bytes.** (source: `src/mesh/CryptoEngine.cpp` `initNonce`, `encryptPacket`.) Any client that holds a PSK can therefore decrypt a packet the node could not.
+- **Phone-side load is set by everything on the air in range, strangers included,** so it is the same for every design below. The phone's work per unwanted packet is a lookup; airtime (the firmware stops sending above 25% to 40% channel use) caps it at roughly one packet every 3 to 4 s (estimate). Phone battery cost: **UNVERIFIED**, never measured.
+- **To-phone queue:** 32 packets on nRF52 (T1000-E), 8 on classic ESP32; when full, new non-text packets are dropped. See N75 in `decisions.md`. (source: `src/mesh/MeshService.cpp` 319-331, `src/mesh/mesh-pb-constants.h` 17-21.)
+- 8 channel slots per node; the node's own position goes on the lowest-index channel with non-zero precision; native positions cannot be PKI-encrypted (`docs/hardware.md`, steps 4 and 5; `Router.cpp` 653-655).
+
+## 2. Designs
+
+| | A. Friends' channels on my node | B. One shared festy channel + per-person envelope keys | C. Meshtastic PKI DMs per friend | **D. Own channel per person, receiver's phone decrypts** |
+| --- | --- | --- | --- | --- |
+| Friends | 6 to 7 (slots) | unlimited | 3 to 5 (airtime) | **unlimited** |
+| Airtime per update | 1 broadcast | 1 broadcast | N packets | **1 broadcast** |
+| Native node position | yes | must be off (readable by every app user) | not possible | **yes, on my own channel** |
+| My phone dead | friends still get my position, pings work | no position | no position | **friends still get my position** (their phones decrypt); pings to my node do not work |
+| Strangers / other app users read | nothing | headers, names, telemetry of every app user | nothing | **nothing** |
+| Unfriending | rewrite a slot on every friend's node | push a new key (no node write) | regenerate node key, reboot | **rotate my key: one write to my own node + push to remaining friends** |
+| Extra risk | slot management | NodeInfo exchange grows with the square of app users; 80-node NodeDB fills | not a broadcast design | relies on undocumented forwarding of undecryptable packets |
+
+Rejected: A (cap, Natan 2026-10-20), C (airtime). B works but gives up the node's own position.
+
+### D in more detail (the candidate)
+- **Node.** Exactly today's `crew-only` layout, with a personal key in place of the crew key: slot 0 = my channel (`channelPSK` derived from my key, precision 32). Spec section 2's derivation is reused unchanged.
+- **Sending.** My node beacons my position natively; my phone sends events and texts as envelopes on my channel, sealed with my `envelopeKey`. One transmission reaches every friend.
+- **Receiving.** My node cannot decrypt my friends' packets and forwards them encrypted. My phone looks up the sender's key by `from` node number (exact; the 1-byte hash is only a hint), decrypts the Meshtastic layer itself (AES-CTR above), then opens any envelope as today. Strangers' packets fail the lookup: no crypto, dropped.
+- **Crews.** A crew becomes a set of people who hold each other's keys. Crew-only chat can be an envelope sealed with a crew key, carried on the sender's own channel (the reader needs both keys).
+- **Costs.**
+  - A friend's update reaches me only while my phone is connected. The node does not store packets it cannot decode in its NodeDB, so after a disconnect only the to-phone queue covers the gap (N75).
+  - No "where are you" request to a friend's node, since their node cannot decrypt mine.
+  - A wire-level dependency on Meshtastic's channel cipher: spec text and vectors, and Android must implement it too.
+  - The forwarding behaviour carries a `FIXME` in the firmware (`RoutingModule.cpp`: "move this to a non promiscuous PhoneAPI module?"), so it could change in a future firmware. Pin the firmware and re-check at every bump.
+- **Unchanged.** Envelope format, key derivation, node configuration plan, SOS.
+
+## 3. Bench test (Natan approved, 2026-10-20)
+
+Goal: prove design D on real radios before any spec work, and measure N75. The original two-slot test for A was dropped, because A is out (friend cap). Needs Natan, FSTA and FSTB, the Mac. Standing rules: `docs/hardware.md` (never print or screenshot a key, PSK, invite or PIN; keys live in files only). No code change is needed except a small decrypt script, written in the test chat (step 3).
+
+1. **Two personal keys.** Make two throwaway 64-hex keys in files `keyA`, `keyB` (a fresh crew key each, so each node gets its own channel). Configure with `tools/configure-node.sh --layout crew-only --crew-file keyA --ble-pin-file <pin>` on FSTA, and the same with `keyB` on FSTB. Re-run both with `--check-only`: expect no differences.
+2. **Capture with B's phone off.** FSTA on USB: `meshctl record --port <FSTA port> --out <dir> --duration 900`. FSTB on battery, no client connected, 3 to 10 m away, outdoors or by a window. FSTB beacons natively every 120 s.
+3. **Decrypt offline.** A script in `tools/bench/` (to be written; it reads the PSK from `keyB` via the Python reference `CrewKey(key).channel_psk`, prints no key): for each packet in the capture with no `decoded` part and `from` = FSTB, AES-256-CTR with nonce `id u64 LE ‖ from u32 LE ‖ 0u32`, parse `meshtastic.Data`. Expect `POSITION_APP` with full precision, `NODEINFO_APP` and `TELEMETRY_APP`. Strangers' packets must fail the lookup.
+4. **Envelopes.** FSTB on a second USB port: `meshctl send-text "bench d" --crew-file keyB --count 5 --every 20`. The script decrypts the channel layer, then opens each envelope with `keyB` through the Python reference. Expect 5 of 5 texts.
+5. **Queue (N75).** Disconnect the client from FSTA. Send `meshctl send-text "q" --crew-file keyB --count 40 --every 15` from FSTB (about 10 minutes, below the 25% channel-use limit). Reconnect FSTA with `record`; count how many of the 40 arrive, and which ones (expect at most 32 packets of any kind, the oldest kept).
+6. **Ping (expected to fail).** `meshctl send-text` cannot request positions; skip unless a request tool exists. Record it as UNVERIFIED.
+
+Pass: steps 3 and 4 decrypt everything FSTB sent while A's capture ran. Record results in `docs/hardware.md` as a new step, and the queue numbers in N75.
+
+## 4. Open decisions (for Natan)
+1. Design D as the direction (recommended), or B.
+2. Whether crews keep their own key for crew-only chat, or crews simply mean "people who hold each other's keys".
+3. Whether to ask upstream Meshtastic to make the forwarding of undecryptable packets a documented, stable behaviour.
