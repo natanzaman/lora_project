@@ -1,6 +1,6 @@
 # Per-person broadcast: research and bench test (draft, 2026-10-20)
 
-Status: RESEARCH, nothing built. Question (Natan, 2026-10-20): instead of a user being in several crews, every person sends their own location and events, and everyone who has them as a friend (or shares a crew) receives them. **Natan, 2026-10-20: no cap on the number of friends.** Sources: this chat's own review, plus an independent Fable review that did not read `festy_app/docs/multi-crew-plan.md`. Firmware claims marked (source) were read in `meshtastic/firmware` tag `v2.7.26.54e0d8d`.
+Status: RESEARCH, nothing built. Bench test of design D PASSED on air 2026-10-20/21 (section 3, Results; `docs/hardware.md` step 9). Question (Natan, 2026-10-20): instead of a user being in several crews, every person sends their own location and events, and everyone who has them as a friend (or shares a crew) receives them. **Natan, 2026-10-20: no cap on the number of friends.** Sources: this chat's own review, plus an independent Fable review that did not read `festy_app/docs/multi-crew-plan.md`. Firmware claims marked (source) were read in `meshtastic/firmware` tag `v2.7.26.54e0d8d`.
 
 ## 1. Firmware facts that decide the design
 
@@ -21,7 +21,7 @@ Status: RESEARCH, nothing built. Question (Natan, 2026-10-20): instead of a user
 | My phone dead | friends still get my position, pings work | no position | no position | **friends still get my position** (their phones decrypt); pings to my node do not work |
 | Strangers / other app users read | nothing | headers, names, telemetry of every app user | nothing | **nothing** |
 | Unfriending | rewrite a slot on every friend's node | push a new key (no node write) | regenerate node key, reboot | **rotate my key: one write to my own node + push to remaining friends** |
-| Extra risk | slot management | NodeInfo exchange grows with the square of app users; 80-node NodeDB fills | not a broadcast design | relies on undocumented forwarding of undecryptable packets |
+| Extra risk | slot management | NodeInfo exchange grows with the square of app users; 80-node NodeDB fills | not a broadcast design | relies on undocumented forwarding of undecryptable packets (works on air, step 9) |
 
 Rejected: A (cap, Natan 2026-10-20), C (airtime). B works but gives up the node's own position.
 
@@ -50,6 +50,13 @@ Goal: prove design D on real radios before any spec work, and measure N75. The o
 7. **Restore.** Re-run `tools/configure-node.sh --layout crew-only --crew-file <original crew file> --ble-pin-file <pin>` on both nodes, then `--check-only`. Delete `keyA`, `keyB`.
 
 Pass: steps 3 and 4 decrypt everything FSTB sent while A's capture ran. Record results in `docs/hardware.md` as a new step, and the queue numbers in N75.
+
+### Results (bench session, commit `c48acd5`; full write-up `docs/hardware.md` step 9, handoff `docs/handoff-2026-10-21-design-d-bench.md`)
+- **Step 3: PASS.** `summary: decoded by the node 23, decrypted NODEINFO_APP 1, decrypted POSITION_APP 8, decrypted TELEMETRY_APP 1, undecoded, no key 34`. All 10 FSTB packets decrypted on the "phone" side, positions at 32 bits, with FSTB's own client off. This confirms on air the forwarding, intact ciphertext and cipher of section 1, and that `decrypt_foreign.py` matches the firmware.
+- **Step 4: PASS.** `summary: decoded by the node 7, decrypted POSITION_APP 3, decrypted PRIVATE_APP 11`: 5 of 5 texts opened, 0 envelope failures.
+- **Step 5 (N75): confirmed.** 3 of 40 texts arrived (17, 18, 38). The queue filled with strangers' packets and positions. Run 1 (2 of 40) was invalid: after the port closes, the firmware treats a serial client as connected for 15 min and keeps draining the queue into it. Not verified: how many of the 40 FSTB actually sent (4 never left meshctl), why those three survived, and whether a Bluetooth disconnect behaves the same.
+- **Step 6:** UNVERIFIED (no request tool). **Step 7:** both nodes are on `test-crew.invite` (`fm24e06ac2`), not on the app crew `fmf8d437aa`.
+- **What it means for D.** The mechanism works with stock firmware. The receiving phone must stay connected, which is the normal case with the app in the background. While it is not, almost everything that arrives is lost. Positions recover with the next beacon (every 120 s). Texts and events recover through the sender's retries, until their expiry (12 h for texts, 2 h for events). The lasting cost is gaps in position history, not missed latest positions.
 
 ## 4. Open decisions (for Natan)
 1. Design D as the direction (recommended), or B.

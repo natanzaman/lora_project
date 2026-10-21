@@ -12,3 +12,4 @@
 - Step 6 skipped (UNVERIFIED). Step 7: both nodes on test-crew.invite (fm24e06ac2), FSTA/FSTB, PINs unchanged; --check-only "already configured, nothing written". keyA/keyB deleted.
 - Written: docs/hardware.md results row 9 + "Step 9" section + UNVERIFIED line; decisions.md N75 bench numbers. check_secrets: "973 tracked files, 0 finding(s)". Handoff: docs/handoff-2026-10-21-design-d-bench.md.
 - tools/check.sh: "ALL CHECKS PASSED" (Python unit tests 294, field report 34, secret scan) before commit.
+2026-10-21 chat 1 (cloud): folded the bench results (c48acd5) into docs/per-person-broadcast.md section 3 Results; design D passes steps 3 and 4 on air; N75 confirmed (3 of 40). Next: Natan's decisions (D, crews a/b, upstream ask), then propose the spec phase.
