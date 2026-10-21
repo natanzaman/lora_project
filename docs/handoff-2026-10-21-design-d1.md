@@ -59,5 +59,5 @@ Design D: each person broadcasts on a personal channel; friends' phones decrypt 
 - Everything in Draft 10 except what docs/hardware.md step 9 measured on air (forwarding of undecryptable packets, the cipher, hash lookup). Receipt airtime is an estimate. No Swift implements Draft 10 yet (D2).
 
 ## Next chat
-Report recipient: session_01Pn59mVmsVmnfsfZz2zY2re. Chat 2 of D1 (exit review chat). Read this file and the tail of docs/progress-per-person-broadcast.md, then do "Next steps (chat 2)" in order. Orchestrator model: Natan's pick; the brief asks for Sonnet 5.5 high (chat 1 ran on Opus 5.5).
+D1 is DONE (chat 2, 2026-10-21): exit review fixes committed 47fa07a, gate passed; findings docs/design-d1-exit-review-findings.md; progress log has the final state. No D1 chat follows. D2 (Swift) is proposed by the hub (session_01Pn59mVmsVmnfsfZz2zY2re); its exit criteria include decisions.md N76 (attribute/open_as/audience vectors, PKI and ciphertextTooShort cases, crew-key-only send gate, keyed replay window).
 ```
