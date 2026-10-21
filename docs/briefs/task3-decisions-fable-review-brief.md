@@ -1,0 +1,19 @@
+# Brief: Fable second opinion on the four Task 3 review decisions
+
+Read-only, fresh context. Edit no files and make no git writes; return the report as your final message (the hub saves it to `~/lora_project/docs/briefs/task3-decisions-fable-review.md`).
+
+## Context
+The Fable review `~/lora_project/docs/briefs/task3-fable-review.md` (lora f1cb021) left four decisions for Natan. The hub's recommendations are below. Natan wants an independent check of each before he answers: is the recommendation right, what does it cost, what could go wrong, and is there a better option? Disagree where the evidence says so.
+
+Sources: MeshKit at tag 0.5.0 (`git -C ~/lora_project show 0.5.0:<path>`; the lora working tree has another chat's uncommitted edits, so do not read it directly), `~/lora_project/spec/PROTOCOL.md` section 13, `~/lora_project/docs/briefs/location-policy-draft.md` (rules 1-17), `~/lora_project/decisions.md` (P3-14, P3-18, "0.5.0 Fable review triage"), `~/lora_project/docs/hardware.md` (firmware 2.7.26, nodes A/B T1000-E, R T-Echo Plus, layout crew-only), festy at `/Users/natanzamanzadeh/festy_app/.claude/worktrees/festy-mesh-0-3-0-bump-69a89d` (branch `claude/festy-task3-phone-tests-8032f5`, head 3987a4f, which now includes the T3R-2 fix), the hardware results in its `docs/mesh-acceptance.md` (F1, F2, A3, F6) and the findings note `/Users/natanzamanzadeh/Library/Application Support/Claude/side-session-notes/local_257350c5-88a4-4ace-b175-6f245b315498/task3-meshkit-findings.md`.
+
+You may read the Meshtastic firmware source on GitHub (meshtastic/firmware, the 2.7.x line) to settle firmware facts: the default `position_flags`, what `Position.timestamp` and `Position.time` hold, and what the position module does after GPS lock loss (does it keep broadcasting the last fix with a fresh `time`?). Cite file and line or URL for each fact; mark anything not settled as UNVERIFIED.
+
+## The decisions (hub recommendation first)
+1. **T3R-1 (MK-2):** should `NodeConfigPlan` set TIMESTAMP (0x80) in `position.position_flags`? Hub: yes, bench first (node A by hand, then GPS blocked), then a spec change (13.3 fixed value, vectors, Python reference, Swift, `configure-node.sh`); existing nodes show one changed setting and need one Apply with a restart. Check: the default flags value (review guessed 811), the airtime cost, whether `timestamp` is really the fix time, whether some other signal (e.g. `time` going to 0, or the node stopping broadcasts after lock loss) already makes this unnecessary, and the interaction with rule 10, RV-2, RV-3 and the selector's condition E.
+2. **T3R-3 (MK-3):** should my own phone fix ever read "last seen" while the phone's provider is running and authorized? Hub: no; in MeshKit `fixState`, a `.phone` fix while `.phone` feeds stays `.live`. Check: does that hide a real failure (Core Location silently stopped delivering, permission downgraded to approximate, background suspension)? Is a provider-health signal better than source equality? The `RelayedFix` sibling the review mentioned.
+3. **T3R-8:** keep festy's `DiagnosticsLog` `NSLog` mirror? Hub: drop it for release builds (P3-14 precedent). Check: what festy loses (Console during phone tests, crash context) and whether DEBUG-only is the right line.
+4. **Minors:** hub: fix festy's T3R-5 (log window), T3R-6 (test that cannot fail, gps 0 asymmetry), T3R-7 ("Live" wording for mesh fixes) now in Task 3; T3R-4 (typed radio-clock notes) waits for the next MeshKit Session change. Check whether any is worth more or less than that.
+
+## Output
+Per decision: your verdict (agree / agree with changes / disagree), the reasoning in a few lines, the evidence (file:line, URL), risks, and the exact change you would make. Then a short "Firmware facts" list (each VERIFIED with a source, or UNVERIFIED) and "Not checked".
