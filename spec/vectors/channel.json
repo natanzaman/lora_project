@@ -1142,7 +1142,7 @@
    "result": "unboundNode"
   },
   {
-   "name": "from_zero_registered_ok",
+   "name": "from_bound_in_counter_nokey",
    "keyring": [
     {
      "owner": "alice",
@@ -1151,22 +1151,24 @@
    ],
    "registry": [
     {
-     "node_num": 0,
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000011,
      "owner": "alice"
     }
    ],
    "packet": {
-    "from_node": 0,
+    "from_node": 1000011,
     "packet_id": 4682,
     "channel": 114,
-    "encrypted": "8142"
+    "encrypted": "2c11"
    },
-   "result": "ok",
-   "owner": "alice",
-   "plaintext": "0801"
+   "result": "noKey"
   },
   {
-   "name": "from_max_registered_ok",
+   "name": "from_near_max_registered_ok",
    "keyring": [
     {
      "owner": "alice",
@@ -1175,15 +1177,15 @@
    ],
    "registry": [
     {
-     "node_num": 4294967295,
+     "node_num": 4294967294,
      "owner": "alice"
     }
    ],
    "packet": {
-    "from_node": 4294967295,
+    "from_node": 4294967294,
     "packet_id": 4294967295,
     "channel": 114,
-    "encrypted": "fa7c"
+    "encrypted": "762f"
    },
    "result": "ok",
    "owner": "alice",

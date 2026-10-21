@@ -1,0 +1,981 @@
+{
+ "format": 1,
+ "max_age_ms": 86400000,
+ "max_future_ms": 600000,
+ "scenarios": [
+  {
+   "name": "same_pair_under_two_keys_both_accept",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000001,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000002,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000003,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000004,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 2,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000005,
+     "role": "crew",
+     "key_id": "5e5e5e5e",
+     "from_node": 1,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 4
+    }
+   ]
+  },
+  {
+   "name": "role_distinguishes_same_key_id",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "preemption_attack_both_accept",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 5,
+     "msg_id": "1122334455667788",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000010,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 5,
+     "msg_id": "1122334455667788",
+     "sent_at_ms": 1799999999995,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000020,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 5,
+     "msg_id": "1122334455667788",
+     "sent_at_ms": 1799999999995,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000030,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 5,
+     "msg_id": "1122334455667788",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "eviction_across_keys_insertion_order",
+   "capacity": 2,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "flood_by_other_key_evicts_oldest_sent_at",
+   "capacity": 3,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999000,
+     "expect": "accept",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 3
+    }
+   ]
+  },
+  {
+   "name": "duplicate_does_not_refresh_across_keys",
+   "capacity": 2,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999700,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999800,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999900,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "5e5e5e5e",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999850,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999800,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "5e5e5e5e",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999850,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999700,
+     "expect": "accept",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "same_pair_three_keys_capacity_two",
+   "capacity": 2,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 7,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 7,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "5e5e5e5e",
+     "from_node": 7,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 7,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 7,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "5e5e5e5e",
+     "from_node": 7,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "capacity_one_across_keys",
+   "capacity": 1,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000010,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000010,
+     "expect": "duplicate",
+     "expect_size": 1
+    }
+   ]
+  },
+  {
+   "name": "freshness_boundaries_under_keys",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799913600000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799913600000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1799913599999,
+     "expect": "stale",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1799913599999,
+     "expect": "stale",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000600000,
+     "expect": "accept",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000600000,
+     "expect": "accept",
+     "expect_size": 4
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000004",
+     "sent_at_ms": 1800000600001,
+     "expect": "future",
+     "expect_size": 4
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000004",
+     "sent_at_ms": 1800000600001,
+     "expect": "future",
+     "expect_size": 4
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799913600000,
+     "expect": "duplicate",
+     "expect_size": 4
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1800000600000,
+     "expect": "duplicate",
+     "expect_size": 4
+    }
+   ]
+  },
+  {
+   "name": "rejected_under_one_key_not_remembered_for_any",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000600001,
+     "expect": "future",
+     "expect_size": 0
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1799913599999,
+     "expect": "stale",
+     "expect_size": 0
+    },
+    {
+     "now_ms": 1800000600001,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000600001,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000600001,
+     "role": "crew",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000007",
+     "sent_at_ms": 1800000600001,
+     "expect": "accept",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "expiry_runs_over_all_keys",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000001000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000001000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800086400000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800086400000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800000001000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800086400001,
+     "role": "personal",
+     "key_id": "5e5e5e5e",
+     "from_node": 9,
+     "msg_id": "0000000000000009",
+     "sent_at_ms": 1800000000000,
+     "expect": "stale",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800086400001,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800086400001,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800086401001,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1800086401001,
+     "expect": "accept",
+     "expect_size": 2
+    }
+   ]
+  },
+  {
+   "name": "extreme_ids_under_keys",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "00000000",
+     "from_node": 4294967295,
+     "msg_id": "ffffffffffffffff",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "ffffffff",
+     "from_node": 4294967295,
+     "msg_id": "ffffffffffffffff",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "00000000",
+     "from_node": 4294967295,
+     "msg_id": "ffffffffffffffff",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "00000000",
+     "from_node": 0,
+     "msg_id": "0000000000000000",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "00000000",
+     "from_node": 0,
+     "msg_id": "0000000000000000",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "00000000",
+     "from_node": 0,
+     "msg_id": "0000000000000000",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 4
+    }
+   ]
+  },
+  {
+   "name": "single_key_mirrors_draft9_basic_accept_then_duplicate",
+   "capacity": 4096,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000005,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000006,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 2,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000007,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000065",
+     "sent_at_ms": 1800000000000,
+     "expect": "accept",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000008,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 1,
+     "msg_id": "0000000000000065",
+     "sent_at_ms": 1800000000003,
+     "expect": "duplicate",
+     "expect_size": 3
+    },
+    {
+     "now_ms": 1800000000009,
+     "role": "crew",
+     "key_id": "a1b2c3d4",
+     "from_node": 2,
+     "msg_id": "0000000000000064",
+     "sent_at_ms": 1800000000000,
+     "expect": "duplicate",
+     "expect_size": 3
+    }
+   ]
+  },
+  {
+   "name": "single_key_mirrors_draft9_capacity_evicts_smallest_sent_at",
+   "capacity": 2,
+   "steps": [
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999700,
+     "expect": "accept",
+     "expect_size": 1
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1799999999800,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1799999999900,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000002",
+     "sent_at_ms": 1799999999800,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000003",
+     "sent_at_ms": 1799999999900,
+     "expect": "duplicate",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999700,
+     "expect": "accept",
+     "expect_size": 2
+    },
+    {
+     "now_ms": 1800000000000,
+     "role": "personal",
+     "key_id": "0badf00d",
+     "from_node": 1,
+     "msg_id": "0000000000000001",
+     "sent_at_ms": 1799999999700,
+     "expect": "accept",
+     "expect_size": 2
+    }
+   ]
+  }
+ ]
+}

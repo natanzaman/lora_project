@@ -427,8 +427,13 @@ def gen_select(doc):
     mk("empty_registry", alice, [], 1000001, 4680, H1, enc(K1, 4680, 1000001), "unboundNode")
     mk("empty_registry_and_keyring", [], [], 1000001, 4681, H1, enc(K1, 4681, 1000001), "noKey")
     mk("from_zero_unbound", alice, reg_a, 0, 4672, H1, enc(K1, 4672, 0), "unboundNode")
-    mk("from_zero_registered_ok", alice, [(0, "alice")], 0, 4682, H1, enc(K1, 4682, 0), "ok", VALID)
-    mk("from_max_registered_ok", alice, [(0xFFFFFFFF, "alice")], 0xFFFFFFFF, 0xFFFFFFFF, H1, enc(K1, 0xFFFFFFFF, 0xFFFFFFFF), "ok", VALID)
+    # exit review M3: encrypted with from X, delivered with from Y (Y is registered to the key's owner). The counter block
+    # uses the delivered from, so the decryption is wrong-counter garbage; the packet id is chosen so that garbage is not a valid Data.
+    X_ENC, Y_DELIVERED = 1000001, 1000011
+    pid = next(p for p in itertools.count(4682) if o_data(ctr(channel_psk(K1), p, Y_DELIVERED, enc(K1, p, X_ENC))) is None)
+    assert o_data(ctr(channel_psk(K1), pid, X_ENC, enc(K1, pid, X_ENC))) == (1, b"")  # under X it would have been a valid Data
+    mk("from_bound_in_counter_nokey", alice, [(X_ENC, "alice"), (Y_DELIVERED, "alice")], Y_DELIVERED, pid, H1, enc(K1, pid, X_ENC), "noKey")
+    mk("from_near_max_registered_ok", alice, [(0xFFFFFFFE, "alice")], 0xFFFFFFFE, 0xFFFFFFFF, H1, enc(K1, 0xFFFFFFFF, 0xFFFFFFFE), "ok", VALID)
     mk("own_key_in_keyring_ok", [("me", K0), ("alice", K1)], [(1000005, "me"), (1000001, "alice")], 1000005, 4671, key_chan_hash(K0), enc(K0, 4671, 1000005), "ok", VALID)
 
     # --- hash collisions: K1 (alice) and kc (carol) share the channel hash

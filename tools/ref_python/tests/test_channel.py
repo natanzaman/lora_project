@@ -163,12 +163,10 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(r.result, "noKey")
 
     def test_wrong_key_same_hash_invalid_data_is_nokey(self) -> None:
-        # a packet that is not Data under the candidate key
+        # a packet that is not Data under the candidate key: asserted, so a fixture change fails the test
         enc = bytes(range(1, 30))
+        self.assertFalse(ch.is_valid_data(crypt(self.A, 5, 100, enc)))
         r = self.select([("ann", self.A)], [(100, "ann")], enc)
-        self.assertIn(r.result, ("noKey", "unboundNode"))
-        if ch.is_valid_data(crypt(self.A, 5, 100, enc)):
-            self.skipTest("fixture happened to decrypt to valid Data")
         self.assertEqual(r.result, "noKey")
 
     def test_portnum_zero_is_nokey(self) -> None:
@@ -201,8 +199,7 @@ class SelectTests(unittest.TestCase):
     def test_collision_first_key_invalid_second_ok_any_order(self) -> None:
         other = self.find_colliding()
         enc = self.pkt(self.A)
-        if ch.is_valid_data(crypt(other, 5, 100, self.PLAIN and enc)):
-            self.skipTest("fixture collision decrypts to valid Data")
+        self.assertFalse(ch.is_valid_data(crypt(other, 5, 100, enc)))  # a fixture change fails, not skips
         for ring in ([("x", other), ("ann", self.A)], [("ann", self.A), ("x", other)]):
             r = self.select(ring, [(100, "ann")], enc)
             self.assertEqual((r.result, r.owner), ("ok", "ann"))

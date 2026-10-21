@@ -307,6 +307,73 @@ class ChannelCheckerTests(unittest.TestCase):
         self.assertIn(list(reversed(range(8))), orders)
 
 
+def keyed_step(role, key_id, msg_id, expect, size, sent=1_800_000_000_000,
+               now=1_800_000_000_000, from_node=1) -> dict:
+    return {"role": role, "key_id": key_id, "from_node": from_node, "msg_id": f"{msg_id:016x}",
+            "sent_at_ms": sent, "now_ms": now, "expect": expect, "expect_size": size}
+
+
+def run_keyed(*scenarios: dict) -> cv.Reporter:
+    doc = {"format": 1, "max_age_ms": 86_400_000, "max_future_ms": 600_000, "scenarios": list(scenarios)}
+    rep = cv.Reporter("replay_keyed.json")
+    cv.check_replay_keyed(doc, rep)
+    return rep
+
+
+class ReplayKeyedCheckerTests(unittest.TestCase):
+    def scenario(self, steps, capacity=10, name="k") -> dict:
+        return {"name": name, "capacity": capacity, "steps": steps}
+
+    def good_steps(self) -> list:
+        return [keyed_step("personal", "0a0b0c0d", 5, "accept", 1),
+                keyed_step("personal", "01020304", 5, "accept", 2),
+                keyed_step("personal", "0a0b0c0d", 5, "duplicate", 2),
+                keyed_step("crew", "0a0b0c0d", 5, "accept", 3)]
+
+    def test_correct_scenario_passes(self) -> None:
+        rep = run_keyed(self.scenario(self.good_steps()))
+        self.assertEqual(rep.failures, [])
+        self.assertEqual(rep.groups.get("scenarios"), 1)
+
+    def test_wrong_verdict_and_size_fail(self) -> None:
+        for idx, field, value in ((1, "expect", "duplicate"), (2, "expect", "accept"), (3, "expect_size", 2)):
+            steps = self.good_steps()
+            steps[idx][field] = value
+            self.assertTrue(run_keyed(self.scenario(steps)).failures, (idx, field))
+
+    def test_eviction_across_keys(self) -> None:
+        a, b = "0a0b0c0d", "01020304"
+        steps = [keyed_step("personal", a, 1, "accept", 1, sent=1_800_000_000_001),
+                 keyed_step("personal", b, 1, "accept", 2, sent=1_800_000_000_002),
+                 keyed_step("personal", b, 2, "accept", 2, sent=1_800_000_000_003),
+                 keyed_step("personal", a, 1, "accept", 2, sent=1_800_000_000_001)]
+        self.assertEqual(run_keyed(self.scenario(steps, capacity=2)).failures, [])
+
+    def test_malformed_steps_fail(self) -> None:
+        for over in ({"role": "friend"}, {"role": 1}, {"key_id": "0A0B0C0D"}, {"key_id": "0a0b0c"}, {"key_id": 5}):
+            steps = self.good_steps()
+            steps[0].update(over)
+            self.assertTrue(run_keyed(self.scenario(steps)).failures, over)
+        for drop in ("role", "key_id"):
+            steps = self.good_steps()
+            del steps[0][drop]
+            self.assertTrue(run_keyed(self.scenario(steps)).failures, drop)
+        steps = self.good_steps()
+        steps[0]["extra"] = 1
+        self.assertTrue(run_keyed(self.scenario(steps)).failures)
+
+    def test_constants_checked(self) -> None:
+        doc = {"format": 1, "max_age_ms": 1, "max_future_ms": 600_000, "scenarios": []}
+        rep = cv.Reporter("replay_keyed.json")
+        cv.check_replay_keyed(doc, rep)
+        self.assertTrue(rep.failures)
+
+    def test_registered_with_a_floor_of_ten_scenarios(self) -> None:
+        self.assertIn("replay_keyed.json", cv.FILES)
+        self.assertIs(cv.CHECKERS["replay_keyed.json"], cv.check_replay_keyed)
+        self.assertEqual(cv.MINIMUMS["replay_keyed.json"], {"scenarios": 10})
+
+
 class PersonCheckerTests(unittest.TestCase):
     def test_all_groups(self) -> None:
         inv = friend.encode_invite(KEY, "ann", "Ann")

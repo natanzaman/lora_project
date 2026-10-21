@@ -21,6 +21,7 @@ from vecgen.node_config import gen_node_config
 from vecgen.person import gen_person
 from vecgen.qr import gen_qr
 from vecgen.replay import gen_replay
+from vecgen.replay_keyed import gen_replay_keyed
 
 
 # ---------------------------------------------------------------- main
@@ -37,6 +38,7 @@ def main():
         "envelope.json": gen_envelope(),
         "qr.json": gen_qr(),
         "replay.json": gen_replay(),
+        "replay_keyed.json": gen_replay_keyed(),
         "node_config.json": gen_node_config(),
         "channel.json": gen_channel(),
         "person.json": gen_person(),
@@ -53,6 +55,7 @@ def main():
         f"open_errors {len(env['open_errors'])} seal_errors {len(env['seal_errors'])}, "
         f"qr encode {len(files['qr.json']['encode'])} ok {len(files['qr.json']['decode_ok'])} "
         f"err {len(files['qr.json']['decode_errors'])}, replay {len(files['replay.json']['scenarios'])} scenarios, "
+        f"replay_keyed {len(files['replay_keyed.json']['scenarios'])} scenarios, "
         f"node_config plan {len(files['node_config.json']['plan'])} errors {len(files['node_config.json']['plan_errors'])} "
         f"diff {len(files['node_config.json']['diff'])} connect {len(files['node_config.json']['connect'])} "
         f"transaction_abort {len(files['node_config.json']['transaction_abort'])} "

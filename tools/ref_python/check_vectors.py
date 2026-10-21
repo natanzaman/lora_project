@@ -28,8 +28,8 @@ from festy_mesh import node_config as nc  # noqa: E402
 from festy_mesh import qr, replay  # noqa: E402
 from festy_mesh.crew import CrewKey  # noqa: E402
 
-FILES = ("crew_key.json", "envelope.json", "qr.json", "replay.json", "node_config.json",
-         "channel.json", "person.json")
+FILES = ("crew_key.json", "envelope.json", "qr.json", "replay.json", "replay_keyed.json",
+         "node_config.json", "channel.json", "person.json")
 
 _HEX_RE = re.compile(r"^(?:[0-9a-f]{2})*$")
 _MSG_ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -403,6 +403,45 @@ def check_replay(data: dict, rep: Reporter) -> None:
                 label = f"{name} step {i}"
                 require_exact_keys(step, {"from_node", "msg_id", "sent_at_ms", "now_ms", "expect", "expect_size"}, label)
                 verdict = win.check(
+                    jint(get(step, "from_node"), "from_node", 32),
+                    msg_id_int(get(step, "msg_id")),
+                    jint(get(step, "sent_at_ms"), "sent_at_ms"),
+                    jint(get(step, "now_ms"), "now_ms"),
+                )
+                expect_eq(rep, label, "verdict", get(step, "expect"), verdict)
+                expect_eq(rep, label, "stored count", jint(get(step, "expect_size"), "expect_size"), len(win))
+
+        rep.run(name, scenario, "scenarios")
+
+
+def check_replay_keyed(data: dict, rep: Reporter) -> None:
+    require_top_level_keys(data, {"format", "max_age_ms", "max_future_ms", "scenarios"}, rep.fname)
+
+    def consts() -> None:
+        expect_eq(rep, "constants", "max_age_ms", get(data, "max_age_ms"), replay.MAX_AGE_MS)
+        expect_eq(rep, "constants", "max_future_ms", get(data, "max_future_ms"), replay.MAX_FUTURE_MS)
+
+    rep.run("constants", consts, "constants")
+
+    for sc in get(data, "scenarios"):
+        name = rep.name_of(sc)
+
+        def scenario(sc: dict = sc, name: str = name) -> None:
+            require_exact_keys(sc, {"name", "capacity", "steps"}, name)
+            win = replay.KeyedReplayWindow(capacity=jint(get(sc, "capacity"), "capacity"))
+            for i, step in enumerate(get(sc, "steps")):
+                label = f"{name} step {i}"
+                require_exact_keys(step, {"role", "key_id", "from_node", "msg_id", "sent_at_ms", "now_ms",
+                                          "expect", "expect_size"}, label)
+                role = get(step, "role")
+                if role not in replay.ROLES:
+                    raise FormatError(f"role must be 'crew' or 'personal', got {role!r}")
+                key_id = get(step, "key_id")
+                if not isinstance(key_id, str) or not _KEY_ID_RE.match(key_id):
+                    raise FormatError("key_id must be 8 lowercase hex digits")
+                verdict = win.check(
+                    role,
+                    key_id,
                     jint(get(step, "from_node"), "from_node", 32),
                     msg_id_int(get(step, "msg_id")),
                     jint(get(step, "sent_at_ms"), "sent_at_ms"),
@@ -800,6 +839,7 @@ MINIMUMS: dict[str, dict[str, int]] = {
     "envelope.json": {"seal_open": 68, "open_ok": 90, "open_errors": 238, "seal_errors": 69},
     "qr.json": {"encode": 17, "decode_ok": 38, "decode_errors": 97},
     "replay.json": {"scenarios": 19},
+    "replay_keyed.json": {"scenarios": 10},
     "channel.json": {"hash": 15, "key_hash": 10, "cipher": 17, "data": 64, "select": 31},
     "person.json": {"encode": 14, "decode_ok": 37, "decode_errors": 76},
     "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 27, "transaction_abort": 25,
@@ -811,6 +851,7 @@ CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {
     "envelope.json": check_envelope,
     "qr.json": check_qr,
     "replay.json": check_replay,
+    "replay_keyed.json": check_replay_keyed,
     "node_config.json": check_node_config,
     "channel.json": check_channel,
     "person.json": check_person,
