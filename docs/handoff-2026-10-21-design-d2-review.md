@@ -5,7 +5,7 @@
 D2 makes MeshKit implement spec Draft 10 (personal keys, client-side channel decryption, node binding, audiences) so D3 (festy) and the post-festival decision run on real code. Chat 1 implemented and gated all of D2a/D2b/D2c; chat 2 runs the exit review and the fixes (lora CLAUDE.md two-chat process). Phase brief: docs/briefs/design-d2-swift.md ("Done when"). Stay on branch claude/individual-node-messaging-nvksk6: no merge to main, no tag before the festival (week of 2026-10-26).
 
 ## Git state
-- /Users/natanzamanzadeh/lora_project, branch claude/individual-node-messaging-nvksk6, D2 commit f836d45 on top of f1cb021 (another chat's docs commit, Fable review of festy Task 3; not D2). Pushed: PUSHED. `git status --short` at commit time: clean.
+- /Users/natanzamanzadeh/lora_project, branch claude/individual-node-messaging-nvksk6, D2 commit f836d45 on top of f1cb021 (another chat's docs commit, Fable review of festy Task 3; not D2). Pushed to origin with f27ad5f (docs: progress log + this handoff); the push also carried f1cb021, which was local only. `git status --short` at commit time: clean.
 
 ## Checks (on the committed tree)
 - tools/check.sh: ALL CHECKS PASSED on the staged tree committed as f836d45 (swift build 0 warnings; swift test x3: "Executed 2371 tests, with 2 tests skipped and 0 failures", runs 2 and 3 "Executed 2370 tests" (one test fewer counted, unexplained); iOS + demo app builds 0 warnings; xcodegen reproducible; "PASS: 1676 cases checked in 9 file(s)"; Python "Ran 393 tests"; field report "Ran 34 tests"; secret scan PASS)
