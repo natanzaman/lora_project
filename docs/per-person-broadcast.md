@@ -71,7 +71,9 @@ All three decisions: agree with changes.
 - Option 2 (a small firmware patch) is dropped: "if we were to do option 2, we might as well do option 3". Option 3 (our own firmware, friend keys on the node) is the alternative if the field data is bad.
 - Next: phase D1 spec draft (`docs/briefs/design-d-spec.md`), and festival measurements (`docs/festival-measurement-checklist.md`).
 
-## 4. Open decisions (for Natan)
-1. Design D as the direction (recommended), or B.
-2. Whether crews keep their own key for crew-only chat, or crews simply mean "people who hold each other's keys".
-3. Whether to ask upstream Meshtastic to make the forwarding of undecryptable packets a documented, stable behaviour. What each option involves, the draft post, and a new `rebroadcast_mode` constraint: `docs/upstream-forwarding-ask.md`.
+## 4. Open decisions (for Natan; status 2026-10-21)
+1. ~~Design D or B~~: settled, D on stock firmware (section 3c).
+2. ~~Crews~~: settled, crews keep their own key for crew-only chat; joining a crew does not hand out personal keys (D1 brief item 4, spec Draft 10).
+3. Upstream ask (forwarding of undecryptable packets as stable behaviour): still open. Options, draft post (not posted) and the `rebroadcast_mode ALL` constraint: `docs/upstream-forwarding-ask.md`.
+4. Whether D3 (festy) starts before the festival, on a festy branch for spare phones only: open.
+5. Fable's pre-spec bench items not in `docs/festival-measurement-checklist.md` (receipt load with 3 nodes; phone-pre-encrypted send for pings): open, whether to run before or after the festival.
