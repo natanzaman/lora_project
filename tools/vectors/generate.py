@@ -13,10 +13,12 @@ import argparse
 import json
 import os
 
+from vecgen.channel import gen_channel
 from vecgen.common import assert_unique_names
 from vecgen.crew_key import gen_crew_key
 from vecgen.envelope import gen_envelope
 from vecgen.node_config import gen_node_config
+from vecgen.person import gen_person
 from vecgen.qr import gen_qr
 from vecgen.replay import gen_replay
 
@@ -36,6 +38,8 @@ def main():
         "qr.json": gen_qr(),
         "replay.json": gen_replay(),
         "node_config.json": gen_node_config(),
+        "channel.json": gen_channel(),
+        "person.json": gen_person(),
     }
     assert_unique_names("crew_key", [files["crew_key.json"]["cases"]])
     for name, doc in files.items():
@@ -54,7 +58,12 @@ def main():
         f"transaction_abort {len(files['node_config.json']['transaction_abort'])} "
         f"send_gate {len(files['node_config.json']['send_gate'])} "
         f"commit_outcome {len(files['node_config.json']['commit_outcome'])} "
-        f"sos_precondition {len(files['node_config.json']['sos_precondition'])}"
+        f"sos_precondition {len(files['node_config.json']['sos_precondition'])}, "
+        f"channel hash {len(files['channel.json']['hash'])} key_hash {len(files['channel.json']['key_hash'])} "
+        f"cipher {len(files['channel.json']['cipher'])} data {len(files['channel.json']['data'])} "
+        f"select {len(files['channel.json']['select'])}, "
+        f"person encode {len(files['person.json']['encode'])} ok {len(files['person.json']['decode_ok'])} "
+        f"err {len(files['person.json']['decode_errors'])}"
     )
 
 

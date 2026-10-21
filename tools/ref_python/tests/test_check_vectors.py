@@ -2,6 +2,8 @@ import json
 import unittest
 
 import check_vectors as cv
+from festy_mesh import channel as chan
+from festy_mesh import friend
 from festy_mesh import node_config as nc
 from festy_mesh import qr
 from festy_mesh.crew import CrewKey
@@ -245,6 +247,81 @@ class CaseNameTests(unittest.TestCase):
 
     def test_distinct_names_pass(self) -> None:
         self.assertEqual(run_crew(crew_case("a"), crew_case("b")).failures, [])
+
+
+def run_channel(**groups) -> cv.Reporter:
+    doc = {"format": 1, "hash": [], "key_hash": [], "cipher": [], "data": [], "select": []}
+    doc.update(groups)
+    rep = cv.Reporter("channel.json")
+    cv.check_channel(doc, rep)
+    return rep
+
+
+class ChannelCheckerTests(unittest.TestCase):
+    def test_hash_and_key_hash(self) -> None:
+        good = [{"name": "lf", "channel_name": "LongFast", "psk": "d4f1bb3a20290759f0bcffabcf4e6901", "hash": 8}]
+        self.assertEqual(run_channel(hash=good).failures, [])
+        self.assertTrue(run_channel(hash=[dict(good[0], hash=9)]).failures)
+        kh = {"name": "k", "key": RAW.hex(), "key_id": KEY.key_id_hex, "channel_name": KEY.channel_name,
+              "hash": chan.key_channel_hash(KEY)}
+        self.assertEqual(run_channel(key_hash=[kh]).failures, [])
+        self.assertTrue(run_channel(key_hash=[dict(kh, hash=(kh["hash"] + 1) % 256)]).failures)
+
+    def test_cipher(self) -> None:
+        ct = chan.ctr_crypt(KEY.channel_psk, 7, 8, b"abc")
+        case = {"name": "c", "psk": KEY.channel_psk.hex(), "packet_id": 7, "from_node": 8,
+                "plaintext": b"abc".hex(), "ciphertext": ct.hex()}
+        self.assertEqual(run_channel(cipher=[case]).failures, [])
+        self.assertTrue(run_channel(cipher=[dict(case, packet_id=8)]).failures)
+
+    def test_data_forms(self) -> None:
+        ok = {"name": "d", "plaintext": "0801", "valid": True, "portnum": 1, "payload": ""}
+        self.assertEqual(run_channel(data=[ok]).failures, [])
+        big = {"name": "b", "plaintext": "08ffffffffffffffffff01",
+               "valid": True, "portnum": "ffffffffffffffff", "payload": ""}
+        self.assertEqual(run_channel(data=[big]).failures, [])
+        self.assertTrue(run_channel(data=[dict(big, portnum=2 ** 64 - 1)]).failures)  # must be hex from 2^53
+        self.assertEqual(run_channel(data=[{"name": "i", "plaintext": "", "valid": False}]).failures, [])
+        self.assertTrue(run_channel(data=[{"name": "i", "plaintext": "0801", "valid": False}]).failures)
+        self.assertTrue(run_channel(data=[{"name": "i", "plaintext": "0801", "valid": True, "portnum": 1}]).failures)
+
+    def test_select_ok_and_errors(self) -> None:
+        other = CrewKey(bytes([9]) * 32)
+        plain = bytes.fromhex("0801")
+        enc = chan.ctr_crypt(KEY.channel_psk, 5, 100, plain)
+        pkt = {"from_node": 100, "packet_id": 5, "channel": chan.key_channel_hash(KEY), "encrypted": enc.hex()}
+        ring = [{"owner": "ann", "key": RAW.hex()}, {"owner": "bob", "key": other.key_bytes.hex()}]
+        ok = {"name": "s", "keyring": ring, "registry": [{"node_num": 100, "owner": "ann"}], "packet": pkt,
+              "result": "ok", "owner": "ann", "plaintext": plain.hex()}
+        self.assertEqual(run_channel(select=[ok]).failures, [])
+        self.assertTrue(run_channel(select=[dict(ok, owner="bob")]).failures)
+        unbound = dict(ok, registry=[], result="unboundNode")
+        del unbound["owner"], unbound["plaintext"]
+        self.assertEqual(run_channel(select=[unbound]).failures, [])
+        self.assertTrue(run_channel(select=[dict(unbound, result="noKey")]).failures)
+        self.assertTrue(run_channel(select=[dict(ok, result="ok", keyring=ring + [ring[0]])]).failures)  # owners unique
+
+    def test_keyring_orders(self) -> None:
+        self.assertEqual(len(cv.keyring_orders([1, 2, 3])), 6)
+        orders = cv.keyring_orders(list(range(8)))
+        self.assertIn(list(reversed(range(8))), orders)
+
+
+class PersonCheckerTests(unittest.TestCase):
+    def test_all_groups(self) -> None:
+        inv = friend.encode_invite(KEY, "ann", "Ann")
+        doc = {"format": 1,
+               "encode": [{"name": "e", "key": RAW.hex(), "uid": "ann", "display_name": "Ann", "invite": inv}],
+               "decode_ok": [{"name": "d", "invite": inv, "key": RAW.hex(), "key_id": KEY.key_id_hex,
+                              "uid": "ann", "display_name": "Ann"}],
+               "decode_errors": [{"name": "x", "invite": inv.replace("friend", "join"), "expect_error": "badScheme"}]}
+        rep = cv.Reporter("person.json")
+        cv.check_person(doc, rep)
+        self.assertEqual(rep.failures, [])
+        doc["decode_errors"][0]["expect_error"] = "malformed"
+        rep = cv.Reporter("person.json")
+        cv.check_person(doc, rep)
+        self.assertTrue(rep.failures)
 
 
 class JsonBomTests(unittest.TestCase):

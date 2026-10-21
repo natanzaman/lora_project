@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import itertools
 import json
 import re
 import sys
@@ -20,12 +21,15 @@ from typing import Any, Callable
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+from festy_mesh import channel as chan  # noqa: E402
 from festy_mesh import envelope as env  # noqa: E402
+from festy_mesh import friend  # noqa: E402
 from festy_mesh import node_config as nc  # noqa: E402
 from festy_mesh import qr, replay  # noqa: E402
 from festy_mesh.crew import CrewKey  # noqa: E402
 
-FILES = ("crew_key.json", "envelope.json", "qr.json", "replay.json", "node_config.json")
+FILES = ("crew_key.json", "envelope.json", "qr.json", "replay.json", "node_config.json",
+         "channel.json", "person.json")
 
 _HEX_RE = re.compile(r"^(?:[0-9a-f]{2})*$")
 _MSG_ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -620,6 +624,175 @@ def check_node_config(data: dict, rep: Reporter) -> None:
     rep.run("sos", sos, "sos")
 
 
+def hash_byte(v: Any, field: str = "hash") -> int:
+    return jint(v, field, 8)
+
+
+def portnum_json(portnum: int) -> int | str:
+    """Spec 10: a JSON integer, or 16 hex digits from 2^53 up."""
+    return portnum if portnum < (1 << 53) else f"{portnum:016x}"
+
+
+def keyring_orders(entries: list) -> list[list]:
+    """Every order for up to 6 keys; otherwise the given order, its reverse and all rotations."""
+    if len(entries) <= 6:
+        return [list(p) for p in itertools.permutations(entries)]
+    orders = [list(entries), list(reversed(entries))]
+    orders += [entries[i:] + entries[:i] for i in range(1, len(entries))]
+    return orders
+
+
+def check_channel(data: dict, rep: Reporter) -> None:
+    require_top_level_keys(data, {"format", "hash", "key_hash", "cipher", "data", "select"}, rep.fname)
+    for case in get(data, "hash"):
+        name = rep.name_of(case)
+
+        def one_hash(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "channel_name", "psk", "hash"}, name)
+            channel_name = get(case, "channel_name")
+            if not isinstance(channel_name, str):
+                raise FormatError("channel_name must be a string")
+            psk = hexbytes(get(case, "psk"), "psk")
+            exp = hash_byte(get(case, "hash"))
+            expect_eq(rep, name, "hash", exp, chan.channel_hash(channel_name.encode("utf-8"), psk))
+
+        rep.run(name, one_hash, "hash")
+
+    for case in get(data, "key_hash"):
+        name = rep.name_of(case)
+
+        def one_key_hash(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "key", "key_id", "channel_name", "hash"}, name)
+            key = CrewKey(hexbytes(get(case, "key"), "key", 32))
+            key_id_int(get(case, "key_id"))
+            expect_eq(rep, name, "key_id", case["key_id"], key.key_id_hex)
+            expect_eq(rep, name, "channel_name", get(case, "channel_name"), key.channel_name)
+            expect_eq(rep, name, "hash", hash_byte(get(case, "hash")), chan.key_channel_hash(key))
+
+        rep.run(name, one_key_hash, "key_hash")
+
+    for case in get(data, "cipher"):
+        name = rep.name_of(case)
+
+        def one_cipher(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "psk", "packet_id", "from_node", "plaintext", "ciphertext"}, name)
+            psk = hexbytes(get(case, "psk"), "psk", 32)
+            packet_id = jint(get(case, "packet_id"), "packet_id", 32)
+            from_node = jint(get(case, "from_node"), "from_node", 32)
+            plaintext = hexbytes(get(case, "plaintext"), "plaintext")
+            ciphertext = hexbytes(get(case, "ciphertext"), "ciphertext")
+            if len(plaintext) > 239:
+                raise FormatError("plaintext longer than 239 bytes")
+            expect_eq(rep, name, "length", len(plaintext), len(ciphertext))
+            expect_eq(rep, name, "encrypt", ciphertext.hex(), chan.ctr_crypt(psk, packet_id, from_node, plaintext).hex())
+            expect_eq(rep, name, "decrypt", plaintext.hex(), chan.ctr_crypt(psk, packet_id, from_node, ciphertext).hex())
+
+        rep.run(name, one_cipher, "cipher")
+
+    for case in get(data, "data"):
+        name = rep.name_of(case)
+
+        def one_data(case: dict = case, name: str = name) -> None:
+            valid = get(case, "valid")
+            if not isinstance(valid, bool):
+                raise FormatError("valid must be a JSON bool")
+            required = {"name", "plaintext", "valid"} | ({"portnum", "payload"} if valid else set())
+            require_exact_keys(case, required, name)
+            fields = chan.parse_data(hexbytes(get(case, "plaintext"), "plaintext"))
+            expect_eq(rep, name, "valid", valid, fields is not None)
+            if valid and fields is not None:
+                expect_eq(rep, name, "portnum", get(case, "portnum"), portnum_json(fields.portnum))
+                expect_eq(rep, name, "payload", hexbytes(get(case, "payload"), "payload").hex(), fields.payload.hex())
+
+        rep.run(name, one_data, "data")
+
+    for case in get(data, "select"):
+        name = rep.name_of(case)
+
+        def one_select(case: dict = case, name: str = name) -> None:
+            result = get(case, "result")
+            if result not in ("ok", "noKey", "unboundNode"):
+                raise FormatError(f"result must be ok, noKey or unboundNode, got {result!r}")
+            required = {"name", "keyring", "registry", "packet", "result"} | ({"owner", "plaintext"} if result == "ok" else set())
+            require_exact_keys(case, required, name)
+            entries = []
+            for e in get(case, "keyring"):
+                require_exact_keys(e, {"owner", "key"}, f"{name} keyring entry")
+                if not isinstance(e["owner"], str):
+                    raise FormatError("owner must be a string")
+                entries.append(chan.KeyringEntry(e["owner"], CrewKey(hexbytes(e["key"], "key", 32))))
+            if len({e.owner for e in entries}) != len(entries):
+                raise FormatError("keyring owners must be unique within a case")
+            registry = []
+            for r in get(case, "registry"):
+                require_exact_keys(r, {"node_num", "owner"}, f"{name} registry entry")
+                if not isinstance(r["owner"], str):
+                    raise FormatError("owner must be a string")
+                registry.append((jint(r["node_num"], "node_num", 32), r["owner"]))
+            pkt = get(case, "packet")
+            require_exact_keys(pkt, {"from_node", "packet_id", "channel", "encrypted"}, f"{name} packet")
+            from_node = jint(pkt["from_node"], "from_node", 32)
+            packet_id = jint(pkt["packet_id"], "packet_id", 32)
+            channel = jint(pkt["channel"], "channel")
+            encrypted = hexbytes(pkt["encrypted"], "encrypted")
+            exp_owner = case.get("owner")
+            exp_plain = hexbytes(case["plaintext"], "plaintext").hex() if result == "ok" else None
+            # spec 10: the same result for every order of the keyring (and of the registry)
+            for ring in keyring_orders(entries):
+                for reg in (registry, list(reversed(registry))):
+                    sel = chan.select_key(ring, reg, from_node, packet_id, channel, encrypted)
+                    order = [e.owner for e in ring]
+                    expect_eq(rep, name, f"result (keyring order {order})", result, sel.result)
+                    if result == "ok":
+                        expect_eq(rep, name, f"owner (keyring order {order})", exp_owner, sel.owner)
+                        expect_eq(rep, name, f"plaintext (keyring order {order})", exp_plain,
+                                  sel.plaintext.hex() if sel.plaintext is not None else None)
+                    elif sel.owner is not None or sel.plaintext is not None:
+                        rep.fail(name, "owner/plaintext", "absent", (sel.owner, sel.plaintext))
+
+        rep.run(name, one_select, "select")
+
+
+def check_person(data: dict, rep: Reporter) -> None:
+    require_top_level_keys(data, {"format", "encode", "decode_ok", "decode_errors"}, rep.fname)
+    for case in get(data, "encode"):
+        name = rep.name_of(case)
+
+        def enc(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "key", "uid", "display_name", "invite"}, name)
+            key = CrewKey(hexbytes(get(case, "key"), "key", 32))
+            expect_eq(rep, name, "invite", get(case, "invite"),
+                      friend.encode_invite(key, get(case, "uid"), get(case, "display_name")))
+
+        rep.run(name, enc, "encode")
+
+    for case in get(data, "decode_ok"):
+        name = rep.name_of(case)
+
+        def dec(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "invite", "key", "key_id", "uid", "display_name"}, name)
+            key, uid, display_name = friend.decode_invite(get(case, "invite"))
+            expect_eq(rep, name, "key", get(case, "key"), key.key_bytes.hex())
+            key_id_int(get(case, "key_id"))
+            expect_eq(rep, name, "key_id", case["key_id"], key.key_id_hex)
+            # compared as UTF-8 bytes (spec 10)
+            expect_eq(rep, name, "uid", get(case, "uid").encode("utf-8"), uid.encode("utf-8"))
+            expect_eq(rep, name, "display_name", get(case, "display_name").encode("utf-8"),
+                      display_name.encode("utf-8"))
+
+        rep.run(name, dec, "decode_ok")
+
+    for case in get(data, "decode_errors"):
+        name = rep.name_of(case)
+
+        def dec_err(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "invite", "expect_error"}, name)
+            expect_error(rep, name, friend.FriendInviteError, get(case, "expect_error"),
+                         lambda: friend.decode_invite(get(case, "invite")))
+
+        rep.run(name, dec_err, "decode_errors")
+
+
 # Anti-vacuity floor: a vector file that shrinks (or a group that silently
 # disappears) must fail, not pass with zero cases.
 MINIMUMS: dict[str, dict[str, int]] = {
@@ -627,6 +800,8 @@ MINIMUMS: dict[str, dict[str, int]] = {
     "envelope.json": {"seal_open": 68, "open_ok": 90, "open_errors": 238, "seal_errors": 69},
     "qr.json": {"encode": 17, "decode_ok": 38, "decode_errors": 97},
     "replay.json": {"scenarios": 19},
+    "channel.json": {"hash": 15, "key_hash": 10, "cipher": 17, "data": 64, "select": 31},
+    "person.json": {"encode": 14, "decode_ok": 37, "decode_errors": 76},
     "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 27, "transaction_abort": 25,
                          "send_gate": 282, "commit_outcome": 38, "sos": 1, "sos_precondition": 74},
 }
@@ -637,6 +812,8 @@ CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {
     "qr.json": check_qr,
     "replay.json": check_replay,
     "node_config.json": check_node_config,
+    "channel.json": check_channel,
+    "person.json": check_person,
 }
 
 

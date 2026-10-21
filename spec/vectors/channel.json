@@ -1,0 +1,1479 @@
+{
+ "format": 1,
+ "hash": [
+  {
+   "name": "longfast_public_default",
+   "channel_name": "LongFast",
+   "psk": "d4f1bb3a20290759f0bcffabcf4e6901",
+   "hash": 8
+  },
+  {
+   "name": "empty_name_empty_psk",
+   "channel_name": "",
+   "psk": "",
+   "hash": 0
+  },
+  {
+   "name": "empty_name_not_substituted",
+   "channel_name": "",
+   "psk": "0102",
+   "hash": 3
+  },
+  {
+   "name": "one_byte_psk_not_expanded",
+   "channel_name": "fm",
+   "psk": "01",
+   "hash": 10
+  },
+  {
+   "name": "non_ascii_name_bytes",
+   "channel_name": "é",
+   "psk": "",
+   "hash": 106
+  },
+  {
+   "name": "non_ascii_name_with_key",
+   "channel_name": "日本",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "hash": 47
+  },
+  {
+   "name": "hash_255",
+   "channel_name": "A",
+   "psk": "be",
+   "hash": 255
+  },
+  {
+   "name": "hash_0_nonempty",
+   "channel_name": "A",
+   "psk": "41",
+   "hash": 0
+  },
+  {
+   "name": "psk_16_zero_bytes",
+   "channel_name": "x",
+   "psk": "00000000000000000000000000000000",
+   "hash": 120
+  },
+  {
+   "name": "fm_name_key1",
+   "channel_name": "fm4febea63",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "hash": 114
+  },
+  {
+   "name": "fm_name_key2",
+   "channel_name": "fm010bbc67",
+   "psk": "8cc52117fc32082e9853b1f320e17ac90ae32dda8ad6805df1bc294b652d7dfd",
+   "hash": 76
+  },
+  {
+   "name": "fm_name_key3",
+   "channel_name": "fm83453049",
+   "psk": "17c0dbcedb43b1ed0b48089a108917a438abb86e69fad5e7e93bc9cd504423f8",
+   "hash": 15
+  },
+  {
+   "name": "fm_name_all_zero_key",
+   "channel_name": "fm22e0084a",
+   "psk": "1a05ecf66320d8b47ed543b0f72ad752be2cffadba87c373999492440a3262aa",
+   "hash": 79
+  },
+  {
+   "name": "fm_name_key_id_zero",
+   "channel_name": "fm00000000",
+   "psk": "0cd25b7817d79e780dcad64207c1fa99fe9f2c4b4c7685622e37f542f6c671de",
+   "hash": 204
+  },
+  {
+   "name": "fm_name_key_id_two_leading_zero_bytes",
+   "channel_name": "fm00003fa3",
+   "psk": "611651150091569060cffbeee290d8a29b9874fd1056ebdbab349fee5620281a",
+   "hash": 140
+  }
+ ],
+ "key_hash": [
+  {
+   "name": "key1",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "4febea63",
+   "channel_name": "fm4febea63",
+   "hash": 114
+  },
+  {
+   "name": "key2",
+   "key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+   "key_id": "010bbc67",
+   "channel_name": "fm010bbc67",
+   "hash": 76
+  },
+  {
+   "name": "key3",
+   "key": "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3",
+   "key_id": "83453049",
+   "channel_name": "fm83453049",
+   "hash": 15
+  },
+  {
+   "name": "all_zero_key",
+   "key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "key_id": "22e0084a",
+   "channel_name": "fm22e0084a",
+   "hash": 79
+  },
+  {
+   "name": "key_id_zero_name_zero_padded",
+   "key": "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+   "key_id": "00000000",
+   "channel_name": "fm00000000",
+   "hash": 204
+  },
+  {
+   "name": "key_id_two_leading_zero_bytes",
+   "key": "d6cd8f11a4e6d004281dc63d0860d7ebf9342f347847e784363d9421e5238072",
+   "key_id": "00003fa3",
+   "channel_name": "fm00003fa3",
+   "hash": 140
+  },
+  {
+   "name": "key_id_one_leading_zero_byte",
+   "key": "0bcd94260265a05c2614fa8b4cac4bdc4f70309b8a9de5626392ec2940e1db58",
+   "key_id": "0040da74",
+   "channel_name": "fm0040da74",
+   "hash": 240
+  },
+  {
+   "name": "search_collision_a",
+   "key": "11bf949633816e0b181de1aa90ca0029047bb33e55e5a5deaf922e5d093e6aa5",
+   "key_id": "8c42b963",
+   "channel_name": "fm8c42b963",
+   "hash": 74
+  },
+  {
+   "name": "search_collision_b",
+   "key": "d42d5a68d7ca48ce8798094d99a6567484ab839ddde95dc9f0e0fab4a3a155cc",
+   "key_id": "041a222b",
+   "channel_name": "fm041a222b",
+   "hash": 74
+  },
+  {
+   "name": "search_collides_with_key1",
+   "key": "cacacacacacacacacacacacacacacacacacacacacacacacacacacaca000001fc",
+   "key_id": "69fb882e",
+   "channel_name": "fm69fb882e",
+   "hash": 114
+  }
+ ],
+ "cipher": [
+  {
+   "name": "empty_plaintext",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 1,
+   "from_node": 2,
+   "plaintext": "",
+   "ciphertext": ""
+  },
+  {
+   "name": "one_byte",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 16909060,
+   "from_node": 84281096,
+   "plaintext": "08",
+   "ciphertext": "4a"
+  },
+  {
+   "name": "id_and_from_swapped",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 84281096,
+   "from_node": 16909060,
+   "plaintext": "08",
+   "ciphertext": "47"
+  },
+  {
+   "name": "valid_private_app_data",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 305419896,
+   "from_node": 2882400001,
+   "plaintext": "0880021203616263",
+   "ciphertext": "b255e6481a06bc99"
+  },
+  {
+   "name": "exactly_one_block_16",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 7,
+   "from_node": 9,
+   "plaintext": "000102030405060708090a0b0c0d0e0f",
+   "ciphertext": "7bd9fe59ec24a11625e46b378f99a243"
+  },
+  {
+   "name": "seventeen_bytes_counter_increments",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 7,
+   "from_node": 9,
+   "plaintext": "000102030405060708090a0b0c0d0e0f10",
+   "ciphertext": "7bd9fe59ec24a11625e46b378f99a24304"
+  },
+  {
+   "name": "two_blocks_32",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 7,
+   "from_node": 9,
+   "plaintext": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "ciphertext": "7bd9fe59ec24a11625e46b378f99a24304908993dd81193ce593eecdc6610050"
+  },
+  {
+   "name": "max_239_bytes_15_blocks",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 7,
+   "from_node": 9,
+   "plaintext": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedee",
+   "ciphertext": "7bd9fe59ec24a11625e46b378f99a24304908993dd81193ce593eecdc661005051f424974806e4cc121dcefe6835d5ff985138b2b067ac007662ff6405203f386312b48d07d2219aa629fc10549c3c0f2bbfdb6cfc67f1d81cdc937e61f81e4c7b5adbd6e1fcc737427d34e17bd22f3e610132a6167d46ed1b66e79fca336bbd263aab47bb759311ea12228efee1e4de9f46eda3aff1b1f278c6e61c415e1d22cecc073734849b7c30f3ce36e28e733ddd4a4fdcf0b2fab76a11be2e534337548b33d59bbfbdfa33a123ca94edc101ecc226f2abda1907cae8eef308077fd8edf39a3022a03feee49ef95b0b955ab8"
+  },
+  {
+   "name": "packet_id_high_bit_no_sign_extension",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 4294967295,
+   "from_node": 1,
+   "plaintext": "000102030405060708090a0b0c0d0e0f10",
+   "ciphertext": "bd6bf15561451820302fa418f6af190c10"
+  },
+  {
+   "name": "packet_id_max_from_zero",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 4294967295,
+   "from_node": 0,
+   "plaintext": "0801",
+   "ciphertext": "fce1"
+  },
+  {
+   "name": "packet_id_and_from_2_31",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 2147483648,
+   "from_node": 2147483648,
+   "plaintext": "0801",
+   "ciphertext": "a8e3"
+  },
+  {
+   "name": "from_node_max",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 0,
+   "from_node": 4294967295,
+   "plaintext": "0801",
+   "ciphertext": "3f60"
+  },
+  {
+   "name": "packet_id_and_from_max",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 4294967295,
+   "from_node": 4294967295,
+   "plaintext": "000102030405060708090a0b0c0d0e0f",
+   "ciphertext": "f27cc424cf7db181c4365e04bc6aa59f"
+  },
+  {
+   "name": "zero_id_zero_from",
+   "psk": "8cc52117fc32082e9853b1f320e17ac90ae32dda8ad6805df1bc294b652d7dfd",
+   "packet_id": 0,
+   "from_node": 0,
+   "plaintext": "0801",
+   "ciphertext": "f423"
+  },
+  {
+   "name": "other_key_one_byte",
+   "psk": "17c0dbcedb43b1ed0b48089a108917a438abb86e69fad5e7e93bc9cd504423f8",
+   "packet_id": 5,
+   "from_node": 6,
+   "plaintext": "08",
+   "ciphertext": "4c"
+  },
+  {
+   "name": "real_shaped_private_app_data",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 2052849681,
+   "from_node": 253635900,
+   "plaintext": "08800212d401c8de45a1bb9d94b3a9dda2f13caf581522509cbbc54064143e4eb0cb9aa643d44c25390e445dcc7a2670c5d357e870319da00afa0a893d41dafeba720e0a9037e1a86f1265bb66694e289997c1f40aa33cc82d44cb82e2340ba007058e0027c90ff86dc608e5d312213bb2d2d9a341ee6e60f68812768474459db59515af4fa813ba02a2315dbfa824783dc63030d5671a0ab87c4d47e42a3ebd37f1c748fd55876b1d3624e243a4d15060b94afc027c812177df8f0c83afb8bb14c4264df3d1bd114cd481579ef42f8b50929a45e52b33e66959",
+   "ciphertext": "02fa276b2454912474e571654826e24cde154cd5d84e4a8bd7e2f993cc243369d6b1d320d5c99234264af06b08241f1a8645467cd1b6654f81ba86ed0d6ddaa72366cd1315da40d12e5bd15bdcb2bf59d65873b37e459b26400bb6ac9e80a318968c1570a4bde4f8d7ada03fd4315bcc0ef817dfb2c89df82f8c4e235a4898700dde688cc395eb1295c994b7d10accd06316225fb33723a2bac90bcd85c64b60a04d7129876fca479e6d162b9424c904cf54e7858d6301727cfcdb8101060894870a5af4f0cdc98a691de7399e1be5e8b59a844d113019281aaf"
+  },
+  {
+   "name": "max_239_zero_bytes_shows_keystream",
+   "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+   "packet_id": 16711935,
+   "from_node": 4278255360,
+   "plaintext": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "ciphertext": "b010e799d36f51110d4ca1fd966a030155d1df67e2b2e42b9ede22e578687ed74174714bec280b0a18fc49ea89cb20ab06b0d1d637699aa71a2459e77c75ce134b84cb7459d1cc28d123ef02e4c6618758b5e00e5f724a1167e9dacae3e833cc6003dcea5d063278ca8e0eae30311ed37d54adc8dc8529520d6293b6aabed2fce76f5feecdb52841577a2e833da9f7ffa4e8f1740700dde1220571eb43c8fba8ccc158a0ec45ad3a7b4d7c3cedd59bc24868bdfc573540802dd5acd80d62a58f6a33eece5b1952127f1f610a634863608453813a5700b88388eb2e8e616345574fe1af89788dde4e4287ec01cc63a1"
+  }
+ ],
+ "data": [
+  {
+   "name": "portnum_1_minimal",
+   "plaintext": "0801",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "private_app_with_payload",
+   "plaintext": "0880021203616263",
+   "valid": true,
+   "portnum": 256,
+   "payload": "616263"
+  },
+  {
+   "name": "empty",
+   "plaintext": "",
+   "valid": false
+  },
+  {
+   "name": "portnum_absent",
+   "plaintext": "1203616263",
+   "valid": false
+  },
+  {
+   "name": "portnum_zero_explicit",
+   "plaintext": "0800",
+   "valid": false
+  },
+  {
+   "name": "portnum_last_occurrence_zero",
+   "plaintext": "08010800",
+   "valid": false
+  },
+  {
+   "name": "portnum_last_occurrence_nonzero",
+   "plaintext": "08000803",
+   "valid": true,
+   "portnum": 3,
+   "payload": ""
+  },
+  {
+   "name": "portnum_after_payload",
+   "plaintext": "12036162630803",
+   "valid": true,
+   "portnum": 3,
+   "payload": "616263"
+  },
+  {
+   "name": "portnum_nonminimal_varint",
+   "plaintext": "088100",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "nonminimal_tag",
+   "plaintext": "880001",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "portnum_2_32_low_bits_zero",
+   "plaintext": "088080808010",
+   "valid": true,
+   "portnum": 4294967296,
+   "payload": ""
+  },
+  {
+   "name": "portnum_2_32_plus_1",
+   "plaintext": "088180808010",
+   "valid": true,
+   "portnum": 4294967297,
+   "payload": ""
+  },
+  {
+   "name": "portnum_2_32_plus_256",
+   "plaintext": "088082808010",
+   "valid": true,
+   "portnum": 4294967552,
+   "payload": ""
+  },
+  {
+   "name": "portnum_2_53_minus_1",
+   "plaintext": "08ffffffffffffff0f",
+   "valid": true,
+   "portnum": 9007199254740991,
+   "payload": ""
+  },
+  {
+   "name": "portnum_2_53",
+   "plaintext": "088080808080808010",
+   "valid": true,
+   "portnum": "0020000000000000",
+   "payload": ""
+  },
+  {
+   "name": "portnum_max_u64",
+   "plaintext": "08ffffffffffffffffff01",
+   "valid": true,
+   "portnum": "ffffffffffffffff",
+   "payload": ""
+  },
+  {
+   "name": "portnum_varint_10th_byte_02",
+   "plaintext": "08ffffffffffffffffff02",
+   "valid": false
+  },
+  {
+   "name": "portnum_varint_11_bytes",
+   "plaintext": "08ffffffffffffffffffff01",
+   "valid": false
+  },
+  {
+   "name": "portnum_wire_type_fixed32",
+   "plaintext": "0d01000000",
+   "valid": false
+  },
+  {
+   "name": "portnum_wire_type_length_delimited",
+   "plaintext": "0a0101",
+   "valid": false
+  },
+  {
+   "name": "portnum_wire_type_fixed64",
+   "plaintext": "090100000000000000",
+   "valid": false
+  },
+  {
+   "name": "payload_wire_type_varint",
+   "plaintext": "08011005",
+   "valid": false
+  },
+  {
+   "name": "want_response_varint_ok",
+   "plaintext": "08011801",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "want_response_wire_type_2",
+   "plaintext": "08011a00",
+   "valid": false
+  },
+  {
+   "name": "dest_fixed32_ok",
+   "plaintext": "08012501000000",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "dest_wire_type_varint",
+   "plaintext": "08012001",
+   "valid": false
+  },
+  {
+   "name": "source_and_request_id_fixed32_ok",
+   "plaintext": "08012d010000003501000000",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "reply_id_and_emoji_fixed32_ok",
+   "plaintext": "08013d010000004501000000",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "emoji_wire_type_varint",
+   "plaintext": "08014001",
+   "valid": false
+  },
+  {
+   "name": "request_id_wire_type_2",
+   "plaintext": "08013200",
+   "valid": false
+  },
+  {
+   "name": "source_wire_type_varint",
+   "plaintext": "08012801",
+   "valid": false
+  },
+  {
+   "name": "reply_id_wire_type_2",
+   "plaintext": "08013a00",
+   "valid": false
+  },
+  {
+   "name": "bitfield_varint_ok",
+   "plaintext": "08014801",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "bitfield_above_32_bits_not_checked",
+   "plaintext": "080148ffffffffffffffffff01",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "bitfield_wire_type_fixed32",
+   "plaintext": "08014d01000000",
+   "valid": false
+  },
+  {
+   "name": "unknown_field_length_delimited_garbage",
+   "plaintext": "08015202ffff",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "unknown_field_fixed64",
+   "plaintext": "0801790102030405060708",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "unknown_field_group_start",
+   "plaintext": "080153",
+   "valid": false
+  },
+  {
+   "name": "unknown_field_group_end",
+   "plaintext": "080154",
+   "valid": false
+  },
+  {
+   "name": "known_field_group_start",
+   "plaintext": "0b0801",
+   "valid": false
+  },
+  {
+   "name": "wire_type_6",
+   "plaintext": "080156",
+   "valid": false
+  },
+  {
+   "name": "wire_type_7",
+   "plaintext": "080157",
+   "valid": false
+  },
+  {
+   "name": "field_number_zero",
+   "plaintext": "08010001",
+   "valid": false
+  },
+  {
+   "name": "field_number_zero_length_delimited",
+   "plaintext": "0801020000",
+   "valid": false
+  },
+  {
+   "name": "max_field_number_ok",
+   "plaintext": "0801f8ffffff0f00",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "field_number_2_29",
+   "plaintext": "0801808080801000",
+   "valid": false
+  },
+  {
+   "name": "tag_above_2_32",
+   "plaintext": "0801808080802000",
+   "valid": false
+  },
+  {
+   "name": "only_unknown_field",
+   "plaintext": "5000",
+   "valid": false
+  },
+  {
+   "name": "truncated_tag",
+   "plaintext": "080180",
+   "valid": false
+  },
+  {
+   "name": "trailing_partial_tag_after_unknown_field",
+   "plaintext": "08015000ff",
+   "valid": false
+  },
+  {
+   "name": "truncated_varint_value",
+   "plaintext": "0880",
+   "valid": false
+  },
+  {
+   "name": "truncated_length_delimited",
+   "plaintext": "0801120561626364",
+   "valid": false
+  },
+  {
+   "name": "truncated_length_varint",
+   "plaintext": "08011280",
+   "valid": false
+  },
+  {
+   "name": "truncated_fixed32",
+   "plaintext": "0801250100",
+   "valid": false
+  },
+  {
+   "name": "truncated_fixed64_unknown",
+   "plaintext": "080179010203",
+   "valid": false
+  },
+  {
+   "name": "length_u64_max",
+   "plaintext": "080112ffffffffffffffffff01",
+   "valid": false
+  },
+  {
+   "name": "length_2_63_signed_trap",
+   "plaintext": "08011280808080808080808001",
+   "valid": false
+  },
+  {
+   "name": "length_nonminimal",
+   "plaintext": "0801128300616263",
+   "valid": true,
+   "portnum": 1,
+   "payload": "616263"
+  },
+  {
+   "name": "empty_payload",
+   "plaintext": "08011200",
+   "valid": true,
+   "portnum": 1,
+   "payload": ""
+  },
+  {
+   "name": "payload_repeated_last_wins",
+   "plaintext": "088002120161120162",
+   "valid": true,
+   "portnum": 256,
+   "payload": "62"
+  },
+  {
+   "name": "payload_repeated_last_empty",
+   "plaintext": "0880021201621200",
+   "valid": true,
+   "portnum": 256,
+   "payload": ""
+  },
+  {
+   "name": "payload_invalid_utf8_not_checked",
+   "plaintext": "0880021202c328",
+   "valid": true,
+   "portnum": 256,
+   "payload": "c328"
+  },
+  {
+   "name": "payload_before_portnum",
+   "plaintext": "120161088002",
+   "valid": true,
+   "portnum": 256,
+   "payload": "61"
+  },
+  {
+   "name": "valid_fields_then_wrong_wire_type_late",
+   "plaintext": "08011201612001",
+   "valid": false
+  }
+ ],
+ "select": [
+  {
+   "name": "ok_single_key",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4660,
+    "channel": 114,
+    "encrypted": "73721b5a3ba5b1a8"
+   },
+   "result": "ok",
+   "owner": "alice",
+   "plaintext": "0880021203616263"
+  },
+  {
+   "name": "ok_among_three_keys_order_independent",
+   "keyring": [
+    {
+     "owner": "bob",
+     "key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    },
+    {
+     "owner": "zed",
+     "key": "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000002,
+     "owner": "bob"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4661,
+    "channel": 114,
+    "encrypted": "ce83"
+   },
+   "result": "ok",
+   "owner": "alice",
+   "plaintext": "0801"
+  },
+  {
+   "name": "no_candidate_hash",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4662,
+    "channel": 0,
+    "encrypted": "0f3f"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "stranger_key_hash_not_held",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4674,
+    "channel": 76,
+    "encrypted": "f373"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "empty_keyring",
+   "keyring": [],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4675,
+    "channel": 114,
+    "encrypted": "0438"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "channel_hash_off_by_one_bit",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4677,
+    "channel": 115,
+    "encrypted": "6068"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "channel_above_255_matches_nothing",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4663,
+    "channel": 370,
+    "encrypted": "ae48"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "channel_2_32_minus_256_plus_hash",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4676,
+    "channel": 4294967154,
+    "encrypted": "29f3"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "candidate_portnum_zero_invalid",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4664,
+    "channel": 114,
+    "encrypted": "18c5"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "right_hash_wrong_key_invalid_data",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4678,
+    "channel": 114,
+    "encrypted": "8d67"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "valid_but_from_unregistered",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000099,
+    "packet_id": 4665,
+    "channel": 114,
+    "encrypted": "979e"
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "valid_but_from_registered_to_other_person",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    },
+    {
+     "owner": "bob",
+     "key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000002,
+     "owner": "bob"
+    }
+   ],
+   "packet": {
+    "from_node": 1000002,
+    "packet_id": 4666,
+    "channel": 114,
+    "encrypted": "c60f"
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "node_listed_under_two_owners",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "bob"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4667,
+    "channel": 114,
+    "encrypted": "1b12"
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "node_listed_twice_same_owner",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4668,
+    "channel": 114,
+    "encrypted": "6956"
+   },
+   "result": "ok",
+   "owner": "alice",
+   "plaintext": "0801"
+  },
+  {
+   "name": "person_with_two_nodes",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000011,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000011,
+    "packet_id": 4669,
+    "channel": 114,
+    "encrypted": "bd1f"
+   },
+   "result": "ok",
+   "owner": "alice",
+   "plaintext": "0801"
+  },
+  {
+   "name": "owner_compared_as_bytes",
+   "keyring": [
+    {
+     "owner": "Alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4673,
+    "channel": 114,
+    "encrypted": "5589"
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "owner_non_ascii_ok",
+   "keyring": [
+    {
+     "owner": "zoë",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "zoë"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4679,
+    "channel": 114,
+    "encrypted": "b245"
+   },
+   "result": "ok",
+   "owner": "zoë",
+   "plaintext": "0801"
+  },
+  {
+   "name": "empty_registry",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4680,
+    "channel": 114,
+    "encrypted": "73e1"
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "empty_registry_and_keyring",
+   "keyring": [],
+   "registry": [],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4681,
+    "channel": 114,
+    "encrypted": "4a5c"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "from_zero_unbound",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 0,
+    "packet_id": 4672,
+    "channel": 114,
+    "encrypted": "20fc"
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "from_zero_registered_ok",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 0,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 0,
+    "packet_id": 4682,
+    "channel": 114,
+    "encrypted": "8142"
+   },
+   "result": "ok",
+   "owner": "alice",
+   "plaintext": "0801"
+  },
+  {
+   "name": "from_max_registered_ok",
+   "keyring": [
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 4294967295,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 4294967295,
+    "packet_id": 4294967295,
+    "channel": 114,
+    "encrypted": "fa7c"
+   },
+   "result": "ok",
+   "owner": "alice",
+   "plaintext": "0801"
+  },
+  {
+   "name": "own_key_in_keyring_ok",
+   "keyring": [
+    {
+     "owner": "me",
+     "key": "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "packet": {
+    "from_node": 1000005,
+    "packet_id": 4671,
+    "channel": 204,
+    "encrypted": "bcc4"
+   },
+   "result": "ok",
+   "owner": "me",
+   "plaintext": "0801"
+  },
+  {
+   "name": "hash_collision_first_invalid_second_ok",
+   "keyring": [
+    {
+     "owner": "carol",
+     "key": "cacacacacacacacacacacacacacacacacacacacacacacacacacacaca000001fc"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000003,
+     "owner": "carol"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4690,
+    "channel": 114,
+    "encrypted": "7f2f"
+   },
+   "result": "ok",
+   "owner": "alice",
+   "plaintext": "0801"
+  },
+  {
+   "name": "hash_collision_second_invalid_first_ok",
+   "keyring": [
+    {
+     "owner": "carol",
+     "key": "cacacacacacacacacacacacacacacacacacacacacacacacacacacaca000001fc"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000003,
+     "owner": "carol"
+    }
+   ],
+   "packet": {
+    "from_node": 1000003,
+    "packet_id": 4700,
+    "channel": 114,
+    "encrypted": "6370"
+   },
+   "result": "ok",
+   "owner": "carol",
+   "plaintext": "0801"
+  },
+  {
+   "name": "hash_collision_both_valid_bound_key_wins",
+   "keyring": [
+    {
+     "owner": "carol",
+     "key": "cacacacacacacacacacacacacacacacacacacacacacacacacacacaca000001fc"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000003,
+     "owner": "carol"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 5457,
+    "channel": 114,
+    "encrypted": "fe1e"
+   },
+   "result": "ok",
+   "owner": "alice",
+   "plaintext": "0801"
+  },
+  {
+   "name": "hash_collision_both_valid_other_key_wins",
+   "keyring": [
+    {
+     "owner": "carol",
+     "key": "cacacacacacacacacacacacacacacacacacacacacacacacacacacaca000001fc"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000003,
+     "owner": "carol"
+    }
+   ],
+   "packet": {
+    "from_node": 1000003,
+    "packet_id": 5688,
+    "channel": 114,
+    "encrypted": "9ff3"
+   },
+   "result": "ok",
+   "owner": "carol",
+   "plaintext": "0801"
+  },
+  {
+   "name": "hash_collision_both_valid_neither_bound",
+   "keyring": [
+    {
+     "owner": "carol",
+     "key": "cacacacacacacacacacacacacacacacacacacacacacacacacacacaca000001fc"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000003,
+     "owner": "carol"
+    }
+   ],
+   "packet": {
+    "from_node": 1000099,
+    "packet_id": 5196,
+    "channel": 114,
+    "encrypted": "9d16"
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "hash_collision_other_key_valid_sender_is_owner_of_invalid",
+   "keyring": [
+    {
+     "owner": "carol",
+     "key": "cacacacacacacacacacacacacacacacacacacacacacacacacacacaca000001fc"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000003,
+     "owner": "carol"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4730,
+    "channel": 114,
+    "encrypted": "d62c"
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "hash_collision_neither_valid",
+   "keyring": [
+    {
+     "owner": "carol",
+     "key": "cacacacacacacacacacacacacacacacacacacacacacacacacacacaca000001fc"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000003,
+     "owner": "carol"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4740,
+    "channel": 114,
+    "encrypted": "5000"
+   },
+   "result": "noKey"
+  },
+  {
+   "name": "collision_with_unrelated_third_key",
+   "keyring": [
+    {
+     "owner": "bob",
+     "key": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+    },
+    {
+     "owner": "carol",
+     "key": "cacacacacacacacacacacacacacacacacacacacacacacacacacacaca000001fc"
+    },
+    {
+     "owner": "alice",
+     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+   ],
+   "registry": [
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    },
+    {
+     "node_num": 1000003,
+     "owner": "carol"
+    },
+    {
+     "node_num": 1000002,
+     "owner": "bob"
+    }
+   ],
+   "packet": {
+    "from_node": 1000001,
+    "packet_id": 4750,
+    "channel": 114,
+    "encrypted": "6f21"
+   },
+   "result": "ok",
+   "owner": "alice",
+   "plaintext": "0801"
+  }
+ ]
+}
