@@ -66,6 +66,11 @@ All three decisions: agree with changes.
 - Upstream: ask for the encrypted `FromRadio.packet` (channel = hash) to be documented as a client contract, or gated behind a PhoneAPI setting. Pin v2.7.26, and keep design B as the fallback.
 - Before spec work: N75 over BLE; receipt load with 3 nodes; the pre-encrypted send; phone battery.
 
+## 3c. Direction (Natan, 2026-10-21)
+- Build design D on stock firmware ("option 1") on the branch `claude/individual-node-messaging-nvksk6`. Do not merge into main before the festival (end of the week of 2026-10-26); decide after it, with field data.
+- Option 2 (a small firmware patch) is dropped: "if we were to do option 2, we might as well do option 3". Option 3 (our own firmware, friend keys on the node) is the alternative if the field data is bad.
+- Next: phase D1 spec draft (`docs/briefs/design-d-spec.md`), and festival measurements (`docs/festival-measurement-checklist.md`).
+
 ## 4. Open decisions (for Natan)
 1. Design D as the direction (recommended), or B.
 2. Whether crews keep their own key for crew-only chat, or crews simply mean "people who hold each other's keys".
