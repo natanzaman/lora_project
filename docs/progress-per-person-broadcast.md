@@ -13,3 +13,4 @@
 - Written: docs/hardware.md results row 9 + "Step 9" section + UNVERIFIED line; decisions.md N75 bench numbers. check_secrets: "973 tracked files, 0 finding(s)". Handoff: docs/handoff-2026-10-21-design-d-bench.md.
 - tools/check.sh: "ALL CHECKS PASSED" (Python unit tests 294, field report 34, secret scan) before commit.
 2026-10-21 chat 1 (cloud): folded the bench results (c48acd5) into docs/per-person-broadcast.md section 3 Results; design D passes steps 3 and 4 on air; N75 confirmed (3 of 40). Next: Natan's decisions (D, crews a/b, upstream ask), then propose the spec phase.
+2026-10-21 chat 1 (cloud): Fable decision review: all three agree with changes; corrected the retry/expiry claim in section 3 Results; summary added as section 3b. Waiting on Natan: the reworded decisions and which pre-spec hardware tests to run. Next: once decided, propose the spec-draft session (lora, Sonnet 5.5 high orchestrator, spec adversary on Opus).

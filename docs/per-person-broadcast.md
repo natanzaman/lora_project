@@ -56,7 +56,14 @@ Pass: steps 3 and 4 decrypt everything FSTB sent while A's capture ran. Record r
 - **Step 4: PASS.** `summary: decoded by the node 7, decrypted POSITION_APP 3, decrypted PRIVATE_APP 11`: 5 of 5 texts opened, 0 envelope failures.
 - **Step 5 (N75): confirmed.** 3 of 40 texts arrived (17, 18, 38). The queue filled with strangers' packets and positions. Run 1 (2 of 40) was invalid: after the port closes, the firmware treats a serial client as connected for 15 min and keeps draining the queue into it. Not verified: how many of the 40 FSTB actually sent (4 never left meshctl), why those three survived, and whether a Bluetooth disconnect behaves the same.
 - **Step 6:** UNVERIFIED (no request tool). **Step 7:** both nodes are on `test-crew.invite` (`fm24e06ac2`), not on the app crew `fmf8d437aa`.
-- **What it means for D.** The mechanism works with stock firmware. The receiving phone must stay connected, which is the normal case with the app in the background. While it is not, almost everything that arrives is lost. Positions recover with the next beacon (every 120 s). Texts and events recover through the sender's retries, until their expiry (12 h for texts, 2 h for events). The lasting cost is gaps in position history, not missed latest positions.
+- **What it means for D.** The mechanism works with stock firmware. The receiving phone must stay connected, which is the normal case with the app in the background. While it is not, almost everything that arrives is lost. Positions recover with the next beacon (every 120 s). Texts and events mostly do NOT recover over LoRa: spec 11 retries a text 5 times over about 10 min and an event 3 times over 140 s, and the first receipt from any friend ends the retries (correction from the Fable decision review, 2026-10-21; the 12 h and 2 h expiries only bound sends that never left). Firebase relay is the repair path, and it needs service.
+
+## 3b. Fable decision review (2026-10-21; report in this chat, summary here)
+All three decisions: agree with changes.
+- D: a friend can fake messages as me to all my other friends, and one leaked phone exposes the location key of everyone it holds keys for. Pick the friend's key by the 1-byte channel hash and trial-decrypt, with `from` only as a cache, because node numbers change. Delivery over LoRa is best effort; Firebase repairs gaps. Two people on one node are not supported. Pings could come back via a phone-pre-encrypted send (UNVERIFIED).
+- Crews: a personal key is a mutual "who may see my node" grant, revoked only by rotating it, which every friend must pick up. Joining a crew should not hand out personal keys automatically. One send reaches one audience: all friends, or one crew.
+- Upstream: ask for the encrypted `FromRadio.packet` (channel = hash) to be documented as a client contract, or gated behind a PhoneAPI setting. Pin v2.7.26, and keep design B as the fallback.
+- Before spec work: N75 over BLE; receipt load with 3 nodes; the pre-encrypted send; phone battery.
 
 ## 4. Open decisions (for Natan)
 1. Design D as the direction (recommended), or B.
