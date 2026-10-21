@@ -44,3 +44,4 @@
 - Gate on the staged tree that became 47fa07a: "ALL CHECKS PASSED" (swift build 0 warnings, swift test x3, iOS + demo app builds 0 warnings, xcodegen reproducible, "PASS: 1503 cases checked in 8 file(s)", "Ran 358 tests", field report 34, "check_secrets: 993 tracked files, 0 finding(s)"). An earlier gate run was stopped mid-way after two spec wording edits; this run is on the committed tree.
 - Commit 47fa07a "Spec Draft 10 exit review fixes (design D phase D1)"; docs commit follows (plan.md row + Progress line, this log, handoff Next chat).
 - STATE: D1 done on the branch. Not merged, no tag. Next: D2 (Swift) phase, proposed by the hub; D2 exit criteria in decisions.md N76. Report sent to session_01Pn59mVmsVmnfsfZz2zY2re.
+- Correction: SendMessage to session_01Pn59mVmsVmnfsfZz2zY2re failed (not reachable from this Mac session); the handoff report was printed in this chat for Natan to paste into the hub.
