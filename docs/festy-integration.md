@@ -1,4 +1,4 @@
-# MeshKit for festy: API digest (0.2.0, spec Draft 9)
+# MeshKit for festy: API digest (0.2.0, spec Draft 9; Draft 10 section below)
 
 The kickoff reference for festy chats. Exact signatures; the reference wiring is the demo app (`App/Model/MeshRuntime.swift` `startContext`/`attachCrew`, `App/Model/MeshRuntime+Events.swift`). Everything here is software-verified only; see UNVERIFIED at the end.
 
@@ -218,6 +218,38 @@ festy builds its own `Session` (`App/Mesh/MeshRuntime.swift`), does not use `Mes
 5. Publish radio fixes with their +/- estimate (`accuracyM`), not -1 (`CrewModel.publishNodeFix`).
 
 Rule 6 follows the draft's "under 19 bits" wording at any latitude (exit review item 2); the 60 m check applies only to a fix without precision bits (a phone fix).
+
+## Draft 10 changes (spec Draft 10, design D phase D2; not in 0.5.0; not yet tagged)
+
+Draft 10 adds personal keys and friends beside the crew key (spec 2, 8.1, 15 to 16). Everything below is additive: a client started with `start(crew:)` stays in Draft 9 "legacy single-key mode" (one key, permissive audience table, no attribution; it is deleted in a cleanup phase before any merge to main). Design record: `docs/briefs/design-d2-b.md` (decisions 1 to 7), deferred items N78 to N80 in `decisions.md`.
+
+**Start in Draft 10 mode (decisions 1a, 3a: the host persists keys, friends and the registry):**
+- `MeshClient.start(crew:keyring:registry:replacedKeys:)`. The engine exists whenever any key is held (own personal key or a crew key); the invite is the truth for the crew key (the keyring's crew keys are replaced by it).
+- `setOwnIdentity(uid:personalKey:)`, `addScannedFriend(_:confirmingReplacementOf:)` (a `FriendInvite`; throws `KeyringError.confirmationNeeded(uid:heldKeyId:newKeyId:)`: show both ids, repeat the call with `confirmingReplacementOf: heldKeyId`), `setFriendKeyFromHost(uid:key:)` (replaces and verifies), `hostConfirms(uid:keyId:)`, `hostRefuses(uid:keyId:)`, `removeFriend(uid:)`, `setRegistry([NodeBinding])` (only the host sets the registry; no mesh message does, spec 16.3). Other refusals: `KeyringError` (`duplicateKey`, `ownUid`, `keyIdCollision`, `replacedKey`, `notHeld`), `MeshClientKeyError` (`unavailable`, `ownKeyAlreadySet`, `ownUidLocked`). A refusal changes nothing.
+- `keyringSnapshot()`, `keyringSummary()` (ids and verified flags only), `keyringArchive()`: `KeyringArchive` is Codable, versioned (1) and never prints a key in `description`; `restore()` gives `Keyring` + `replacedKeys` for `start`. Store it after every `.keysChanged`. Keep the key bytes in the Keychain as today.
+- **`MeshClientEvent.keysChanged(KeyringSummary)`** is a new case of a public enum: add it to festy's `switch` over `MeshClientEvent` (`App/Model/MeshRuntime+Events.swift` here has `case .keysChanged: break`).
+- `MeshClientStorage` gains `deliveryFileURL: (@Sendable () -> URL)?` (init parameter, default nil falls back to `deliveryURL(0)`): Draft 10 keeps one delivery file per client.
+
+**Sending (decision 5a; old signatures keep working and mean "the sole crew"):**
+- `send(text:replyTo:)` and `send(event:...)`: the sole crew; throw `DeliveryError.noCrewKey` (no crew) or `.ambiguousCrew` (several), `.noPersonalKey` (no own personal key: nothing is queued, nothing probes the gate).
+- New: `send(text:replyTo:crew: keyId)`, `send(event:...,audience: DeliveryAudience)` (`.friends` is sealed with the own personal key and written twice; `.crew(keyId:)` with that crew key), `announce(uid:displayName:)` (sealed with the personal key; `.gated(.notConfiguredForCrew)` without one; a uid with control characters or breaking 8.1's `u` rules is `.invalid(...)` before sealing). New errors `DeliveryError.noCrewKey`, `.ambiguousCrew`, `.noPersonalKey`, `.wrongAudience` (texts and receipts are never sealed with a personal key, a roster announce never with a crew key: nothing sealed, nothing written). Extend festy's `catch`/explanations (`FailureExplainer` covers them).
+- `OutboundMessage.audience: DeliveryAudience` (`.friends` or `.crew(keyId:)`); an old record decodes as `.crew(keyId: 0)` and is migrated on load.
+- **`DeliveryState.sent`** (new, terminal, shown as `Tick.sent`, label "Sent"): an event to all friends has no receipts; after its 2 writes (the 2nd `30 s x J` after the 1st; `.sent` when the 2nd is handed to the node or no `QueueStatus` came within 5 s) it ends `sent`, never `failed(noReceipt)`. `.sent` is finished: it never expires, is never superseded and does not count toward the 50-event limit. A late refusal of a counted copy still gets one more attempt. festy follow-up: handle `.sent` in every `switch` over `DeliveryState` (labels, finality, `Tick`) and in the Events UI.
+- `setReceiptSuppression(_ knows: (holderUid, ofUid) -> Bool)` (default nil = never suppress): drops a pending first receipt that another member's receipt under the same crew key already covers; never a re-receipt or a read.
+- `RosterAnnouncePolicy.draft10(random:)`: no stranger rule; announce on each completed handshake and every 24 to 36 min (`strangerRuleEnabled == false`).
+
+**Receiving:**
+- `ReceivedPacket.attribution: PacketAttribution?` (`.person(uid:viaChannelKey:)`, `.notAttributed`; nil = no receive context, Draft 9 behaviour). `IncomingText` and `IncomingEvent` gain `ownerUid: String?` and `key: KeyRole?` (`.crew` or `.personal(owner:)`); both nil for a legacy client. They carry no crew key id (N79: one crew per `MeshClient`).
+- `DeliveryUpdate.friendProfile(owner:displayName:nodeNum:sentAtMs:)`: a valid roster announce from a friend's registered node (the shown name is the newest `sent_at_ms` per node; the registry is never changed by it). Add the case to festy's `switch` over `DeliveryUpdate` (the diagnostics map it to the existing `rosterAnnounce` kind).
+- `NodePosition.attributedTo: String?` (Codable, default nil): native `POSITION_APP`, `NODEINFO_APP` and `TELEMETRY_APP` packets from a friend's registered node, decrypted with the friend's personal key, update the NodeDB and `positions()` like decoded ones; other native ports are dropped. A position older than the stored one and a recently seen `(from, id)` repeat are dropped (64 ids per node, 15 min). `Session.receiveCounters()` reads `unboundNode`, `noKey`, `repeated`, `stalePosition`.
+- `SessionNote.Code.unboundNode` (info) and `.unboundNodeWarnable` (warning): a packet that decrypts under a held key but comes from a node no registry binding vouches for is dropped before anything is shown (spec 16.3). The optional user warning is only counted and noted (N80).
+- Personal-key envelopes (events and roster announces) are never receipted, duplicates included.
+
+**Migration and storage:** one delivery file per client; `DeliverySnapshot` version 5 holds the keyed replay window. A version 1 to 4 file is read once with its Draft 9 window re-keyed as `(crew, <the crew key id the file belonged to>)`, its records as `.crew(thatKeyId)` and its pending receipts with that key id; `MeshClient` passes the id when it moves the old `deliveryURL(crewKeyId)` file to the client file. Leaving a crew purges only that crew's records, pending receipts and window entries. Do not downgrade: an older MeshKit refuses a version 5 file.
+
+**Not in this phase:** the 13.5 rotation exception and personal-key rotation (N78), several crews in one `MeshClient` (N79), the unbound-node user warning event (N80), `meshctl` and `SimulatedNode` Draft 10 support (D2c).
+
+**Field tooling:** `tools/field_report.py` counts a `sent` record in `n` but as neither heard, delivered nor failed (friends events only).
 
 ## UNVERIFIED (software only)
 

@@ -61,6 +61,9 @@ extension MeshRuntime {
             guard crewGate.accept(epoch) else { return }
             guard let ctx = await currentContext() else { return }
             await handle(guardEvent: guardEvent, ctx, crewEpoch: epoch)
+        case .keysChanged:
+            // Draft 10 keys: the demo starts the client in Draft 9 mode and holds none.
+            break
         }
     }
 
@@ -383,7 +386,8 @@ extension MeshRuntime {
                 if before == nil || atMs - (before ?? 0) >= 60_000 { persistState() }
                 rebuildConversation()
             }
-        case .roster, .dropped, .receiptsSent, .receiptsReceived, .receiptsRequeued:
+        case .roster, .dropped, .receiptsSent, .receiptsReceived, .receiptsRequeued, .friendProfile:
+            // `.friendProfile` (Draft 10 roster) is festy's: the demo app has no friends yet.
             break
         case .record(.outbound), .record(.incomingEvent):
             // The demo app sends and shows no events (festy does).

@@ -434,4 +434,23 @@ final class ConversationTimelineTests: XCTestCase {
         let info = try XCTUnwrap(self.info(message(1, state: .heardOnMesh), known: [2, 0xF], names: [2: "Bea"]))
         XCTAssertEqual(info.waiting.map(\.node), [2])
     }
+
+    // MARK: Draft 10: `sent`
+
+    func testSentReadsSentAndIsFinalWithNoRetry() {
+        let p = present(message(1, state: .sent, attempts: 2))
+        XCTAssertEqual(p.label, "Sent")
+        XCTAssertTrue(p.isFinal)
+        XCTAssertNil(p.retry)
+        // Finished at once, so the 12 h expiry rule does not turn it into a failure.
+        let old = DeliveryPresentation(message(1, at: now - 13 * 3_600_000, state: .sent, attempts: 2), nowMs: now, config: config)
+        XCTAssertEqual(old.label, "Sent")
+    }
+
+    func testASentRecordHasTheSentTickAndNeverBecomesFailedOrDelivered() {
+        XCTAssertEqual(tick(message(1, state: .sent, attempts: 2)), .sent)
+        XCTAssertEqual(tick(message(1, at: now - 13 * 3_600_000, state: .sent, attempts: 2)), .sent)
+        XCTAssertTrue(DeliveryState.sent.isTerminal)
+        XCTAssertEqual(DeliveryState.sent.rank, DeliveryState.delivered.rank)
+    }
 }

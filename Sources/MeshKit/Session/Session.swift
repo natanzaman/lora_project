@@ -110,8 +110,13 @@ public actor Session: PacketSender {
     private var positionSectionSeen = false
     /// Admin `set_channel` writes waiting for their QueueStatus, by packet id.
     private var channelWrites: [UInt32: Channel] = [:]
-    /// The crew this session acts for (send gate, spec 13.5); nil: no gate.
-    private var crewIdentity: CrewChannelIdentity?
+    /// The keys this session acts for (send gate, spec 13.5, Draft 10); `.none`: no gate.
+    private var gate: ResolvedSendGate = .none
+    /// Draft 10 receive path (spec 15.4, 16.3); nil until the client sets it: Draft 9 behaviour.
+    private var receiveContext: ReceiveContext?
+    private var keySelector = KeySelector()
+    private var recentNative = RecentPacketCache()
+    private var counters = ReceiveCounters()
 
     // MARK: Sending state
 
@@ -414,24 +419,37 @@ public actor Session: PacketSender {
         }
     }
 
-    /// Acts for `crewKey`'s crew from now on (nil: for none). Only the channel name and
-    /// PSK are kept. Spec 13.5: while channel 0 of the node is not that crew's PRIMARY
+    /// Acts for `crewKey`'s crew from now on (nil: for none). Draft 9 form of `requireGate`: a key is
+    /// the client's own personal key (the match is computed with it), nil is no key. Only the channel
+    /// name and PSK are kept. Spec 13.5: while channel 0 of the node is not that channel's PRIMARY
     /// channel, `send` refuses PRIVATE_APP and direct packets with `notConfiguredForCrew`; while
     /// it is, a PRIVATE_APP packet on a channel other than 0 with `notCrewChannel`.
-    /// A session with no crew is not gated (a development tool sending plain text).
+    /// A session with no key is not gated (a development tool sending plain text).
     /// Declared `async` like the requirement it witnesses. `PacketSender` has no default for it:
     /// with one, a direct call on a `Session` could resolve to the extension's no-op instead.
     public func requireCrew(_ crewKey: CrewKey?) async {
-        crewIdentity = crewKey.map { CrewChannelIdentity(crewKey: $0) }
+        await requireGate(crewKey.map { .ownPersonal($0) } ?? .none)
     }
 
-    /// Whether the crew match holds on the current view of channel 0; nil if no crew is set.
+    /// Spec 13.5 (Draft 10): the match is computed with the client's own personal key
+    /// (`.ownPersonal`), whichever key sealed a packet; `.crewKeysOnly` (a crew key but no personal
+    /// key) never matches; `.none` is not gated. Only the channel name and PSK are kept.
+    public func requireGate(_ identity: SendGateIdentity) async {
+        gate = ResolvedSendGate(identity)
+    }
+
+    /// Whether the personal-channel match holds on the current view of channel 0; nil if the session
+    /// holds no key (ungated), false for a crew-keys-only client.
     /// False unless the session is `.ready`: before the first dump, and while a link is down
     /// or restarting, `configState` still holds the previous connection's channels.
     public func crewMatchHolds() -> Bool? {
-        guard let crewIdentity else { return nil }
-        guard case .ready = sessionState, let configState else { return false }
-        return configState.matchesCrew(crewIdentity)
+        switch gate {
+        case .none: return nil
+        case .crewKeysOnly: return false
+        case .ownPersonal(let identity):
+            guard case .ready = sessionState, let configState else { return false }
+            return configState.matchesCrew(identity)
+        }
     }
 
     /// The gate, the crew-channel rule, the direct-packet rule and the restart hold for `packet` on the
@@ -1224,17 +1242,120 @@ public actor Session: PacketSender {
         return live
     }
 
+    // MARK: Receive context (Draft 10)
+
+    /// Replaces the keys, registry and own uid used to attribute received packets (spec 15.4,
+    /// 16.3); effective from the next packet. Before the first call a packet the node did not
+    /// decode is ignored and nothing is attributed (Draft 9). A roster announce never reaches here:
+    /// only the host sets the registry.
+    public func setReceiveContext(_ context: ReceiveContext) {
+        receiveContext = context
+        keySelector = KeySelector(keys: context.keys, registry: context.registry)
+    }
+
+    /// What the receive path dropped so far; for tests and diagnostics.
+    public func receiveCounters() -> ReceiveCounters { counters }
+
+    /// Spec 15.4 and 16.3: key selection for an encrypted packet, attribution for the rest, then the
+    /// native-port policy of spec 12 (Draft 10). Without a receive context it is the Draft 9 path.
     private func handle(packet p: MeshPacket) {
-        guard case .decoded(let data)? = p.payloadVariant else {
-            log("ignored packet \(p.id) from \(SessionProtoNames.hex(p.from)): not decoded by the node")
-            note(.ignoredPacket, node: p.from)
+        guard let context = receiveContext else {
+            guard case .decoded(let data)? = p.payloadVariant else {
+                ignoreUndecoded(p)
+                return
+            }
+            process(p, data: data, attribution: nil, attributedTo: nil, nativePolicy: false)
             return
         }
+        let ownNode = context.ownUid.flatMap { uid in currentMyNodeNum.map { OwnNode(nodeNum: $0, uid: uid) } }
+        switch p.payloadVariant {
+        case .decoded(let data)?:
+            // Routing results only resolve our own pending packets by request id; they carry no
+            // person's data, so they stay outside attribution (an ack from a friend's node is not
+            // "from a registered node").
+            if data.portnum == .routingApp, !p.pkiEncrypted {
+                process(p, data: data, attribution: nil, attributedTo: nil, nativePolicy: false)
+                return
+            }
+            let header = ReceivedPacketHeader(
+                from: p.from, decoded: true, channel: p.channel, pkiEncrypted: p.pkiEncrypted)
+            let result: AttributionResult
+            if p.pkiEncrypted || p.channel != 0 {
+                result = Attribution.attribute(
+                    header, own: ownNode ?? OwnNode(nodeNum: 0, uid: ""), registry: context.registry, personalMatch: false)
+            } else if let ownNode {
+                result = Attribution.attribute(
+                    header, own: ownNode, registry: context.registry, personalMatch: crewMatchHolds() == true)
+            } else {
+                result = .unboundNode  // no own person, so no personal channel (16.3)
+            }
+            switch result {
+            case .owner(let uid):
+                process(p, data: data, attribution: .person(uid: uid, viaChannelKey: false), attributedTo: uid, nativePolicy: true)
+            case .notAttributed, .needsKeySelection:
+                process(p, data: data, attribution: .notAttributed, attributedTo: nil, nativePolicy: false)
+            case .unboundNode:
+                dropUnbound(p, warnable: false)
+            }
+        case .encrypted(let bytes)? where !p.pkiEncrypted && !bytes.isEmpty:
+            keySelector.own = ownNode
+            let selected = keySelector.select(
+                EncryptedChannelPacket(from: p.from, id: p.id, channel: p.channel, encrypted: bytes))
+            switch selected {
+            case .noKey:
+                counters.noKey += 1
+            case .unboundNode(let info):
+                dropUnbound(p, warnable: !info.warnableOwners.isEmpty)
+            case .ok(let found):
+                guard found.portnum <= UInt64(Int32.max) else { return }  // no such port: dropped
+                var data = DataMessage()
+                data.portnum = PortNum(rawValue: Int(found.portnum)) ?? .UNRECOGNIZED(Int(found.portnum))
+                data.payload = found.payload
+                process(
+                    p, data: data, attribution: .person(uid: found.owner, viaChannelKey: true),
+                    attributedTo: found.owner, nativePolicy: true)
+            }
+        default:
+            ignoreUndecoded(p)
+        }
+    }
+
+    private func ignoreUndecoded(_ p: MeshPacket) {
+        log("ignored packet \(p.id) from \(SessionProtoNames.hex(p.from)): not decoded by the node")
+        note(.ignoredPacket, node: p.from)
+    }
+
+    /// Dropped before anything else (spec 16.3): no NodeDB entry, no event, no window.
+    private func dropUnbound(_ p: MeshPacket, warnable: Bool) {
+        counters.unboundNode += 1
+        log("dropped packet from \(SessionProtoNames.hex(p.from)): node not registered to the key's owner")
+        note(.unboundNode, node: p.from)
+        if warnable { note(.unboundNodeWarnable, node: p.from) }
+    }
+
+    /// `nativePolicy`: the packet is attributed to a person, so only the ports of spec 12 (Draft 10)
+    /// act (POSITION_APP, NODEINFO_APP, TELEMETRY_APP, and PRIVATE_APP for the engine), a decrypted
+    /// repeat and a position older than the stored one are dropped, and the NodeDB position records
+    /// whose it is.
+    private func process(
+        _ p: MeshPacket, data: DataMessage, attribution: PacketAttribution?, attributedTo: String?, nativePolicy: Bool
+    ) {
         let now = clock.nowMs()
+        if nativePolicy {
+            switch data.portnum {
+            case .positionApp, .nodeinfoApp, .telemetryApp, .privateApp: break
+            default: return
+            }
+            if case .person(_, true)? = attribution, recentNative.isRepeat(from: p.from, id: p.id, nowMs: now) {
+                counters.repeated += 1
+                return
+            }
+        }
         let received = ReceivedPacket(
             from: p.from, to: p.to, id: p.id, channel: p.channel, portNum: data.portnum.rawValue,
             payload: data.payload, hopLimit: p.hopLimit, hopStart: p.hopStart, rxSnr: p.rxSnr,
-            rxRssi: p.rxRssi, receivedAtMs: now, isFromMe: p.from != 0 && p.from == currentMyNodeNum)
+            rxRssi: p.rxRssi, receivedAtMs: now, isFromMe: p.from != 0 && p.from == currentMyNodeNum,
+            attribution: attribution)
 
         var position: NodePosition?
         var user: MeshUser?
@@ -1244,6 +1365,12 @@ public actor Session: PacketSender {
             do {
                 let decoded = try Position(serializedBytes: data.payload)
                 position = NodePosition(nodeNum: p.from, position: decoded, receivedAtMs: now, origin: .packet)
+                position?.attributedTo = attributedTo
+                if nativePolicy, let fresh = position, let stored = nodeTable[p.from]?.position,
+                   Self.isOlder(fresh, than: stored) {
+                    counters.stalePosition += 1
+                    return
+                }
                 if position == nil {
                     log("ignored position without a fix from \(SessionProtoNames.hex(p.from))")
                     note(.positionWithoutFix, node: p.from)
@@ -1288,6 +1415,15 @@ public actor Session: PacketSender {
         }
         if let position { emit(.position(position)) }
         emit(.packet(received))
+    }
+
+    /// Spec 12 (Draft 10): prefer the newest timestamp carried inside the payload, so a replayed
+    /// older position does not move a marker. Compares the GPS stamps if both have one, else the
+    /// fix times; with nothing to compare it is not older.
+    private static func isOlder(_ new: NodePosition, than stored: NodePosition) -> Bool {
+        if let a = new.gpsTimestampMs, let b = stored.gpsTimestampMs { return a < b }
+        if new.fixTimeMs > 0, stored.fixTimeMs > 0 { return new.fixTimeMs < stored.fixTimeMs }
+        return false
     }
 
     // MARK: Routing results and queue status
@@ -1452,11 +1588,11 @@ public actor Session: PacketSender {
         }
         let restarting = !exemptFromRestartHold && nodeIsRestarting
         // No dump yet: no slot 0, so no match; the direct rule never fired without a state.
-        guard let state = configState ?? (crewIdentity == nil ? nil : NodeConfigState()) else {
+        guard let state = configState ?? (gate == .none ? nil : NodeConfigState()) else {
             return restarting ? .nodeRestarting : nil
         }
         return state.sendRefusal(
-            crew: crewIdentity, portNum: packet.portNum, target: target, channel: packet.channel,
+            gate: gate, portNum: packet.portNum, target: target, channel: packet.channel,
             nodeRestarting: restarting)
     }
 

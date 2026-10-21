@@ -36,7 +36,7 @@ extension SimulatedNode {
         let now = clock.nowMs()
         var out: [FromRadio] = []
         var myInfo = MyNodeInfo()
-        myInfo.myNodeNum = Self.ownNodeNum
+        myInfo.myNodeNum = nodeNum
         myInfo.rebootCount = rebootCount
         myInfo.minAppVersion = 30200
         myInfo.pioEnv = "simulated-node"
@@ -44,7 +44,7 @@ extension SimulatedNode {
         m.myInfo = myInfo
         out.append(m)
         out.append(firmware.ownNodeInfo(
-            num: Self.ownNodeNum, position: position.map { Self.protoPosition($0, nowMs: now) }, metrics: metrics))
+            num: nodeNum, position: position.map { Self.protoPosition($0, nowMs: now) }, metrics: metrics))
         var metadata = DeviceMetadata()
         metadata.firmwareVersion = Self.firmwareVersion
         metadata.deviceStateVersion = 24
@@ -85,12 +85,12 @@ extension SimulatedNode {
         }
         if let code = s.rejectCode { return [status(code)] }
         guard case .decoded(let data)? = p.payloadVariant else { return [status(0)] }
-        if p.to == Self.ownNodeNum, data.portnum == .adminApp {
+        if p.to == nodeNum, data.portnum == .adminApp {
             return acceptAdmin(p, data: data, status: status(0))
         }
 
         let isBroadcast = p.to == MeshKit.broadcastNode
-        let isDirect = !isBroadcast && p.to != Self.ownNodeNum
+        let isDirect = !isBroadcast && p.to != nodeNum
         let tooLarge = (isBroadcast && size > MeshKit.maxBroadcastPayloadBytes)
             || (isDirect && size > MeshKit.maxDirectPayloadBytes)
         let channelEnabled = (0..<8).contains(Int(p.channel)) && s.firmware.channels[Int(p.channel)].role != .disabled
@@ -98,13 +98,17 @@ extension SimulatedNode {
             // `Router::send` returns TOO_LARGE, `sendToMesh` puts it in the QueueStatus, and the
             // routing packet follows (spec 6.1; the order is UNVERIFIED on a node).
             return [status(Int32(Routing.Error.tooLarge.rawValue)),
-                    routingResult(requestId: p.id, error: .tooLarge, from: Self.ownNodeNum, channel: p.channel)]
+                    routingResult(requestId: p.id, error: .tooLarge, from: nodeNum, channel: p.channel)]
         }
         if !channelEnabled {
             return [status(Int32(Routing.Error.noChannel.rawValue))]
         }
 
         var out = [status(0)]
+        // The node seals a packet on its personal channel (index 0) and sends it on air.
+        if p.channel == 0, p.to != nodeNum, !s.noChannelFriends.contains(p.to) {
+            transmitOnAir(port: data.portnum, payload: data.payload, to: p.to, id: p.id)
+        }
         // An SOS is a broadcast text on a channel that holds the public default key.
         if isBroadcast, data.portnum == .textMessageApp, p.channel != 0,
            s.firmware.channels[Int(p.channel)].settings.psk == SimulatedFirmware.publicPsk {
@@ -115,7 +119,7 @@ extension SimulatedNode {
             let (id, channel) = (p.id, p.channel)
             schedule(afterMs: s.noChannelDelayMs) { node in
                 node.emitIfLinked([
-                    node.routingResult(requestId: id, error: .noChannel, from: Self.ownNodeNum, channel: channel)
+                    node.routingResult(requestId: id, error: .noChannel, from: node.nodeNum, channel: channel)
                 ])
             }
             return out
@@ -128,7 +132,7 @@ extension SimulatedNode {
             out.append(routingResult(requestId: p.id, error: .none, from: from, channel: p.channel))
         }
         if data.portnum.rawValue == MeshKit.privateAppPort, let crew = s.crew,
-           let opened = try? CrewCipher(crewKey: crew).open(data.payload, fromNode: Self.ownNodeNum) {
+           let opened = try? CrewCipher(crewKey: crew).open(data.payload, fromNode: nodeNum) {
             let answer = Self.friendResponse(to: opened.body)
             if s.autoReceipts, answer.receipt {
                 scheduleReceipts(
@@ -187,7 +191,7 @@ extension SimulatedNode {
         schedule(afterMs: plan.delayMs) { node in
             // The node sealed the phone's text under its own number, which is what a reply names.
             node.receiveText(
-                from: plan.friend, text: plan.text, replyTo: Receipt(fromNode: Self.ownNodeNum, msgId: msgId))
+                from: plan.friend, text: plan.text, replyTo: Receipt(fromNode: node.nodeNum, msgId: msgId))
         }
     }
 
@@ -204,7 +208,7 @@ extension SimulatedNode {
         guard let fix else { return }
         let (id, friend) = (p.id, p.to)
         schedule(afterMs: s.positionReplyDelayMs) { node in
-            var reply = node.positionPacket(from: friend, to: Self.ownNodeNum, fix: fix)
+            var reply = node.positionPacket(from: friend, to: node.nodeNum, fix: fix)
             reply.packet.decoded.requestID = id
             node.emitIfLinked([.fromRadio(reply)])
         }
@@ -285,7 +289,7 @@ extension SimulatedNode {
         response.sessionPasskey = passkey
         guard let payload = try? response.serializedData() else { return nil }
         var packet = meshPacket(
-            from: Self.ownNodeNum, to: Self.ownNodeNum, port: .adminApp, payload: payload, local: true)
+            from: nodeNum, to: nodeNum, port: .adminApp, payload: payload, local: true)
         packet.packet.decoded.requestID = requestId
         return .fromRadio(packet)
     }
@@ -344,7 +348,7 @@ extension SimulatedNode {
         var routing = Routing()
         routing.errorReason = error
         var packet = meshPacket(
-            from: from, to: Self.ownNodeNum, port: .routingApp, payload: (try? routing.serializedData()) ?? Data(),
+            from: from, to: nodeNum, port: .routingApp, payload: (try? routing.serializedData()) ?? Data(),
             channel: channel, local: true)
         packet.packet.decoded.requestID = requestId
         packet.packet.priority = .ack
@@ -387,15 +391,15 @@ extension SimulatedNode {
         guard let crew = locked({ state.crew }), !(msgIds.isEmpty && reads.isEmpty) else { return nil }
         let body = EnvelopeBody.receipts(ReceiptBatch(
             sentAtMs: clock.nowMs(),
-            receipts: msgIds.map { Receipt(fromNode: Self.ownNodeNum, msgId: $0) },
-            reads: reads.map { Receipt(fromNode: Self.ownNodeNum, msgId: $0) }))
+            receipts: msgIds.map { Receipt(fromNode: nodeNum, msgId: $0) },
+            reads: reads.map { Receipt(fromNode: nodeNum, msgId: $0) }))
         guard let envelope = try? CrewCipher(crewKey: crew).seal(body, fromNode: friend) else { return nil }
         return envelopePacket(from: friend, envelope: envelope)
     }
 
     func positionPacket(from node: UInt32, to: UInt32, fix: Fix) -> FromRadio {
         let payload = (try? Self.protoPosition(fix, nowMs: clock.nowMs()).serializedData()) ?? Data()
-        return meshPacket(from: node, to: to, port: .positionApp, payload: payload, local: node == Self.ownNodeNum)
+        return meshPacket(from: node, to: to, port: .positionApp, payload: payload, local: node == nodeNum)
     }
 
     func nodeInfoPacket(_ friend: Friend) -> FromRadio {

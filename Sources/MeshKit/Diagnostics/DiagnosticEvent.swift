@@ -253,8 +253,11 @@ extension DiagnosticKind {
                 .unexpectedConfigComplete:
                 return .warning
             case .ignoredBeforeLink, .ignoredMyInfo, .nodeLogRecord, .emptyFromRadio, .ignoredPacket,
-                .positionWithoutFix, .ignoredRouteDiscovery, .unknownRoutingResult, .queueProbe:
+                .positionWithoutFix, .ignoredRouteDiscovery, .unknownRoutingResult, .queueProbe, .unboundNode:
                 return .info
+            // A node not registered to the owner uses the owner's key (16.3): the user may want to know.
+            case .unboundNodeWarnable:
+                return .warning
             }
         // warning
         case .sessionNoteDuringRestart:

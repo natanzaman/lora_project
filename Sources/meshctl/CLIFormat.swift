@@ -354,9 +354,44 @@ enum CLIFormat {
             "id=\(packetId(p.id))", "ch=\(p.channel)", "hops=\(p.hopsAway.map(String.init) ?? "?")",
             "snr=\(String(format: "%.1f", p.rxSnr))",
         ]
+        if let attribution = p.attribution { parts.insert(attributionText(attribution), at: 3) }
         if p.isFromMe { parts.append("(echo)") }
         parts.append(packetSummary(portNum: p.portNum, payload: p.payload, from: p.from, cipher: cipher))
         return parts.joined(separator: " ")
+    }
+
+    /// Right after `from <node>`: `[person <uid> via channel]` (opened with the owner's key), `[person <uid> via node]` (the
+    /// node decoded it on the client's own channel) or `[not attributed]` (spec 15.4, 16.3).
+    static func attributionText(_ attribution: PacketAttribution) -> String {
+        switch attribution {
+        case .person(let uid, let viaChannelKey):
+            return "[person \(clean(uid)) via \(viaChannelKey ? "channel" : "node")]"
+        case .notAttributed:
+            return "[not attributed]"
+        }
+    }
+
+    /// The `"attribution"` field of a packet line.
+    static func attributionJSON(_ attribution: PacketAttribution) -> [String: Any] {
+        switch attribution {
+        case .person(let uid, let viaChannelKey):
+            return ["kind": "person", "uid": uid, "via": viaChannelKey ? "channel" : "node"]
+        case .notAttributed:
+            return ["kind": "notAttributed"]
+        }
+    }
+
+    /// What the receive path dropped (counts only), printed once at exit.
+    static func receiveCountersLine(_ c: ReceiveCounters) -> String {
+        "receive counters: unboundNode \(c.unboundNode), noKey \(c.noKey), repeated \(c.repeated), "
+            + "stalePosition \(c.stalePosition)"
+    }
+
+    static func receiveCountersJSON(_ c: ReceiveCounters, nowMs: Int64) -> [String: Any] {
+        [
+            "t": nowMs, "event": "receiveCounters", "unboundNode": c.unboundNode, "noKey": c.noKey,
+            "repeated": c.repeated, "stalePosition": c.stalePosition,
+        ]
     }
 
     // MARK: Session events
@@ -461,6 +496,7 @@ enum CLIFormat {
         d["rssi"] = Int(p.rxRssi)
         d["payloadBytes"] = p.payload.count
         if p.isFromMe { d["fromMe"] = true }
+        if let attribution = p.attribution { d["attribution"] = attributionJSON(attribution) }
         if includeSummary {
             d["summary"] = packetSummary(portNum: p.portNum, payload: p.payload, from: p.from, cipher: cipher)
         }
@@ -534,6 +570,8 @@ enum CLIFormat {
             return "receipts received from \(nodeId(node)): \(receipts.count) receipts, \(reads.count) reads"
         case .receiptsRequeued(let packetId, let receipts, let reads):
             return "receipts requeued from refused packet \(packetId): \(receipts) receipts, \(reads) reads"
+        case .friendProfile(let owner, let displayName, let nodeNum, _):
+            return "friend profile from node \(nodeId(nodeNum)): \(quoted(displayName)) uid \(quoted(owner))"
         }
     }
 
@@ -601,6 +639,12 @@ enum CLIFormat {
             d["packetId"] = Int(packetId)
             d["receipts"] = receipts
             d["reads"] = reads
+        case .friendProfile(let owner, let displayName, let nodeNum, let sentAtMs):
+            d["event"] = "friendProfile"
+            d["uid"] = owner
+            d["displayName"] = displayName
+            d["node"] = nodeId(nodeNum)
+            d["sentAtMs"] = sentAtMs
         }
         return d
     }

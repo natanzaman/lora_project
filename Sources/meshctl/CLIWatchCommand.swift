@@ -20,6 +20,16 @@ struct CLIEventPrinter: Sendable {
         }
     }
 
+    /// At exit with a receive context: what the receive path dropped (counts only).
+    func receiveCounters(_ counters: ReceiveCounters) {
+        let now = env.clock.nowMs()
+        if json {
+            env.out.out(CLIFormat.jsonLine(CLIFormat.receiveCountersJSON(counters, nowMs: now)))
+        } else {
+            env.out.out("[\(CLIFormat.timestamp(now))] \(CLIFormat.receiveCountersLine(counters))")
+        }
+    }
+
     /// `--read-after`: a read entry was queued for `text`.
     func markedRead(_ text: IncomingText) {
         let now = env.clock.nowMs()
@@ -80,6 +90,16 @@ enum CLIWatchCommand {
         let session = Session(
             transport: transport, clock: env.clock,
             config: SessionConfig(handshakeTimeoutMs: o.connection.sessionHandshakeTimeoutMs))
+        // Before `start()`: the keys and the registry decide what the first packet is (spec 15.4, 16.3).
+        if let personal = o.personal {
+            do {
+                await session.requireGate(.ownPersonal(personal.own.personalKey))
+                await session.setReceiveContext(try personal.receiveContext())
+            } catch {
+                env.out.err("error: the personal keys were refused")
+                return 1
+            }
+        }
         let printer = CLIEventPrinter(
             env: env, json: o.json, debug: o.debug, cipher: o.crew.map { CrewCipher(crewKey: $0.crewKey) })
         let events = await session.sessionEvents()
@@ -121,6 +141,7 @@ enum CLIWatchCommand {
 
         if let engine = engineBox.value { await engine.stop() }
         lockBox.value?.release()
+        if o.personal != nil { printer.receiveCounters(await session.receiveCounters()) }
         await session.stop()
         return 0
     }

@@ -151,7 +151,10 @@ def nc_configured_node(key, pin=None, owner=None):
 
 
 def nc_crew_match(key, node):
-    """Spec 13.5: channel 0's name and PSK are this crew's (bytes) and its role is PRIMARY."""
+    """Spec 13.5: channel 0's name and PSK are this crew's (bytes) and its role is PRIMARY. Draft 10: a client
+    with no personal key of its own (`key` None) has no personal channel, so the match never holds."""
+    if key is None:
+        return False
     c0 = {c["index"]: c for c in node.get("channels", [])}.get(0, {})
     return (c0.get("name", "") == f"fm{key_id(key):08x}" and c0.get("psk", "") == hx(channel_psk(key))
             and c0.get("role", "DISABLED") == "PRIMARY")
@@ -1342,6 +1345,45 @@ def gen_node_config():
          expect="nodeRestarting", restarting=True)
     gate("key_id_zero_key_on_k1_node_restarting", good, "envelope_broadcast_ch0", key=K0,
          expect="notConfiguredForCrew", restarting=True)
+
+    # Draft 10 (spec 13.5, "Send gate"): a client that holds a crew key but no personal key of its own
+    # (`crew_key` null) has no personal channel, so the personal-channel match never holds, whatever the node
+    # carries: it writes no PRIVATE_APP packet and no direct packet (notConfiguredForCrew). Packets to the own
+    # node of another port are not gated; while the node is restarting they are nodeRestarting.
+    sos_on_crew_n = copy.deepcopy(good)
+    sos_on_crew_n["channels"].append(nc_public_channel(1, "LongFast", 0))
+    for node_name, node, packet_names in (
+            ("no_personal_key_crew_node", good, list(packets)),
+            ("no_personal_key_factory_node", factory, ["envelope_broadcast_ch0", "private_app_direct",
+                                                       "private_app_to_own_node", "admin_to_own_node",
+                                                       "sos_text_broadcast_ch1", "text_direct"]),
+            ("no_personal_key_crew_node_with_sos_channel", sos_on_crew_n,
+             ["envelope_broadcast_ch0", "envelope_broadcast_ch1", "private_app_direct", "position_request_direct",
+              "admin_to_own_node", "sos_text_broadcast_ch1"])):
+        only_channels = {"channels": nc_complete(node)["channels"]}
+        for packet_name in packet_names:
+            packet = packets[packet_name]
+            for restarting in (None, True):
+                # by the text of 13.5: PRIVATE_APP or a direct packet is refused by the send gate first
+                if packet["portnum"] == 256 or packet["to"] == "other":
+                    want = "notConfiguredForCrew"
+                else:
+                    want = "nodeRestarting" if restarting else None
+                got = nc_send_gate(None, only_channels, packet, bool(restarting))
+                assert got == want, (node_name, packet_name, restarting, got, want)
+                case = {"name": f"{node_name}__{packet_name}" + ("__restarting" if restarting else ""),
+                        "crew_key": None, "node": only_channels, "packet": packet}
+                if restarting is not None:
+                    case["node_restarting"] = restarting
+                case["refusal"] = got
+                doc["send_gate"].append(case)
+    for packet_name in ("admin_to_own_node", "envelope_broadcast_ch0"):
+        packet = packets[packet_name]
+        got = nc_send_gate(None, {"channels": nc_complete(good)["channels"]}, packet, False)
+        doc["send_gate"].append({"name": f"no_personal_key_crew_node__{packet_name}__restarting_false",
+                                 "crew_key": None, "node": {"channels": nc_complete(good)["channels"]},
+                                 "packet": packet, "node_restarting": False, "refusal": got})
+        assert got == (None if packet_name == "admin_to_own_node" else "notConfiguredForCrew")
 
     # Spec 13.4, "The commit": the outcome of a handed-over commit from its answer and the link loss, in ms
     # from the hand-over. Delivered or failed needs the answer at most 10 000 ms after the hand-over and, if

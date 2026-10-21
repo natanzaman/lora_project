@@ -33,11 +33,16 @@ public struct NodePosition: Sendable, Equatable, Codable {
     /// Where it came from. A JSON written before 0.4.0 has none and decodes as `.nodeInfo`
     /// (provenance unknown, so the weaker claim).
     public var origin: PositionOrigin
+    /// Draft 10: the person (uid) whose personal key decrypted the packet, or whose own channel
+    /// carried it (spec 15.4, 16.3). nil: not attributed (a Draft 9 packet, a NodeDB entry, or one
+    /// the node decoded on another channel). Unauthenticated native data: never a security input.
+    public var attributedTo: String?
 
     public init(
         nodeNum: UInt32, lat: Double, lng: Double, altitudeM: Double? = nil,
         fixTimeMs: Int64 = 0, receivedAtMs: Int64 = 0, satsInView: UInt32? = nil,
-        precisionBits: UInt32 = 0, gpsTimestampMs: Int64? = nil, origin: PositionOrigin = .packet
+        precisionBits: UInt32 = 0, gpsTimestampMs: Int64? = nil, origin: PositionOrigin = .packet,
+        attributedTo: String? = nil
     ) {
         self.nodeNum = nodeNum
         self.lat = lat
@@ -49,6 +54,7 @@ public struct NodePosition: Sendable, Equatable, Codable {
         self.precisionBits = precisionBits
         self.gpsTimestampMs = gpsTimestampMs
         self.origin = origin
+        self.attributedTo = attributedTo
     }
 
     /// The timestamp to order positions by: the node's fix time if it has one.
@@ -180,7 +186,7 @@ public struct NodePosition: Sendable, Equatable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case nodeNum, lat, lng, altitudeM, fixTimeMs, receivedAtMs, satsInView, precisionBits, gpsTimestampMs, origin
+        case nodeNum, lat, lng, altitudeM, fixTimeMs, receivedAtMs, satsInView, precisionBits, gpsTimestampMs, origin, attributedTo
     }
 
     /// Reads the 0.3.0 shape too (no `origin`, an integer `altitudeM`), which a host may have persisted.
@@ -197,5 +203,6 @@ public struct NodePosition: Sendable, Equatable, Codable {
         gpsTimestampMs = try c.decodeIfPresent(Int64.self, forKey: .gpsTimestampMs)
         // An unknown origin (a later build) reads as `.nodeInfo`, like JSON without one.
         origin = (try? c.decodeIfPresent(PositionOrigin.self, forKey: .origin)) ?? .nodeInfo
+        attributedTo = try c.decodeIfPresent(String.self, forKey: .attributedTo)
     }
 }

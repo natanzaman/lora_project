@@ -28,6 +28,10 @@ public struct RosterAnnouncePolicy: Sendable {
     /// does a stranger schedule one.
     public private(set) var connected: Bool
 
+    /// False under Draft 10 (`draft10`): there is no stranger rule (spec 11, Roster), so `onStranger`
+    /// never schedules an announce.
+    public let strangerRuleEnabled: Bool
+
     /// Returns a value in the given range, uniformly in production; tests inject a fixed one.
     private let random: @Sendable (ClosedRange<Int64>) -> Int64
 
@@ -35,12 +39,29 @@ public struct RosterAnnouncePolicy: Sendable {
         knownNodes: Set<UInt32> = [],
         random: @escaping @Sendable (ClosedRange<Int64>) -> Int64 = { Int64.random(in: $0) }
     ) {
+        self.init(knownNodes: knownNodes, strangerRuleEnabled: true, random: random)
+    }
+
+    private init(
+        knownNodes: Set<UInt32>, strangerRuleEnabled: Bool,
+        random: @escaping @Sendable (ClosedRange<Int64>) -> Int64
+    ) {
+        self.strangerRuleEnabled = strangerRuleEnabled
         self.knownNodes = knownNodes
         self.nextPeriodicAtMs = nil
         self.strangerPending = false
         self.lastStrangerWrittenAtMs = nil
         self.connected = false
         self.random = random
+    }
+
+    /// The Draft 10 policy (spec 11, Roster; P32): an announce on every completed handshake and every 24
+    /// to 36 min while connected, and no stranger rule. A person's node is identified by the host's
+    /// registry, never by a roster announce, so an unknown sender needs no answer.
+    public static func draft10(
+        random: @escaping @Sendable (ClosedRange<Int64>) -> Int64 = { Int64.random(in: $0) }
+    ) -> RosterAnnouncePolicy {
+        RosterAnnouncePolicy(knownNodes: [], strangerRuleEnabled: false, random: random)
     }
 
     /// A handshake completed with a node whose crew match holds: announce now and arm the
@@ -72,7 +93,7 @@ public struct RosterAnnouncePolicy: Sendable {
     /// announce is already pending, or the previous one was written less than 5 min ago. The node
     /// is not added to `knownNodes`: only its roster entry makes it known.
     public mutating func onStranger(node: UInt32, nowMs: Int64) -> Int64? {
-        guard connected, !knownNodes.contains(node), !strangerPending else { return nil }
+        guard strangerRuleEnabled, connected, !knownNodes.contains(node), !strangerPending else { return nil }
         if let last = lastStrangerWrittenAtMs, nowMs - last < Self.strangerCooldownMs { return nil }
         strangerPending = true
         return draw(Self.strangerDelayRangeMs)

@@ -180,11 +180,16 @@ final class MeshClientRig: @unchecked Sendable {
         FileManager.default.fileExists(atPath: deliveryURL(crew.crewKey.keyId).path)
     }
 
+    /// The one delivery file of a Draft 10 client (decision 4a).
+    var deliveryFile: URL { directory.appendingPathComponent("delivery-client.json") }
+
     var storage: MeshClientStorage {
         let directory = directory
-        return MeshClientStorage(pairing: pairingStore, marks: marks) {
-            directory.appendingPathComponent(String(format: "delivery-%08x.json", $0))
-        }
+        let file = deliveryFile
+        return MeshClientStorage(
+            pairing: pairingStore, marks: marks,
+            deliveryURL: { directory.appendingPathComponent(String(format: "delivery-%08x.json", $0)) },
+            deliveryFileURL: { file })
     }
 
     /// Heartbeats off, scripted ids and jitter, as `SimRig` does.
@@ -292,6 +297,29 @@ final class MeshClientRig: @unchecked Sendable {
         let client = client()
         let events = SessionCollector(await client.events())
         await client.start(crew: crew)
+        return (client, events)
+    }
+
+    /// A client started in Draft 10 mode, its events collected from before `start`.
+    func startedKeyedClient(
+        crew: CrewInvite?, keyring: Keyring, registry: NodeRegistry = NodeRegistry(),
+        replacedKeys: [String: [CrewKey]] = [:]
+    ) async -> (MeshClient, SessionCollector<MeshClientEvent>) {
+        let client = client()
+        let events = SessionCollector(await client.events())
+        await client.start(crew: crew, keyring: keyring, registry: registry, replacedKeys: replacedKeys)
+        return (client, events)
+    }
+
+    /// A Draft 10 client paired with the node and ready.
+    func readyKeyedClient(
+        crew: CrewInvite?, keyring: Keyring, registry: NodeRegistry = NodeRegistry(),
+        file: StaticString = #filePath, line: UInt = #line
+    ) async -> (MeshClient, SessionCollector<MeshClientEvent>) {
+        let (client, events) = await startedKeyedClient(crew: crew, keyring: keyring, registry: registry)
+        await client.pair(nodeID: Self.nodeID, name: "Node A")
+        let ready = await events.waitReady()
+        XCTAssertTrue(ready, "client never became ready; links: \(events.links)", file: file, line: line)
         return (client, events)
     }
 
@@ -428,6 +456,11 @@ extension SessionCollector where Element == MeshClientEvent {
     /// The `crewEpoch` of the stream's opening snapshot.
     var snapshotCrewEpoch: Int? {
         items.lazy.compactMap { if case .snapshot(let s) = $0 { return s.crewEpoch } else { return nil } }.first
+    }
+
+    /// Every `.keysChanged` summary, in order.
+    var keySummaries: [KeyringSummary] {
+        items.compactMap { if case .keysChanged(let k) = $0 { return k } else { return nil } }
     }
 
     var failures: [MeshPairingFailure] {

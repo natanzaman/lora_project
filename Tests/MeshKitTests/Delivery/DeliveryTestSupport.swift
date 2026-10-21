@@ -13,6 +13,8 @@ actor DeliveryFakeSender: PacketSender {
     private(set) var refusalQueries = 0
     /// Every `requireCrew` the engine made, in order.
     private(set) var requiredCrews: [CrewKey?] = []
+    /// Every `requireGate` the engine made, in order (Draft 10).
+    private(set) var requiredGates: [SendGateIdentity] = []
     private var state: PacketSenderState
     private var nextId: UInt32 = 100
     private var subscribers: [Int: AsyncStream<PacketSenderEvent>.Continuation] = [:]
@@ -45,6 +47,7 @@ actor DeliveryFakeSender: PacketSender {
     }
 
     func requireCrew(_ crewKey: CrewKey?) async { requiredCrews.append(crewKey) }
+    func requireGate(_ identity: SendGateIdentity) async { requiredGates.append(identity) }
 
     /// What the gate query answers, like `Session.sendRefusal(for:)`; `send` then throws it too.
     func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError? {
@@ -501,5 +504,198 @@ struct DeliveryStoreBox: Sendable {
     func snapshot() async -> DeliverySnapshot? {
         if let memory { return await memory.snapshot }
         return try? await store.load()
+    }
+}
+
+// MARK: - Draft 10 harness
+
+/// One Draft 10 engine (keyring + registry) under test, beside the Draft 9 `DeliveryHarness`. The
+/// client is "uid-me" on node `me`; friend P ("uid-p") has node `friendNode`; Q ("uid-q") `friend2Node`.
+/// Every key is an obviously fake repeated byte.
+final class Draft10Harness: @unchecked Sendable {
+    static let me: UInt32 = 0xAAAA_0001
+    static let friendNode: UInt32 = 0xBBBB_0002
+    static let friend2Node: UInt32 = 0xCCCC_0003
+    static let ownUid = "uid-me"
+    static let pUid = "uid-p"
+    static let qUid = "uid-q"
+
+    static let ownKey = try! CrewKey(bytes: Data(repeating: 0x0E, count: 32))
+    static let pKey = try! CrewKey(bytes: Data(repeating: 0xF1, count: 32))
+    static let qKey = try! CrewKey(bytes: Data(repeating: 0xF2, count: 32))
+    static let crewKey = try! CrewKey(bytes: Data(repeating: 0xC1, count: 32))
+    static let crewKey2 = try! CrewKey(bytes: Data(repeating: 0xC2, count: 32))
+
+    /// Own key (unless `ownKey` is false), P and Q as friends, and the crew keys given.
+    static func keyring(ownKey hasOwn: Bool = true, crews: [CrewKey] = [crewKey]) -> Keyring {
+        var ring = Keyring(ownUid: ownUid, ownKey: hasOwn ? ownKey : nil)
+        try! ring.setFriendKeyFromHost(uid: pUid, key: pKey)
+        try! ring.setFriendKeyFromHost(uid: qUid, key: qKey)
+        for k in crews { try! ring.addCrewKey(k) }
+        return ring
+    }
+
+    static var registry: NodeRegistry {
+        NodeRegistry([(me, ownUid), (friendNode, pUid), (friend2Node, qUid)])
+    }
+
+    let clock: ManualClock
+    let sender: DeliveryFakeSender
+    let store: DeliveryStoreBox
+    let nonces: DeliveryNonces
+    let random = DeliveryBox<Double>(0.5)
+    let config: DeliveryConfig
+    private(set) var engine: DeliveryEngine!
+    private let legacyCrewKeyId: UInt32?
+    private let initialKeyring: Keyring
+
+    init(
+        state: PacketSenderState = .ready(myNodeNum: Draft10Harness.me), keyring: Keyring = Draft10Harness.keyring(),
+        config: DeliveryConfig = DeliveryConfig(), clock: ManualClock = ManualClock(),
+        store: DeliveryStoreBox = DeliveryStoreBox(InMemoryDeliveryStore()), legacyCrewKeyId: UInt32? = nil
+    ) {
+        self.clock = clock
+        self.sender = DeliveryFakeSender(state: state)
+        self.store = store
+        self.nonces = DeliveryNonces()
+        self.config = config
+        self.legacyCrewKeyId = legacyCrewKeyId
+        self.initialKeyring = keyring
+        self.engine = makeEngine(sender: sender, keyring: keyring)
+    }
+
+    func makeEngine(sender: PacketSender, keyring: Keyring? = nil) -> DeliveryEngine {
+        let random = self.random
+        let nonces = self.nonces
+        return DeliveryEngine(
+            keyring: keyring ?? initialKeyring, registry: Self.registry, sender: sender, store: store.store,
+            clock: clock, config: config, random: { random.value }, nonceSource: { nonces.next() },
+            legacyCrewKeyId: legacyCrewKeyId)
+    }
+
+    func startEngine() async { await engine.start() }
+
+    /// Replaces the engine with a fresh one on the same store (an app restart).
+    func restart(sender newSender: DeliveryFakeSender, keyring: Keyring? = nil) async -> DeliveryEngine {
+        await engine.stop()
+        engine = makeEngine(sender: newSender, keyring: keyring)
+        return engine
+    }
+
+    func settle() async {
+        for _ in 0..<150 { await Task.yield() }
+    }
+
+    /// Moves the clock one sleeper at a time (as `DeliveryHarness.advance`).
+    func advance(_ ms: Int64) async {
+        let target = clock.nowMs() + ms
+        while await wakeNextAndWait(upTo: target) {}
+        clock.jump(toMs: target)
+        await settle()
+    }
+
+    private func wakeNextAndWait(upTo limit: Int64) async -> Bool {
+        let before = clock.registrations
+        guard clock.wakeNext(upTo: limit) else { return false }
+        var waited = 0
+        while clock.registrations == before && waited < 10 {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+            waited += 1
+        }
+        await settle()
+        return true
+    }
+
+    func collect() async -> DeliveryCollector {
+        let collector = DeliveryCollector()
+        await collector.attach(await engine.updates())
+        return collector
+    }
+
+    // Packet builders: a peer node sealing under `key`, as the session would hand it over.
+
+    /// A packet from `node` carrying `body` sealed with `key`, attributed to `uid` (the person the
+    /// session's binding rule accepted it for) unless `attribution` says otherwise.
+    func packet(
+        from node: UInt32 = Draft10Harness.friendNode, uid: String = Draft10Harness.pUid, key: CrewKey,
+        body: EnvelopeBody, id: UInt64, attribution: PacketAttribution?? = nil
+    ) throws -> ReceivedPacket {
+        let payload = try CrewCipher(crewKey: key).seal(body, fromNode: node, nonce: DeliveryNonces.nonce(forMsgId: id))
+        return ReceivedPacket(
+            from: node, payload: payload,
+            attribution: attribution ?? .some(.person(uid: uid, viaChannelKey: true)))
+    }
+
+    func eventBody(ref: String = "set-1", sentAtMs: Int64? = nil) -> EnvelopeBody {
+        .event(EventMessage(sentAtMs: sentAtMs ?? clock.nowMs(), kind: .going, ref: ref))
+    }
+
+    func textBody(_ text: String = "hi", sentAtMs: Int64? = nil) -> EnvelopeBody {
+        .text(TextMessage(sentAtMs: sentAtMs ?? clock.nowMs(), text: text))
+    }
+
+    /// The receipts batches the engine wrote, opened with `key` (a pair listed is acknowledged under it).
+    func sentReceipts(openedWith key: CrewKey = Draft10Harness.crewKey) async -> [ReceiptBatch] {
+        let cipher = CrewCipher(crewKey: key)
+        var out: [ReceiptBatch] = []
+        for p in await sender.sent {
+            if let o = try? cipher.open(p.payload, fromNode: Self.me), case .receipts(let b) = o.body { out.append(b) }
+        }
+        return out
+    }
+
+    /// The snapshot after stopping the engine (stop persists everything).
+    func snapshotAfterStop() async -> DeliverySnapshot? {
+        await engine.stop()
+        return await store.snapshot()
+    }
+}
+
+extension DeliveryCollector {
+    var incomingEvents: [IncomingEvent] {
+        items.compactMap { if case .record(.incomingEvent(let e)) = $0 { return e } else { return nil } }
+    }
+
+    var friendProfiles: [DeliveryUpdate] {
+        items.filter { if case .friendProfile = $0 { return true } else { return false } }
+    }
+}
+
+// MARK: - Draft 10 outbound helpers (Part E3)
+
+extension Draft10Harness {
+    /// The envelopes the engine wrote, in write order, that open with `key` (own node `me`).
+    func written(openedWith key: CrewKey) async -> [(payload: Data, opened: OpenedEnvelope)] {
+        let cipher = CrewCipher(crewKey: key)
+        var out: [(payload: Data, opened: OpenedEnvelope)] = []
+        for p in await sender.sent {
+            if let o = try? cipher.open(p.payload, fromNode: Self.me) { out.append((p.payload, o)) }
+        }
+        return out
+    }
+
+    /// How many packets the engine has written, whatever key they are sealed with.
+    func writeCount() async -> Int { await sender.sent.count }
+
+    /// The record as the engine holds it.
+    func record(_ msgId: UInt64) async -> OutboundMessage? { await engine.message(msgId: msgId) }
+
+    /// The node took the packet written as `packetId` (`QueueStatus` res 0).
+    func handed(_ packetId: UInt32) async {
+        await sender.emit(.handedToNode, packetId: packetId)
+        await quiet()
+    }
+
+    /// The node refused the packet written as `packetId` (`QueueStatus` res not 0).
+    func refused(_ packetId: UInt32) async {
+        await sender.emit(.rejectedByNode(code: 1), packetId: packetId)
+        await quiet()
+    }
+
+    /// Lets the loops take a sender event and park again before the clock moves (as `parked` does, with
+    /// a few real milliseconds so a loaded host cannot register its timer against a moved clock).
+    func quiet() async {
+        try? await Task.sleep(nanoseconds: 3_000_000)
+        await settle()
     }
 }

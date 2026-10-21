@@ -6,16 +6,25 @@ public struct MeshClientStorage: Sendable {
     public var pairing: any PairingStateStore
     /// Shared by every pairing's executor, so a node marked by one pairing stays marked for the next.
     public var marks: any NodeMarkStore
-    /// The delivery file of one crew, by its key id (for example `delivery-%08x.json`).
+    /// The delivery file of one crew, by its key id (for example `delivery-%08x.json`). Draft 9
+    /// (legacy) mode, and where a Draft 10 client finds a file to migrate.
     public var deliveryURL: @Sendable (UInt32) -> URL
+    /// Draft 10 mode (decision 4a): the one delivery file of the client, whatever crews and keys it
+    /// holds. nil falls back to `deliveryURL(0)`, so a host that has not set it still works.
+    public var deliveryFileURL: (@Sendable () -> URL)?
 
     public init(
-        pairing: any PairingStateStore, marks: any NodeMarkStore, deliveryURL: @escaping @Sendable (UInt32) -> URL
+        pairing: any PairingStateStore, marks: any NodeMarkStore, deliveryURL: @escaping @Sendable (UInt32) -> URL,
+        deliveryFileURL: (@Sendable () -> URL)? = nil
     ) {
         self.pairing = pairing
         self.marks = marks
         self.deliveryURL = deliveryURL
+        self.deliveryFileURL = deliveryFileURL
     }
+
+    /// Where a Draft 10 client's single delivery file is.
+    var keyedDeliveryURL: URL { deliveryFileURL?() ?? deliveryURL(0) }
 }
 
 public struct MeshClientConfig: Sendable, Equatable {
@@ -35,6 +44,59 @@ public enum MeshClientError: Error, Sendable, Equatable {
     case stopped
     /// No crew is set (or no node is paired), so there is no engine to seal with.
     case noCrew
+}
+
+/// Why a key call on `MeshClient` was refused before it reached the keyring (the keyring's own
+/// refusals are `KeyringError`). Nothing changed.
+public enum MeshClientKeyError: Error, Sendable, Equatable {
+    /// The client was not started with `start(crew:keyring:registry:)` (Draft 9 legacy mode), or
+    /// was stopped: it holds no keyring.
+    case unavailable
+    /// `setOwnIdentity` with another key while one is held. Rotating the own key is not supported
+    /// in this phase (spec 12, 13.5 rotation).
+    case ownKeyAlreadySet
+    /// `setOwnIdentity` with another uid while friends' keys are held: a new account starts from a
+    /// new keyring.
+    case ownUidLocked
+}
+
+/// What a host may show about its keys: no key bytes, only ids and flags (`.keysChanged`).
+public struct KeyringSummary: Sendable, Equatable {
+    public struct Friend: Sendable, Equatable {
+        public var uid: String
+        public var keyId: UInt32
+        /// False for a key stored from a scanned invite until the host confirms it (spec 16.1).
+        public var verified: Bool
+
+        public init(uid: String, keyId: UInt32, verified: Bool) {
+            self.uid = uid
+            self.keyId = keyId
+            self.verified = verified
+        }
+    }
+
+    public var ownUid: String
+    /// The own personal key's id, nil until the app made one.
+    public var ownKeyId: UInt32?
+    /// By uid bytes.
+    public var friends: [Friend]
+    public var crewKeyIds: [UInt32]
+
+    public init(ownUid: String = "", ownKeyId: UInt32? = nil, friends: [Friend] = [], crewKeyIds: [UInt32] = []) {
+        self.ownUid = ownUid
+        self.ownKeyId = ownKeyId
+        self.friends = friends
+        self.crewKeyIds = crewKeyIds
+    }
+
+    public init(_ keyring: Keyring) {
+        self.init(
+            ownUid: keyring.ownUid, ownKeyId: keyring.ownKey?.keyId,
+            friends: keyring.personalKeys.filter { !$0.isOwn }.map {
+                Friend(uid: $0.owner, keyId: $0.keyId, verified: $0.verified)
+            },
+            crewKeyIds: keyring.crewKeys.map(\.keyId))
+    }
 }
 
 /// The link as a host shows it. A retry after a lost link reads as reconnecting, even while it is
@@ -153,4 +215,7 @@ public enum MeshClientEvent: Sendable {
     case delivery(DeliveryUpdate, crewEpoch: Int)
     case nodeConfig(NodeConfigStatus)
     case connectGuard(NodeConfigGuardEvent, crewEpoch: Int)
+    /// Draft 10: the client's keys changed (a friend added, confirmed, removed, the own key or a crew
+    /// key set ...), and once at `start(crew:keyring:registry:)`. Ids and flags only, never key bytes.
+    case keysChanged(KeyringSummary)
 }

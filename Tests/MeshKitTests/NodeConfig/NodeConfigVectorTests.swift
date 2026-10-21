@@ -101,18 +101,20 @@ final class NodeConfigVectorTests: XCTestCase {
             let (state, packet, expected) = try Self.sendGateCase(c)
             if packet.nodeRestarting { restarting += 1 }
             let refusal = state.sendRefusal(
-                crew: CrewChannelIdentity(crewKey: try Self.key(c)), portNum: packet.portNum, target: packet.target,
+                gate: ResolvedSendGate(try Self.gateIdentity(c)), portNum: packet.portNum, target: packet.target,
                 channel: packet.channel, nodeRestarting: packet.nodeRestarting)
             XCTAssertEqual(refusal.map { "\($0)" }, expected, name)
-            // A client with no crew is not gated: only the direct-packet rule (and a restarting node) can refuse.
+            // A client with no key is not gated: only the direct-packet rule (and a restarting node) can refuse.
             let ungated = state.sendRefusal(
-                crew: nil, portNum: packet.portNum, target: packet.target, channel: packet.channel,
+                gate: .none, portNum: packet.portNum, target: packet.target, channel: packet.channel,
                 nodeRestarting: packet.nodeRestarting)
             let direct = packet.target == .other && state.mayHaveExtraChannels
             XCTAssertEqual(
                 ungated.map { "\($0)" }, direct ? "extraChannelEnabled" : packet.nodeRestarting ? "nodeRestarting" : nil, name)
         }
         XCTAssertGreaterThan(restarting, 0, "the vectors predate spec Draft 7 (node_restarting)")
+        XCTAssertGreaterThan(cases.filter { $0["crew_key"].map { Self.same($0, .null) } ?? false }.count, 0,
+                             "the vectors predate spec Draft 10 (crew_key null)")
     }
 
     /// The same cases through a real `Session` over `MockNode`: a refused packet never
@@ -129,7 +131,7 @@ final class NodeConfigVectorTests: XCTestCase {
             let rig = await SessionRig.make()
             rig.node.emulatesAdmin = true
             rig.node.firmware = MockFirmware(state: state)
-            await rig.session.requireCrew(try Self.key(c))
+            await rig.session.requireGate(try Self.gateIdentity(c))
             await rig.startAndWaitReady()
             if packet.nodeRestarting { await rig.session.holdSends(node: Fixtures.ownNodeNum) }
             let to: UInt32
@@ -519,6 +521,12 @@ final class NodeConfigVectorTests: XCTestCase {
 
     static func key(_ c: [String: J]) throws -> CrewKey {
         try CrewKey(bytes: hex(try string(c, "crew_key")))
+    }
+
+    /// The send gate's key: `crew_key` null is a client that holds crew keys but no personal key of its own.
+    static func gateIdentity(_ c: [String: J]) throws -> SendGateIdentity {
+        if case .null? = c["crew_key"] { return .crewKeysOnly }
+        return .ownPersonal(try key(c))
     }
 
     static func options(_ c: [String: J]) throws -> NodeConfigOptions {

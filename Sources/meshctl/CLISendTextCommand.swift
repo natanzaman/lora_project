@@ -46,6 +46,10 @@ enum CLISendTextCommand {
         "the node is not configured for this crew (channel 0 is not the crew channel); nothing was sent. "
         + "Run configure-node first"
 
+    /// The state `sent` (Draft 10, an event to all friends): on air, but nobody receipts it.
+    static let sentNotDeliveredMessage =
+        "it was sent, but a message to all friends draws no receipt, so it is not confirmed delivered"
+
     /// A message for a text that can never be sent (usage error), nil when it is fine.
     /// Checked before any port is looked at. A text of 220 to 233 bytes to one node is
     /// left to `Session.send`: it fits only when that node is our own (spec 6.3).
@@ -459,6 +463,10 @@ enum CLISendTextCommand {
             switch final.state {
             case .delivered:
                 delivered += 1
+            case .sent:
+                // Never reached for a crew text (only an event to all friends ends `sent`): a record
+                // that went on air with no receipt to wait for is not "delivered".
+                env.out.err("error: \(prefix)\(Self.sentNotDeliveredMessage)")
             case .failed where final.failure == .tooLarge:
                 failed += 1
                 env.out.err("error: \(prefix)delivery failed (tooLarge): the envelope is over the node's packet size limit, so it was not retried")

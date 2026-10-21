@@ -311,7 +311,10 @@ final class MeshClientCrewEpochTests: XCTestCase {
         XCTAssertEqual(epoch, 0)
         let snapshot = await client.snapshot()
         XCTAssertTrue(snapshot.crewKeyLost)
-        XCTAssertTrue(events.items.contains { if case .crewKeyLost = $0 { return true } else { return false } })
+        // The client yields the event before `start` returns, but the collector reads its stream in a task of
+        // its own: wait for it instead of reading `items` at once (N77: that read raced the collector).
+        let lostSeen = await events.wait { $0.contains { if case .crewKeyLost = $0 { return true } else { return false } } }
+        XCTAssertTrue(lostSeen)
         XCTAssertTrue(events.stampedPairingChanges.isEmpty)
 
         let left = await client.setCrew(nil)

@@ -83,6 +83,7 @@ final class DiagnosticRedactionTests: XCTestCase {
             NodeMarkStoreError.corrupt,
             DeliveryError.invalidText(.malformed), DeliveryError.queueFull, DeliveryError.nonceCollision,
             DeliveryError.storageFailed, DeliveryError.stopped,
+            DeliveryError.noCrewKey, DeliveryError.ambiguousCrew, DeliveryError.noPersonalKey, DeliveryError.wrongAudience,
             PacketSendError.notReady, PacketSendError.payloadTooLarge, PacketSendError.transportFailed(secret),
             PacketSendError.extraChannelEnabled, PacketSendError.notConfiguredForCrew,
             PacketSendError.notCrewChannel, PacketSendError.nodeRestarting,
@@ -119,6 +120,10 @@ final class DiagnosticRedactionTests: XCTestCase {
         XCTAssertEqual(DiagnosticCode(describing: TransportError.writeFailed("x")).rawValue, "transport.write_failed")
         XCTAssertEqual(DiagnosticCode(describing: TransportError.notConnected).rawValue, "transport.not_connected")
         XCTAssertEqual(DiagnosticCode(describing: DeliveryError.queueFull).rawValue, "delivery.queue_full")
+        XCTAssertEqual(DiagnosticCode(describing: DeliveryError.noCrewKey).rawValue, "delivery.no_crew_key")
+        XCTAssertEqual(DiagnosticCode(describing: DeliveryError.ambiguousCrew).rawValue, "delivery.ambiguous_crew")
+        XCTAssertEqual(DiagnosticCode(describing: DeliveryError.noPersonalKey).rawValue, "delivery.no_personal_key")
+        XCTAssertEqual(DiagnosticCode(describing: DeliveryError.wrongAudience).rawValue, "delivery.wrong_audience")
         XCTAssertEqual(DiagnosticCode(describing: PacketSendError.nodeRestarting).rawValue, "send.node_restarting")
         XCTAssertEqual(DiagnosticCode(describing: NodeConfigError.writeRejected(step: "s", code: 1)).rawValue, "node_config.write_rejected")
     }

@@ -430,4 +430,179 @@ final class SendGateTests: XCTestCase {
         let none = await rig.session.crewMatchHolds()
         XCTAssertNil(none)
     }
+
+    // MARK: Draft 10 tri-state (spec 13.5): no key, own personal key, crew keys only
+
+    /// A key that is neither `crewKey` nor related to it: the client's own personal key in these tests.
+    private let personalKey = try! CrewKey(bytes: Data((0..<32).map { UInt8(200 &- $0) }))
+
+    /// Channel 0 is `key`'s channel, PRIMARY.
+    private func channelNode(_ node: MockNode, key: CrewKey) {
+        var fw = node.firmware
+        fw.channels[0] = Channel()
+        NodeConfigStep.apply(
+            NodeConfigChannelWrite(
+                index: 0, role: .primary, name: key.channelName, psk: key.channelPSK, positionPrecision: 32),
+            to: &fw.channels[0])
+        node.firmware = fw
+    }
+
+    private func envelope(_ rig: SessionRig, sealedWith key: CrewKey) async throws -> UInt32 {
+        let sealed = try CrewCipher(crewKey: key).seal(.text(TextMessage(sentAtMs: 1, text: "hi")), fromNode: rig.ownNum)
+        return try await rig.session.send(OutgoingPacket(payload: sealed, to: MeshKit.broadcastNode, channel: 0, wantAck: true))
+    }
+
+    private func directPosition(_ rig: SessionRig) async throws -> UInt32 {
+        try await rig.session.send(OutgoingPacket.positionRequest(to: Fixtures.friendNodeNum))
+    }
+
+    /// No key at all is a tool: not gated, and `crewMatchHolds()` has no answer.
+    func testNoKeyIsNotGated() async throws {
+        let rig = await makeRig(crew: false)
+        await rig.session.requireGate(.none)
+        await rig.startAndWaitReady()
+        _ = try await envelope(rig, sealedWith: crewKey)
+        _ = try await directPosition(rig)
+        let match = await rig.session.crewMatchHolds()
+        XCTAssertNil(match)
+        XCTAssertEqual(rig.node.packetsReceived.count, 2)
+        await rig.stop()
+    }
+
+    /// The own personal key: a node on its channel passes, a factory node is refused.
+    func testOwnPersonalKeyGatesOnThePersonalChannel() async throws {
+        let onChannel = await makeRig(crew: false) { self.channelNode($0, key: self.personalKey) }
+        await onChannel.session.requireGate(.ownPersonal(personalKey))
+        await onChannel.startAndWaitReady()
+        let holds = await onChannel.session.crewMatchHolds()
+        XCTAssertEqual(holds, true)
+        _ = try await envelope(onChannel, sealedWith: personalKey)
+        await onChannel.stop()
+
+        let factory = await makeRig(crew: false)
+        await factory.session.requireGate(.ownPersonal(personalKey))
+        await factory.startAndWaitReady()
+        let noMatch = await factory.session.crewMatchHolds()
+        XCTAssertEqual(noMatch, false)
+        let error = await sessionThrownError { try await self.envelope(factory, sealedWith: self.personalKey) }
+        XCTAssertEqual(error as? PacketSendError, .notConfiguredForCrew)
+        XCTAssertEqual(factory.node.packetsReceived.count, 0)
+        await factory.stop()
+    }
+
+    /// A crew key and no personal key: the match never holds, even on a node whose channel 0 is that
+    /// crew's PRIMARY channel (a crew key never configures a node) and even on a factory node. The
+    /// gate's exemptions stay: admin to the own node and a broadcast of another port.
+    func testCrewKeysOnlyNeverMatches() async throws {
+        for configure in [{ (n: MockNode) in self.crewNode(n) }, { (_: MockNode) in }] {
+            let rig = await makeRig(crew: false, configure)
+            await rig.session.requireGate(.crewKeysOnly)
+            await rig.startAndWaitReady()
+            let holds = await rig.session.crewMatchHolds()
+            XCTAssertEqual(holds, false)
+            let broadcast = await sessionThrownError { try await self.envelope(rig, sealedWith: self.crewKey) }
+            XCTAssertEqual(broadcast as? PacketSendError, .notConfiguredForCrew)
+            let direct = await sessionThrownError { try await self.directPosition(rig) }
+            XCTAssertEqual(direct as? PacketSendError, .notConfiguredForCrew)
+            let refusal = await rig.session.sendRefusal(for: OutgoingPacket(payload: Data([1])))
+            XCTAssertEqual(refusal, .notConfiguredForCrew)
+            XCTAssertEqual(rig.node.packetsReceived.count, 0, "nothing reached the node")
+            _ = try await rig.session.send(OutgoingPacket(
+                portNum: Int(PortNum.textMessageApp.rawValue), payload: Data("help".utf8), to: MeshKit.broadcastNode, channel: 1))
+            _ = try await rig.session.send(adminPacket(.disableChannel(5), rig: rig))
+            XCTAssertEqual(rig.node.packetsReceived.count, 2, "the exempt packets still go")
+            await rig.stop()
+        }
+    }
+
+    /// Before the first handshake there is no dump, and a crew-keys-only client is still refused.
+    func testCrewKeysOnlyRefusesBeforeAnyDump() async throws {
+        let rig = await makeRig(crew: false)
+        await rig.session.requireGate(.crewKeysOnly)
+        let refusal = await rig.session.sendRefusal(for: OutgoingPacket(payload: Data([1])))
+        XCTAssertEqual(refusal, .notConfiguredForCrew)
+        let holds = await rig.session.crewMatchHolds()
+        XCTAssertEqual(holds, false)
+        await rig.stop()
+    }
+
+    /// Spec 13.5 (Draft 10), P40/P42: the match is the own personal key's for every packet, whichever key
+    /// sealed it. A crew-sealed envelope goes out on the personal channel; one on a node that only has the
+    /// crew's channel is refused (the crew key does not open the gate).
+    func testACrewSealedPacketIsGatedByTheOwnPersonalKey() async throws {
+        let rig = await makeRig(crew: false) { self.channelNode($0, key: self.personalKey) }
+        await rig.session.requireGate(.ownPersonal(personalKey))
+        await rig.startAndWaitReady()
+        _ = try await envelope(rig, sealedWith: crewKey)
+        XCTAssertEqual(rig.node.packetsReceived.count, 1, "P40/P42: crew envelope on the personal channel")
+        await rig.stop()
+
+        let crewChannel = await makeRig(crew: false) { self.crewNode($0) }
+        await crewChannel.session.requireGate(.ownPersonal(personalKey))
+        await crewChannel.startAndWaitReady()
+        let error = await sessionThrownError { try await self.envelope(crewChannel, sealedWith: self.crewKey) }
+        XCTAssertEqual(error as? PacketSendError, .notConfiguredForCrew)
+        let holds = await crewChannel.session.crewMatchHolds()
+        XCTAssertEqual(holds, false)
+        XCTAssertEqual(crewChannel.node.packetsReceived.count, 0)
+        await crewChannel.stop()
+    }
+
+    /// The identity can change while connected: a crew-keys-only client that gets its personal key writes.
+    func testGainingThePersonalKeyOpensTheGate() async throws {
+        let rig = await makeRig(crew: false) { self.channelNode($0, key: self.personalKey) }
+        await rig.session.requireGate(.crewKeysOnly)
+        await rig.startAndWaitReady()
+        let before = await sessionThrownError { try await self.envelope(rig, sealedWith: self.crewKey) }
+        XCTAssertEqual(before as? PacketSendError, .notConfiguredForCrew)
+        await rig.session.requireGate(.ownPersonal(personalKey))
+        _ = try await envelope(rig, sealedWith: crewKey)
+        XCTAssertEqual(rig.node.packetsReceived.count, 1)
+        await rig.stop()
+    }
+
+    /// `requireCrew` is the Draft 9 spelling: a key is `.ownPersonal`, nil is `.none`.
+    func testRequireCrewForwardsToTheGate() async throws {
+        let rig = await makeRig(crew: false) { self.channelNode($0, key: self.personalKey) }
+        await rig.startAndWaitReady()
+        await rig.session.requireCrew(personalKey)
+        let matching = await rig.session.crewMatchHolds()
+        XCTAssertEqual(matching, true)
+        await rig.session.requireCrew(crewKey)
+        let other = await rig.session.crewMatchHolds()
+        XCTAssertEqual(other, false)
+        await rig.session.requireCrew(nil)
+        let none = await rig.session.crewMatchHolds()
+        XCTAssertNil(none)
+        await rig.session.requireGate(.crewKeysOnly)
+        await rig.session.requireCrew(nil)
+        let reset = await rig.session.crewMatchHolds()
+        XCTAssertNil(reset, "requireCrew(nil) is .none, not a no-op")
+        await rig.stop()
+    }
+
+    /// The identity never prints a key.
+    func testGateIdentityDescriptionsAreRedacted() {
+        for identity in [SendGateIdentity.ownPersonal(personalKey), .none, .crewKeysOnly] {
+            let text = "\(identity) \(String(reflecting: identity))"
+            XCTAssertFalse(text.contains(personalKey.channelName), text)
+            XCTAssertFalse(text.contains("c8c7"), text)
+        }
+        XCTAssertTrue("\(SendGateIdentity.ownPersonal(personalKey))".contains("redacted"))
+    }
+
+    /// P44: the engine hands the node a decoded packet only. `OutgoingPacket` has no encrypted variant,
+    /// and what reaches the node carries `Data` (the client never writes `MeshPacket.encrypted`).
+    func testOutgoingPacketsAreDecodedNeverEncrypted() async throws {
+        let labels = Mirror(reflecting: OutgoingPacket(payload: Data())).children.compactMap(\.label)
+        XCTAssertFalse(labels.contains { $0.lowercased().contains("encrypted") }, "\(labels)")
+        let rig = await makeRig(crew: false) { self.channelNode($0, key: self.personalKey) }
+        await rig.session.requireGate(.ownPersonal(personalKey))
+        await rig.startAndWaitReady()
+        _ = try await envelope(rig, sealedWith: crewKey)
+        let packet = try XCTUnwrap(rig.node.packetsReceived.first)
+        guard case .decoded(let data)? = packet.payloadVariant else { return XCTFail("not decoded: \(packet)") }
+        XCTAssertEqual(Int(data.portnum.rawValue), MeshKit.privateAppPort)
+        await rig.stop()
+    }
 }

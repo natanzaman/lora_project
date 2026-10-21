@@ -34,6 +34,7 @@ final class FailureExplainerTests: XCTestCase {
             .notConfiguredForCrew, .notCrewChannel, .nodeRestarting,
         ]
         errors += [DeliveryError.queueFull, .nonceCollision, .storageFailed, .stopped, .invalidText(.payloadTooLarge), .invalidText(.malformedBody)]
+        errors += [DeliveryError.noCrewKey, .ambiguousCrew, .noPersonalKey, .wrongAudience]
         errors += [CrewInviteError.badScheme, .malformed, .missingField, .unsupportedVersion, .badKey, .keyIdMismatch, .badName]
         errors += [AppSecretsError.corrupt, AppStateError.newerVersion(2), CancellationError()]
         errors += [NodeMarkStoreError.corrupt, NodeConfigError.writeFailed(step: NodeConfigExecutor.markStoreStep, reason: "disk")]
@@ -186,5 +187,17 @@ final class FailureExplainerTests: XCTestCase {
             differs: [sentinel, "x"], remaining: [sentinel, "x"])))
         XCTAssertFalse(everything(differing).contains(sentinel))
         XCTAssertTrue(differing.detail.contains("2 settings still differ"))
+    }
+
+    /// Draft 10: each new delivery error has its own plain explanation.
+    func testTheDraft10DeliveryErrorsHaveOwnTextsThatDoNotLeakTheirName() {
+        let errors: [DeliveryError] = [.noCrewKey, .ambiguousCrew, .noPersonalKey, .wrongAudience]
+        let titles = errors.map { FailureExplainer.explain($0).title }
+        XCTAssertEqual(Set(titles).count, 4, "\(titles)")
+        for (error, title) in zip(errors, titles) {
+            XCTAssertNotEqual(title, FailureExplainer.explain(DeliveryError.stopped).title, "\(error)")
+            XCTAssertFalse(everything(FailureExplainer.explain(error)).contains("DeliveryError"), "\(error)")
+        }
+        XCTAssertTrue(FailureExplainer.explain(DeliveryError.noPersonalKey).detail.contains("personal key"))
     }
 }

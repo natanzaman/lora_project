@@ -26218,6 +26218,3625 @@
    },
    "node_restarting": true,
    "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__envelope_broadcast_ch0",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__envelope_broadcast_ch0__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__envelope_broadcast_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__envelope_broadcast_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_direct",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_direct__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_to_own_node",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_to_own_node__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__position_request_direct",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 3,
+    "to": "other",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__position_request_direct__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 3,
+    "to": "other",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__text_direct",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "other",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__text_direct__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "other",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__sos_text_broadcast_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_crew_node__sos_text_broadcast_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_crew_node__admin_to_own_node",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 6,
+    "to": "own",
+    "channel": 0
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_crew_node__admin_to_own_node__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 6,
+    "to": "own",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_to_own_node_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 1
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_to_own_node_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_direct_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 1
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_direct_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__envelope_broadcast_ch2",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 2
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__envelope_broadcast_ch2__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 2
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_to_own_node_ch2",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 2
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_to_own_node_ch2__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 2
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_direct_ch2",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 2
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_direct_ch2__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 2
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__envelope_broadcast_ch7",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 7
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__envelope_broadcast_ch7__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 7
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_to_own_node_ch7",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 7
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_to_own_node_ch7__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 7
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_direct_ch7",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 7
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__private_app_direct_ch7__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 7
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__position_broadcast_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 3,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_crew_node__position_broadcast_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 3,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_crew_node__admin_to_own_node_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 6,
+    "to": "own",
+    "channel": 1
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_crew_node__admin_to_own_node_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 6,
+    "to": "own",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_crew_node__text_direct_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "other",
+    "channel": 1
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__text_direct_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "other",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node__portnum_255_broadcast_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 255,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_crew_node__portnum_255_broadcast_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 255,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_crew_node__portnum_257_broadcast_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 257,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_crew_node__portnum_257_broadcast_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 257,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_factory_node__envelope_broadcast_ch0",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_factory_node__envelope_broadcast_ch0__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_factory_node__private_app_direct",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_factory_node__private_app_direct__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_factory_node__private_app_to_own_node",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_factory_node__private_app_to_own_node__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "own",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_factory_node__admin_to_own_node",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 6,
+    "to": "own",
+    "channel": 0
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_factory_node__admin_to_own_node__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 6,
+    "to": "own",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_factory_node__sos_text_broadcast_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_factory_node__sos_text_broadcast_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_factory_node__text_direct",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "other",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_factory_node__text_direct__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 13
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "other",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__envelope_broadcast_ch0",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__envelope_broadcast_ch0__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__envelope_broadcast_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__envelope_broadcast_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__private_app_direct",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__private_app_direct__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "other",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__position_request_direct",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 3,
+    "to": "other",
+    "channel": 0
+   },
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__position_request_direct__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 3,
+    "to": "other",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "notConfiguredForCrew"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__admin_to_own_node",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 6,
+    "to": "own",
+    "channel": 0
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__admin_to_own_node__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 6,
+    "to": "own",
+    "channel": 0
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__sos_text_broadcast_ch1",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_crew_node_with_sos_channel__sos_text_broadcast_ch1__restarting",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "SECONDARY",
+      "name": "LongFast",
+      "psk": "01",
+      "has_module_settings": true,
+      "position_precision": 0,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 1,
+    "to": "broadcast",
+    "channel": 1
+   },
+   "node_restarting": true,
+   "refusal": "nodeRestarting"
+  },
+  {
+   "name": "no_personal_key_crew_node__admin_to_own_node__restarting_false",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 6,
+    "to": "own",
+    "channel": 0
+   },
+   "node_restarting": false,
+   "refusal": null
+  },
+  {
+   "name": "no_personal_key_crew_node__envelope_broadcast_ch0__restarting_false",
+   "crew_key": null,
+   "node": {
+    "channels": [
+     {
+      "index": 0,
+      "role": "PRIMARY",
+      "name": "fm4febea63",
+      "psk": "cb902a2b658ddaf6ee0521c80230213ca910ebd6d96ce9c7a6121eb77ee00b09",
+      "has_module_settings": true,
+      "position_precision": 32,
+      "uplink_enabled": false,
+      "downlink_enabled": false
+     },
+     {
+      "index": 1,
+      "role": "DISABLED"
+     },
+     {
+      "index": 2,
+      "role": "DISABLED"
+     },
+     {
+      "index": 3,
+      "role": "DISABLED"
+     },
+     {
+      "index": 4,
+      "role": "DISABLED"
+     },
+     {
+      "index": 5,
+      "role": "DISABLED"
+     },
+     {
+      "index": 6,
+      "role": "DISABLED"
+     },
+     {
+      "index": 7,
+      "role": "DISABLED"
+     }
+    ]
+   },
+   "packet": {
+    "portnum": 256,
+    "to": "broadcast",
+    "channel": 0
+   },
+   "node_restarting": false,
+   "refusal": "notConfiguredForCrew"
   }
  ],
  "commit_outcome": [

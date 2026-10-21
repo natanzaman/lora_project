@@ -89,6 +89,9 @@ struct WatchOptions: Equatable {
     var readAfterSeconds: Double?
     /// Crew mode, development only.
     var receiptKnobs = CLIReceiptKnobs()
+    /// Draft 10: the operator's own personal key, friends' keys and the node registry. Set: the
+    /// session attributes received packets (spec 15.4, 16.3) and `watch` prints whose they are.
+    var personal: CLIPersonalKeys?
 }
 
 struct RecordOptions: Equatable {
@@ -211,9 +214,12 @@ enum CLIArguments {
             return try parseSendText(rest, warnings: &warnings)
         case "watch":
             let parsed = try scan(
-                rest, values: connectionValues + ["--crew", "--crew-file", "--state-dir", "--duration", "--read-after"]
-                    + receiptKnobValues,
-                bools: ["--json", "--debug"] + receiptKnobBools)
+                rest,
+                values: connectionValues + [
+                    "--crew", "--crew-file", "--state-dir", "--duration", "--read-after", "--key-file", "--friend-file",
+                    "--registry-file",
+                ] + receiptKnobValues,
+                bools: ["--json", "--debug"] + receiptKnobBools, repeatable: ["--friend-file"])
             warnIfCrewFlag(parsed, &warnings)
             if parsed.help { return .help }
             try noPositionals(parsed, command: first)
@@ -221,7 +227,13 @@ enum CLIArguments {
             o.connection = try connection(parsed)
             o.json = parsed.bools.contains("--json")
             o.debug = parsed.bools.contains("--debug")
+            if parsed.values["--crew-file"] == "-", parsed.values["--key-file"] == "-" {
+                throw CLIUsageError("--crew-file - and --key-file - cannot both read stdin")
+            }
             o.crew = try crew(parsed)
+            o.personal = try CLIKeyFiles.load(
+                keyFile: parsed.values["--key-file"], friendFiles: parsed.repeated["--friend-file"] ?? [],
+                registryFile: parsed.values["--registry-file"])
             o.receiptKnobs = try receiptKnobs(parsed, crew: o.crew, warnings: &warnings)
             o.stateDir = parsed.values["--state-dir"]
             if o.stateDir != nil, o.crew == nil { throw CLIUsageError("--state-dir needs --crew-file") }
@@ -429,11 +441,15 @@ enum CLIArguments {
     private struct Scanned {
         var positionals: [String] = []
         var values: [String: String] = [:]
+        /// Every occurrence, in order, of the flags listed as `repeatable`.
+        var repeated: [String: [String]] = [:]
         var bools: Set<String> = []
         var help = false
     }
 
-    private static func scan(_ args: [String], values: [String], bools: [String]) throws -> Scanned {
+    private static func scan(
+        _ args: [String], values: [String], bools: [String], repeatable: [String] = []
+    ) throws -> Scanned {
         var out = Scanned()
         var i = 0
         var flagsEnded = false
@@ -462,12 +478,18 @@ enum CLIArguments {
                 inline = String(arg[arg.index(after: eq)...])
             }
             if values.contains(name) {
+                let value: String
                 if let inline {
-                    out.values[name] = inline
+                    value = inline
                 } else {
                     guard i < args.count else { throw CLIUsageError("flag \(name) needs a value") }
-                    out.values[name] = args[i]
+                    value = args[i]
                     i += 1
+                }
+                if repeatable.contains(name) {
+                    out.repeated[name, default: []].append(value)
+                } else {
+                    out.values[name] = value
                 }
             } else if bools.contains(name) {
                 guard inline == nil else { throw CLIUsageError("flag \(name) takes no value") }
@@ -703,6 +725,14 @@ enum CLIUsage {
             --debug                    Also print the node's debug log text.
             --crew-file PATH|-         Act as a crew peer: decrypt texts, send receipts.
             --state-dir DIR            Crew mode: delivery state directory.
+            --key-file PATH|-          Draft 10: your own friend invite (festymesh://friend?...), read from
+                                       a file or stdin. Packets from friends' nodes are decrypted and
+                                       attributed to the person whose key opened them (spec 15, 16.3);
+                                       a packet from a node not in the registry is dropped, and the
+                                       drop counts are printed at exit.
+            --friend-file PATH         A friend's invite, one per file; repeat the option (needs --key-file).
+            --registry-file PATH       JSON [{"uid": "...", "nodeNum": N}]: which node belongs to which
+                                       person (needs --key-file).
             --duration SECONDS         Stop after this long.
             --read-after SECONDS       Crew mode: mark each accepted text read this long after it
                                        arrived (0: at once) and send the read receipt (default: never).

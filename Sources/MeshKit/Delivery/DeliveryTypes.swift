@@ -5,9 +5,12 @@ import Foundation
 /// `failed` record that later gets a receipt becomes `delivered`.
 public enum DeliveryState: String, Sendable, Codable, Equatable {
     case queued, handedToNode, heardOnMesh, delivered, failed
+    /// Draft 10, an event to all friends only: its second copy went to the node. Says only that
+    /// it went on air, never that anyone received it (spec 11, Draft 10); finished like `delivered`.
+    case sent
 
-    /// `delivered` and `failed` end retries (a receipt can still upgrade `failed`).
-    public var isTerminal: Bool { self == .delivered || self == .failed }
+    /// `delivered`, `sent` and `failed` end retries (a receipt can still upgrade `failed`).
+    public var isTerminal: Bool { self == .delivered || self == .failed || self == .sent }
 
     /// Order used to keep results from regressing the state.
     var rank: Int {
@@ -15,7 +18,7 @@ public enum DeliveryState: String, Sendable, Codable, Equatable {
         case .queued: return 0
         case .handedToNode: return 1
         case .heardOnMesh: return 2
-        case .delivered, .failed: return 3
+        case .delivered, .failed, .sent: return 3
         }
     }
 }
@@ -42,6 +45,39 @@ public enum DeliveryFailure: String, Sendable, Codable, Equatable {
     /// An event only: a newer status event on the same `ref` was queued before it finished, so it
     /// is never written again (spec 11, Superseding). A later receipt still delivers it.
     case superseded
+}
+
+/// Who a message goes to (spec 16.2): every friend (sealed with our personal key) or one crew
+/// (sealed with its crew key). Fixed with the record.
+public enum DeliveryAudience: Sendable, Codable, Equatable, Hashable {
+    case friends
+    case crew(keyId: UInt32)
+
+    private enum CodingKeys: String, CodingKey { case kind, keyId }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "friends" where !c.contains(.keyId):
+            self = .friends
+        case "crew":
+            self = .crew(keyId: try c.decode(UInt32.self, forKey: .keyId))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: c, debugDescription: "unknown or malformed audience")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .friends:
+            try c.encode("friends", forKey: .kind)
+        case .crew(let keyId):
+            try c.encode("crew", forKey: .kind)
+            try c.encode(keyId, forKey: .keyId)
+        }
+    }
 }
 
 /// What one crew member did with one of our texts, in our clock (spec 11, "Sender side").
@@ -91,6 +127,9 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
     public var handedAtMs: Int64?
     /// The first time it was heard on the mesh. Set once, never cleared.
     public var heardAtMs: Int64?
+    /// Who it was sealed for (spec 16.2). A file from before version 5 has none: it decodes as
+    /// `.crew(keyId: 0)`, a placeholder `DeliverySnapshot.migrated(legacyCrewKeyId:)` replaces.
+    public var audience: DeliveryAudience
 
     // Persisted internals the engine needs to resume.
     /// The 12-byte envelope nonce; `msgId` is its first 8 bytes.
@@ -105,7 +144,7 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         deliveredTo: [UInt32] = [], updatedAtMs: Int64 = 0,
         nonce: Data = Data(), sealedFromNode: UInt32? = nil, rejectCount: Int = 0,
         replyTo: Receipt? = nil, recipients: [RecipientStatus] = [],
-        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil
+        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil, audience: DeliveryAudience = .crew(keyId: 0)
     ) {
         self.msgId = msgId
         self.payload = payload
@@ -123,6 +162,7 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         self.recipients = recipients
         self.handedAtMs = handedAtMs
         self.heardAtMs = heardAtMs
+        self.audience = audience
     }
 
     /// A text record (`payload` `.text(text)`).
@@ -132,14 +172,14 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         deliveredTo: [UInt32] = [], updatedAtMs: Int64 = 0,
         nonce: Data = Data(), sealedFromNode: UInt32? = nil, rejectCount: Int = 0,
         replyTo: Receipt? = nil, recipients: [RecipientStatus] = [],
-        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil
+        handedAtMs: Int64? = nil, heardAtMs: Int64? = nil, audience: DeliveryAudience = .crew(keyId: 0)
     ) {
         self.init(
             msgId: msgId, payload: .text(text), sentAtMs: sentAtMs, state: state, attempts: attempts,
             nextAttemptAtMs: nextAttemptAtMs, failure: failure, deliveredTo: deliveredTo,
             updatedAtMs: updatedAtMs, nonce: nonce, sealedFromNode: sealedFromNode,
             rejectCount: rejectCount, replyTo: replyTo, recipients: recipients,
-            handedAtMs: handedAtMs, heardAtMs: heardAtMs)
+            handedAtMs: handedAtMs, heardAtMs: heardAtMs, audience: audience)
     }
 
     /// The text; empty for an event.
@@ -159,7 +199,7 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case msgId, payload, sentAtMs, state, attempts, nextAttemptAtMs, failure, deliveredTo, updatedAtMs
-        case nonce, sealedFromNode, rejectCount, replyTo, recipients, handedAtMs, heardAtMs
+        case nonce, sealedFromNode, rejectCount, replyTo, recipients, handedAtMs, heardAtMs, audience
         /// Version 1 to 3 records only (top-level, in place of `payload`).
         case text, event
     }
@@ -211,9 +251,10 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         recipients = try c.decodeIfPresent([RecipientStatus].self, forKey: .recipients) ?? []
         handedAtMs = try c.decodeIfPresent(Int64.self, forKey: .handedAtMs)
         heardAtMs = try c.decodeIfPresent(Int64.self, forKey: .heardAtMs)
+        audience = try c.decodeIfPresent(DeliveryAudience.self, forKey: .audience) ?? .crew(keyId: 0)
     }
 
-    /// Writes only the version 4 shape: no top-level `text` or `event`, so a version 3 build fails
+    /// Writes only the version 4+ shape: no top-level `text` or `event`, so a version 3 build fails
     /// to decode the record (and quarantines the file) instead of resealing it as something else.
     /// Nil optionals are omitted, as synthesized Codable did.
     public func encode(to encoder: Encoder) throws {
@@ -242,6 +283,7 @@ public struct OutboundMessage: Sendable, Codable, Equatable {
         try c.encode(recipients, forKey: .recipients)
         try c.encodeIfPresent(handedAtMs, forKey: .handedAtMs)
         try c.encodeIfPresent(heardAtMs, forKey: .heardAtMs)
+        try c.encode(audience, forKey: .audience)
     }
 }
 
@@ -255,10 +297,16 @@ public struct IncomingText: Sendable, Equatable {
     public var hopsAway: Int?
     /// The text this one answers, when it is a reply (not checked against anything we hold).
     public var replyTo: Receipt?
+    /// Draft 10: the person whose personal key carried it (`PacketAttribution`), nil when unknown
+    /// (Draft 9 mode, or no attribution) and for any crew key's own identity.
+    public var ownerUid: String?
+    /// Draft 10: the role of the key that opened the envelope (crew, or personal of its owner).
+    public var key: KeyRole?
 
     public init(
         fromNode: UInt32, msgId: UInt64, text: String, sentAtMs: Int64,
-        receivedAtMs: Int64, hopsAway: Int? = nil, replyTo: Receipt? = nil
+        receivedAtMs: Int64, hopsAway: Int? = nil, replyTo: Receipt? = nil,
+        ownerUid: String? = nil, key: KeyRole? = nil
     ) {
         self.fromNode = fromNode
         self.msgId = msgId
@@ -267,6 +315,8 @@ public struct IncomingText: Sendable, Equatable {
         self.receivedAtMs = receivedAtMs
         self.hopsAway = hopsAway
         self.replyTo = replyTo
+        self.ownerUid = ownerUid
+        self.key = key
     }
 }
 
@@ -279,10 +329,14 @@ public struct IncomingEvent: Sendable, Equatable {
     public var sentAtMs: Int64
     public var receivedAtMs: Int64
     public var hopsAway: Int?
+    /// Draft 10: the person whose personal key carried it, nil when unknown.
+    public var ownerUid: String?
+    /// Draft 10: the role of the key that opened the envelope.
+    public var key: KeyRole?
 
     public init(
         fromNode: UInt32, msgId: UInt64, event: EventMessage, sentAtMs: Int64,
-        receivedAtMs: Int64, hopsAway: Int? = nil
+        receivedAtMs: Int64, hopsAway: Int? = nil, ownerUid: String? = nil, key: KeyRole? = nil
     ) {
         self.fromNode = fromNode
         self.msgId = msgId
@@ -290,6 +344,8 @@ public struct IncomingEvent: Sendable, Equatable {
         self.sentAtMs = sentAtMs
         self.receivedAtMs = receivedAtMs
         self.hopsAway = hopsAway
+        self.ownerUid = ownerUid
+        self.key = key
     }
 }
 
@@ -343,6 +399,10 @@ public enum DeliveryUpdate: Sendable, Equatable {
     /// its receipt and read entries are pending again (0 for those already pending, carried by a later
     /// envelope, or past their 30 min). Every refusal of a tracked envelope gives one.
     case receiptsRequeued(packetId: UInt32, receipts: Int, reads: Int)
+    /// Draft 10: a valid roster announce from a friend's node, sealed with that friend's personal key
+    /// (spec 11, Roster): only the shown display name of `owner` changes (the newest `sentAtMs` per
+    /// node wins); the registry is never changed by it.
+    case friendProfile(owner: String, displayName: String, nodeNum: UInt32, sentAtMs: Int64)
 }
 
 public enum DeliveryError: Error, Sendable, Equatable {
@@ -358,6 +418,14 @@ public enum DeliveryError: Error, Sendable, Equatable {
     case storageFailed
     /// The engine was stopped (its crew left or changed): nothing was queued or saved.
     case stopped
+    /// Draft 10: a crew send (text or crew event) and the client holds no crew key.
+    case noCrewKey
+    /// Draft 10: a crew send without a `keyId` and the client holds more than one crew key.
+    case ambiguousCrew
+    /// Draft 10: a send and the client has no personal key of its own yet (nothing is queued).
+    case noPersonalKey
+    /// Draft 10: the body is not allowed for that audience (spec 16.2), or the named crew key is not held.
+    case wrongAudience
 }
 
 /// Every delivery policy knob (spec section 11 leaves these to the implementation).
@@ -380,6 +448,10 @@ public struct DeliveryConfig: Sendable, Equatable {
     public var eventMaxAgeMs: Int64 = 2 * 3_600_000
     /// Attempts per event (0, 20 and 60 s with no jitter; `noReceipt` at 140 s).
     public var eventMaxAttempts = 3
+    /// An event to all friends is written this many times, then it is `sent` (spec 11, Draft 10).
+    public var friendEventAttempts = 2
+    /// The second copy follows the first after this, times the jitter `J` (`30 s x J`).
+    public var friendEventSecondAttemptMs: Int64 = 30_000
 
     // Retry schedule: delay(n) = min(max, base * factor^(n-1)) * (1 + jitter * (2r - 1))
     public var baseRetryDelayMs: Int64 = 20_000
@@ -399,6 +471,10 @@ public struct DeliveryConfig: Sendable, Equatable {
     public var receiptDebounceMs: Int64 = 3_000
     /// ...but no later than this after the FIRST pending arrival.
     public var receiptMaxDelayMs: Int64 = 10_000
+    /// Draft 10 mode only (replaces `receiptDebounceMs`): the quiet delay is drawn uniformly from
+    /// `receiptQuietMinMs...receiptQuietMaxMs` once per batch (spec 11, Draft 10: 3 to 8 s).
+    public var receiptQuietMinMs: Int64 = 3_000
+    public var receiptQuietMaxMs: Int64 = 8_000
     /// A pending receipt or read is dropped once this long has passed since it was queued, inclusive.
     public var receiptMaxAgeMs: Int64 = 30 * 60_000
     /// Bound on pending receipts held (oldest dropped first).

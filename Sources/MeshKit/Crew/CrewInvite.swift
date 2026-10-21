@@ -35,14 +35,14 @@ public struct CrewInvite: Sendable, Equatable {
 
     public func encoded() throws -> String {
         let name = Array(crewName.utf8)
-        guard Self.nameIsValid(name) else { throw CrewInviteError.badName }
+        guard InviteCoding.nameIsValid(name, maxBytes: Self.maxNameBytes) else { throw CrewInviteError.badName }
 
         var out = "festymesh://join?v=1&id="
-        out += Self.hex8(crewKey.keyId)
+        out += InviteCoding.hex8(crewKey.keyId)
         out += "&k="
-        out += Self.base64URL(crewKey.rawBytes)
+        out += InviteCoding.base64URL(crewKey.rawBytes)
         out += "&n="
-        out += Self.percentEncode(name)
+        out += InviteCoding.percentEncode(name)
         return out
     }
 
@@ -54,17 +54,8 @@ public struct CrewInvite: Sendable, Equatable {
         guard !bytes.contains(UInt8(ascii: "#")) else { throw CrewInviteError.malformed }
 
         // Split the query into name=value items; any structural violation is `malformed`.
-        // Exactly one '=' per item, so a raw '=' in a value (a padded key too) fails here.
-        // Names stay raw bytes: `%76` is an unknown parameter, never `v`.
-        var params: [[UInt8]: [UInt8]] = [:]
-        let query = bytes[Self.prefix.count...]
-        for item in query.split(separator: UInt8(ascii: "&"), omittingEmptySubsequences: false) {
-            guard item.filter({ $0 == UInt8(ascii: "=") }).count == 1,
-                  let eq = item.firstIndex(of: UInt8(ascii: "=")), eq > item.startIndex
-            else { throw CrewInviteError.malformed }
-            let name = Array(item[item.startIndex..<eq])
-            let value = Array(item[item.index(after: eq)...])
-            guard params.updateValue(value, forKey: name) == nil else { throw CrewInviteError.malformed }
+        guard let params = InviteCoding.splitQuery(bytes[Self.prefix.count...]) else {
+            throw CrewInviteError.malformed
         }
 
         guard let v = params[Array("v".utf8)],
@@ -75,34 +66,58 @@ public struct CrewInvite: Sendable, Equatable {
 
         guard v == Array("1".utf8) else { throw CrewInviteError.unsupportedVersion }
 
-        guard let keyBytes = Self.decodeBase64URL(k), keyBytes.count == CrewKey.byteCount,
+        guard let keyBytes = InviteCoding.decodeBase64URL(k), keyBytes.count == CrewKey.byteCount,
               let key = try? CrewKey(bytes: Data(keyBytes))
         else { throw CrewInviteError.badKey }
 
-        guard id.count == 8, let idValue = Self.parseHex(id) else { throw CrewInviteError.malformed }
+        guard id.count == 8, let idValue = InviteCoding.parseHex(id) else { throw CrewInviteError.malformed }
         guard idValue == key.keyId else { throw CrewInviteError.keyIdMismatch }
 
-        guard let nameBytes = Self.percentDecode(n), Self.nameIsValid(nameBytes) else {
-            throw CrewInviteError.badName
-        }
+        guard let nameBytes = InviteCoding.percentDecode(n),
+              InviteCoding.nameIsValid(nameBytes, maxBytes: Self.maxNameBytes)
+        else { throw CrewInviteError.badName }
         // Validity was checked above, so this is the exact decoded string.
         self.init(crewKey: key, crewName: String(decoding: nameBytes, as: UTF8.self))
+    }
+}
+
+/// Encoding and parsing pieces shared by the crew invite (section 8) and the friend
+/// invite (section 8.1). All work on UTF-8 bytes.
+enum InviteCoding {
+    // MARK: Query split
+
+    /// The split step of section 8: every item holds exactly one `=` with a non-empty name,
+    /// and no name repeats. Nil is `malformed`. Names stay raw bytes: `%76` is an unknown
+    /// parameter, never `v`.
+    static func splitQuery(_ query: ArraySlice<UInt8>) -> [[UInt8]: [UInt8]]? {
+        var params: [[UInt8]: [UInt8]] = [:]
+        for item in query.split(separator: UInt8(ascii: "&"), omittingEmptySubsequences: false) {
+            // Exactly one '=' per item, so a raw '=' in a value (a padded key too) fails here.
+            guard item.filter({ $0 == UInt8(ascii: "=") }).count == 1,
+                  let eq = item.firstIndex(of: UInt8(ascii: "=")), eq > item.startIndex
+            else { return nil }
+            let name = Array(item[item.startIndex..<eq])
+            let value = Array(item[item.index(after: eq)...])
+            guard params.updateValue(value, forKey: name) == nil else { return nil }
+        }
+        return params
     }
 
     // MARK: Name rules
 
-    /// 1 to 32 bytes, valid UTF-8, no U+0000..U+001F or U+007F.
-    private static func nameIsValid(_ bytes: [UInt8]) -> Bool {
-        guard (1...maxNameBytes).contains(bytes.count) else { return false }
+    /// 1 to `maxBytes` bytes, valid UTF-8, no U+0000..U+001F or U+007F (the `n` rule of
+    /// section 8; the friend invite's `u` uses it with 64).
+    static func nameIsValid(_ bytes: [UInt8], maxBytes: Int) -> Bool {
+        guard (1...maxBytes).contains(bytes.count) else { return false }
         guard !bytes.contains(where: { $0 < 0x20 || $0 == 0x7F }) else { return false }
         return StrictUTF8.isValid(bytes)
     }
 
     // MARK: Percent encoding
 
-    private static let upperHex = Array("0123456789ABCDEF".utf8)
+    static let upperHex = Array("0123456789ABCDEF".utf8)
 
-    private static func isUnreserved(_ b: UInt8) -> Bool {
+    static func isUnreserved(_ b: UInt8) -> Bool {
         switch b {
         case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"),
              UInt8(ascii: "0")...UInt8(ascii: "9"),
@@ -113,7 +128,7 @@ public struct CrewInvite: Sendable, Equatable {
         }
     }
 
-    private static func percentEncode(_ bytes: [UInt8]) -> String {
+    static func percentEncode(_ bytes: [UInt8]) -> String {
         var out: [UInt8] = []
         for b in bytes {
             if isUnreserved(b) {
@@ -128,7 +143,7 @@ public struct CrewInvite: Sendable, Equatable {
     }
 
     /// `+` stays a literal plus. Returns nil on a bad `%` escape.
-    private static func percentDecode(_ bytes: [UInt8]) -> [UInt8]? {
+    static func percentDecode(_ bytes: [UInt8]) -> [UInt8]? {
         var out: [UInt8] = []
         var i = 0
         while i < bytes.count {
@@ -148,7 +163,7 @@ public struct CrewInvite: Sendable, Equatable {
 
     // MARK: Hex
 
-    private static func hexValue(_ b: UInt8) -> Int? {
+    static func hexValue(_ b: UInt8) -> Int? {
         switch b {
         case UInt8(ascii: "0")...UInt8(ascii: "9"): return Int(b - UInt8(ascii: "0"))
         case UInt8(ascii: "a")...UInt8(ascii: "f"): return Int(b - UInt8(ascii: "a")) + 10
@@ -157,7 +172,7 @@ public struct CrewInvite: Sendable, Equatable {
         }
     }
 
-    private static func parseHex(_ bytes: [UInt8]) -> UInt32? {
+    static func parseHex(_ bytes: [UInt8]) -> UInt32? {
         var v: UInt32 = 0
         for b in bytes {
             guard let h = hexValue(b) else { return nil }
@@ -166,16 +181,16 @@ public struct CrewInvite: Sendable, Equatable {
         return v
     }
 
-    private static func hex8(_ v: UInt32) -> String {
+    static func hex8(_ v: UInt32) -> String {
         let s = String(v, radix: 16, uppercase: false)
         return String(repeating: "0", count: 8 - s.count) + s
     }
 
     // MARK: base64url (RFC 4648 section 5, no padding)
 
-    private static let b64Alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".utf8)
+    static let b64Alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".utf8)
 
-    private static func base64URL(_ data: Data) -> String {
+    static func base64URL(_ data: Data) -> String {
         let bytes = Array(data)
         var out: [UInt8] = []
         var i = 0
@@ -201,7 +216,7 @@ public struct CrewInvite: Sendable, Equatable {
 
     /// Nil for anything outside the alphabet (including `=`, `+`, `/`) or an impossible length.
     /// Trailing bits of the last character are not required to be zero (spec section 8).
-    private static func decodeBase64URL(_ chars: [UInt8]) -> [UInt8]? {
+    static func decodeBase64URL(_ chars: [UInt8]) -> [UInt8]? {
         guard chars.count % 4 != 1 else { return nil }
         var values: [UInt32] = []
         for c in chars {

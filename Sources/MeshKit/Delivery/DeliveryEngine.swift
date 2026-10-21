@@ -11,7 +11,20 @@ import Foundation
 ///
 /// Call `stop()` when done; the loops hold the engine alive until then.
 public actor DeliveryEngine {
-    private let cipher: CrewCipher
+    /// Draft 9 "legacy single-key mode" (decision 2a): the one key, a permissive audience table,
+    /// packets need no attribution, and it is also the gate key. Nil in Draft 10 mode, where the
+    /// `keyring` and `registry` below decide. Deleted with `init(cipher:)` in the cleanup phase.
+    private let legacyCipher: CrewCipher?
+    /// Draft 10 mode: the keys the client holds (spec 16.1) and the host's node registry (16.3). Both
+    /// are replaced as a whole by `updateKeys`. Unused in legacy mode.
+    private var keyring: Keyring
+    private var registry: NodeRegistry
+    /// Ciphers of the held keys, rebuilt from `keyring` (the derivation is not free): crew keys by
+    /// `keyId`, and the own personal key.
+    private var crewCiphers: [UInt32: CrewCipher] = [:]
+    private var ownCipher: CrewCipher?
+    /// The crew key id a version 1 to 4 snapshot belonged to (decision 4a), used once on load.
+    private let legacyCrewKeyId: UInt32?
     private let sender: PacketSender
     private let store: DeliveryStore
     private let clock: MeshClock
@@ -29,13 +42,33 @@ public actor DeliveryEngine {
     private var loadTask: Task<Bool, Never>?
     private var records: [OutboundMessage] = []
     private var pending: [PendingReceipt] = []
+    /// Legacy mode's window. Draft 10 mode saves it empty (the keyed window replaces it).
     private var replayWindow = ReplayWindow()
+    /// Draft 10 mode's window: one for all keys, entries keyed by the opening key (spec 9).
+    private var keyedWindow = KeyedReplayWindow()
+    /// Crew keys removed by `updateKeys` before the store was loaded; their records, pending entries and
+    /// window entries are purged as soon as it is (memory only).
+    private var purgeOnLoad: Set<UInt32> = []
+    /// The newest `sent_at_ms` of a friend's roster announce per node (memory only), so only a newer
+    /// one changes the shown name (spec 11, Draft 10 Roster).
+    private var friendProfileAtMs: [UInt32: Int64] = [:]
+    /// Friends events whose last counted attempt was written, until its `QueueStatus` comes back or
+    /// `flowControlWaitMs` passes without one (memory only): the event is then `sent` (spec 11, Draft 10).
+    private var sentWatches: [UInt64: SentWatch] = [:]
+    private struct SentWatch {
+        var packetId: UInt32
+        var deadlineMs: Int64
+    }
+    /// A write whose `QueueStatus` has not come back within 5 s stops counting (spec 11, Flow control).
+    private static let flowControlWaitMs: Int64 = 5_000
     /// Texts a read entry was already sent for (or deliberately not sent for, being old), newest last.
-    private var readPairs: [Receipt] = []
+    /// Filed per crew key (a pair under two keys is two texts, spec 9 Draft 10); an entry loaded from a
+    /// file has no key (the file stores the pair alone) and matches under every key.
+    private var readPairs: [ReadPair] = []
     private var saveTail: Task<Bool, Never>?
     /// Recent accepted inbound events, newest last (memory only): a receiver MUST NOT send a read
     /// entry for an event (spec 11), so `markRead` on one of these pairs queues nothing.
-    private var inboundEventPairs: [Receipt] = []
+    private var inboundEventPairs: [KeyedPair] = []
     private static let maxInboundEventPairs = 64
 
     // Link and packet bookkeeping (memory only)
@@ -54,8 +87,14 @@ public actor DeliveryEngine {
     /// The `sender.send` task of the attempt being written, per record: superseding an event
     /// cancels it, so a send still waiting for a free node slot writes nothing (spec 11).
     private var inFlightSends: [UInt64: Task<UInt32, Error>] = [:]
-    /// When the last re-receipt per pair was queued; entries older than the interval are pruned.
-    private var reReceiptQueuedAtMs: [PairKey: Int64] = [:]
+    /// When the last re-receipt per pair and crew key was queued; entries older than the interval are pruned.
+    private var reReceiptQueuedAtMs: [KeyedPair: Int64] = [:]
+    /// Pending entries receipt suppression must leave alone (memory only; spec 11 Draft 10): a re-receipt,
+    /// or a first receipt a duplicate of its pair already matched. Pruned with the pending entry.
+    private var unsuppressible: Set<KeyedPair> = []
+    /// Whether the host knows that `holderUid` holds the personal key of `ofUid` (receipt suppression,
+    /// spec 11 Draft 10). Nil, the default: never suppress.
+    private var receiptSuppression: (@Sendable (_ holderUid: String, _ ofUid: String) -> Bool)?
     /// The entries of the receipts envelope that is sealed and being written (memory only). They
     /// stay in `pending` until the write succeeds, so `markRead` must not convert them: the read
     /// would be lost with the envelope that is already on its way (spec 11, Upgrade).
@@ -79,14 +118,19 @@ public actor DeliveryEngine {
     /// The node of the current connection; any change (link loss, another node) starts a new one.
     private var connectionNode: UInt32?
     private var connection = 0
-    /// No receipts envelope is written before this: the hold-off after a refusal (`10 s x J`).
-    private var receiptHoldOffUntilMs: Int64 = 0
-    /// Set by a refusal: when the hold-off ends, every pending entry is flushed at once. Cleared only
-    /// once the hold-off is over and nothing that was pending at its end is left (`flushAllIsDue`), so
-    /// a refusal that restored nothing still ends its hold-off with a flush of what queued meanwhile.
-    private var flushAllAfterHoldOff = false
-    /// `receiptJitterMs` drawn for the current batch, until the queue empties.
-    private var batchJitterMs: Int64?
+    /// No receipts envelope of a crew key is written before its entry here: the hold-off after a refusal
+    /// of one of its envelopes (`10 s x J`), per crew key (spec 11, Draft 10 "Receipts per crew").
+    private var receiptHoldOffUntilMs: [UInt32: Int64] = [:]
+    /// Set by a refusal: when the key's hold-off ends, every pending entry of that key is flushed at once.
+    /// Cleared only once the hold-off is over and nothing that was pending at its end is left
+    /// (`flushAllIsDue`), so a refusal that restored nothing still ends its hold-off with a flush of what
+    /// queued meanwhile.
+    private var flushAllAfterHoldOff: Set<UInt32> = []
+    /// `receiptJitterMs` drawn for the current batch of each crew key, until its queue empties.
+    private var batchJitterMs: [UInt32: Int64] = [:]
+    /// Draft 10 mode: the quiet delay (`receiptQuietMinMs...receiptQuietMaxMs`) drawn for the current
+    /// batch of each crew key, until its queue empties.
+    private var batchQuietMs: [UInt32: Int64] = [:]
     /// The one extra copy of each written envelope (`receiptRepeatAfterMs`), oldest first.
     private var repeats: [ScheduledRepeat] = []
 
@@ -102,6 +146,35 @@ public actor DeliveryEngine {
     private var subscribers: [Int: AsyncStream<DeliveryUpdate>.Continuation] = [:]
     private var nextSubscriberId = 0
 
+    /// Draft 10 engine (decision 1a): one engine per paired node whenever the client holds any key.
+    /// `keyring` and `registry` are replaced as a whole by `updateKeys`. `legacyCrewKeyId` is the crew key
+    /// id a version 1 to 4 snapshot belonged to (decision 4a): such a file is migrated once on load.
+    public init(
+        keyring: Keyring, registry: NodeRegistry, sender: PacketSender, store: DeliveryStore, clock: MeshClock,
+        config: DeliveryConfig = .init(), channelIndex: UInt32 = 0,
+        random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
+        nonceSource: @escaping @Sendable () -> Data = {
+            var rng = SystemRandomNumberGenerator()
+            return Data((0..<12).map { _ in UInt8.random(in: 0...255, using: &rng) })
+        },
+        legacyCrewKeyId: UInt32? = nil
+    ) {
+        self.legacyCipher = nil
+        self.keyring = keyring
+        self.registry = registry
+        self.legacyCrewKeyId = legacyCrewKeyId
+        self.sender = sender
+        self.store = store
+        self.clock = clock
+        self.config = config
+        self.channelIndex = channelIndex
+        self.random = random
+        self.nonceSource = nonceSource
+        (crewCiphers, ownCipher) = Self.ciphers(of: keyring)
+    }
+
+    /// Draft 9 legacy single-key mode (decision 2a): one key, a permissive audience table, no
+    /// attribution needed, the key is also the gate key. Kept as the regression net for D2.
     public init(
         cipher: CrewCipher, sender: PacketSender, store: DeliveryStore, clock: MeshClock,
         config: DeliveryConfig = .init(), channelIndex: UInt32 = 0,
@@ -111,7 +184,10 @@ public actor DeliveryEngine {
             return Data((0..<12).map { _ in UInt8.random(in: 0...255, using: &rng) })
         }
     ) {
-        self.cipher = cipher
+        self.legacyCipher = cipher
+        self.keyring = Keyring(ownUid: "")
+        self.registry = NodeRegistry()
+        self.legacyCrewKeyId = nil
         self.sender = sender
         self.store = store
         self.clock = clock
@@ -121,6 +197,71 @@ public actor DeliveryEngine {
         self.nonceSource = nonceSource
     }
 
+    private static func ciphers(of keyring: Keyring) -> ([UInt32: CrewCipher], CrewCipher?) {
+        (Dictionary(
+            keyring.crewKeys.map { ($0.keyId, CrewCipher(crewKey: $0)) }, uniquingKeysWith: { first, _ in first }),
+         keyring.ownKey.map { CrewCipher(crewKey: $0) })
+    }
+
+    /// The cipher a record of `audience` is sealed with (spec 16.2): the legacy key; our personal key
+    /// for friends; the named crew key. Nil when that key is not held.
+    private func sealingCipher(for audience: DeliveryAudience) -> CrewCipher? {
+        if let legacyCipher { return legacyCipher }
+        switch audience {
+        case .friends: return ownCipher
+        case .crew(let keyId): return crewCiphers[keyId]
+        }
+    }
+
+    /// The cipher of the crew key `keyId` (receipts, spec 11 "Receipts per crew").
+    private func crewCipher(keyId: UInt32) -> CrewCipher? {
+        legacyCipher ?? crewCiphers[keyId]
+    }
+
+    /// What the send gate is told (spec 13.5, Draft 10): the own personal key decides the match; a
+    /// client with only crew keys has no personal channel, so the match never holds; no key is a tool.
+    private var gateIdentity: SendGateIdentity {
+        if let own = keyring.ownKey { return .ownPersonal(own) }
+        return keyring.crewKeys.isEmpty ? .none : .crewKeysOnly
+    }
+
+    /// Whether this engine can seal `record` and pass the send gate now. Legacy mode has its one key. In
+    /// Draft 10 mode the gate always uses the own personal key (spec 13.5), so without one nothing is
+    /// written and the gate is not polled (decision 6); the record's own audience key must be held too.
+    /// A record that cannot be sealed is never due, so it cannot hold up the others.
+    private func canSeal(_ record: OutboundMessage) -> Bool {
+        legacyCipher != nil || (ownCipher != nil && sealingCipher(for: record.audience) != nil)
+    }
+
+    /// The audience a new record is sealed for, and the checks before it is queued (spec 16.2, decision 6).
+    /// `requested` nil means "the sole crew": `noCrewKey` for none, `ambiguousCrew` for several. A named
+    /// crew key that is not held, or a body its key's role may not carry (a text for all friends), is
+    /// `wrongAudience`; no own personal key is `noPersonalKey`. Nothing is sealed or written on a throw.
+    /// Legacy mode has one key and no personal audience.
+    private func resolveAudience(_ requested: DeliveryAudience?, body: EnvelopeBody) throws -> DeliveryAudience {
+        if legacyCipher != nil {
+            if requested == .friends { throw DeliveryError.wrongAudience }
+            return requested ?? .crew(keyId: 0)
+        }
+        let audience: DeliveryAudience
+        switch requested {
+        case nil:
+            let crews = keyring.crewKeys
+            guard let first = crews.first else { throw DeliveryError.noCrewKey }
+            guard crews.count == 1 else { throw DeliveryError.ambiguousCrew }
+            audience = .crew(keyId: first.keyId)
+        case .friends?:
+            audience = .friends
+        case .crew(let keyId)?:
+            guard crewCiphers[keyId] != nil else { throw DeliveryError.wrongAudience }
+            audience = .crew(keyId: keyId)
+        }
+        let role: KeyRole.Kind = audience == .friends ? .personal : .crew
+        guard Audience.allows(role, body: body) else { throw DeliveryError.wrongAudience }
+        guard ownCipher != nil else { throw DeliveryError.noPersonalKey }
+        return audience
+    }
+
     // MARK: Lifecycle
 
     /// Loads the store, subscribes to the sender and starts both loops.
@@ -128,8 +269,12 @@ public actor DeliveryEngine {
         guard !started else { return }
         started = true
         stopped = false
-        // Before any send: this engine's envelopes must never reach a node that is not this crew's (spec 13.5).
-        await sender.requireCrew(cipher.crewKey)
+        // Before any send: this engine's envelopes must never reach a node that is not this client's (spec 13.5).
+        if let legacyCipher {
+            await sender.requireCrew(legacyCipher.crewKey)
+        } else {
+            await sender.requireGate(gateIdentity)
+        }
         // A failed load is retried by the attempt loop; nothing is written until it succeeds.
         _ = await ensureLoaded()
         let stream = await sender.events()
@@ -162,23 +307,99 @@ public actor DeliveryEngine {
         await persist()
     }
 
+    /// Replaces the keys and the node registry as a whole (decision 1a; the client owns the
+    /// `Keyring`). A crew key that is gone takes its records, pending receipts and window entries
+    /// with it, and the result is saved (leaving a crew purges only that crew). The send gate is told
+    /// the new identity, and the loops wake: an added own key lets queued friends events go. No effect
+    /// in legacy mode, which has one fixed key.
+    public func updateKeys(keyring newKeyring: Keyring, registry newRegistry: NodeRegistry) async {
+        guard legacyCipher == nil else { return }
+        let gone = Set(keyring.crewKeys.filter { !newKeyring.crewKeys.contains($0) }.map(\.keyId))
+        keyring = newKeyring
+        registry = newRegistry
+        (crewCiphers, ownCipher) = Self.ciphers(of: newKeyring)
+        // No await from the assignments above to the purge: the swap and the purge are atomic.
+        var purged = false
+        if !gone.isEmpty {
+            if loaded {
+                purged = purgeCrews(gone)
+            } else {
+                purgeOnLoad.formUnion(gone)
+            }
+        }
+        attemptSignal.signal()
+        flushSignal.signal()
+        if started, !stopped { await sender.requireGate(gateIdentity) }
+        if purged { await persist() }
+    }
+
+    /// Drops everything that belongs to the crews `keyIds` (memory only; the caller saves).
+    /// True if anything changed.
+    private func purgeCrews(_ keyIds: Set<UInt32>) -> Bool {
+        let before = (records.count, pending.count, keyedWindow)
+        let goneRecords = records.filter { if case .crew(let id) = $0.audience { return keyIds.contains(id) } else { return false } }
+        for record in goneRecords {
+            inFlightSends[record.msgId]?.cancel()
+            unsavedMsgIds.remove(record.msgId)
+            for packetId in packetsByMsg.removeValue(forKey: record.msgId) ?? [] { packetToMsg[packetId] = nil }
+        }
+        let goneIds = Set(goneRecords.map(\.msgId))
+        records.removeAll { goneIds.contains($0.msgId) }
+        pending.removeAll { keyIds.contains($0.crewKeyId) }
+        inFlightReceipts.removeAll { keyIds.contains($0.crewKeyId) }
+        for index in writtenReceipts.indices { writtenReceipts[index].entries.removeAll { keyIds.contains($0.crewKeyId) } }
+        for index in repeats.indices { repeats[index].entries.removeAll { keyIds.contains($0.crewKeyId) } }
+        repeats.removeAll { $0.entries.isEmpty }
+        for id in keyIds {
+            receiptHoldOffUntilMs[id] = nil
+            flushAllAfterHoldOff.remove(id)
+            batchJitterMs[id] = nil
+            batchQuietMs[id] = nil
+        }
+        unsuppressible = unsuppressible.filter { !keyIds.contains($0.crewKeyId) }
+        readPairs.removeAll { $0.crewKeyId.map(keyIds.contains) ?? false }
+        inboundEventPairs.removeAll { keyIds.contains($0.crewKeyId) }
+        reReceiptQueuedAtMs = reReceiptQueuedAtMs.filter { !keyIds.contains($0.key.crewKeyId) }
+        for id in keyIds { keyedWindow = keyedWindow.removingEntries(of: ReplayKey(role: .crew, keyId: id)) }
+        return before.0 != records.count || before.1 != pending.count || before.2 != keyedWindow || !goneRecords.isEmpty
+    }
+
     // MARK: Public API
 
-    /// Queues a text. It is persisted before anything else happens, so it
-    /// survives an app kill and works while the node is down.
+    /// Queues a text for the sole crew (`noCrewKey` / `ambiguousCrew` otherwise; `noPersonalKey` when the
+    /// client has no personal key of its own, spec 13.5). It is persisted before anything else happens,
+    /// so it survives an app kill and works while the node is down.
     ///
     /// `replyTo` names the text this one answers; the text then has the lower reply limit (spec 5).
     public func send(text: String, replyTo: Receipt? = nil) async throws -> OutboundMessage {
+        try await queueText(text, replyTo: replyTo, audience: nil)
+    }
+
+    /// Queues a text for the crew with crew key `keyId` (`wrongAudience` if that key is not held).
+    public func send(text: String, replyTo: Receipt? = nil, crew keyId: UInt32) async throws -> OutboundMessage {
+        try await queueText(text, replyTo: replyTo, audience: .crew(keyId: keyId))
+    }
+
+    /// Any audience, for tests of the sender's table (spec 16.2): a text for `.friends` is `wrongAudience`.
+    func send(text: String, replyTo: Receipt? = nil, audience: DeliveryAudience) async throws -> OutboundMessage {
+        try await queueText(text, replyTo: replyTo, audience: audience)
+    }
+
+    private func queueText(_ text: String, replyTo: Receipt?, audience requested: DeliveryAudience?) async throws
+        -> OutboundMessage
+    {
         guard !stopped else { throw DeliveryError.stopped }
         guard await ensureLoaded() else { throw DeliveryError.storageFailed }
         // stop() may have run during the load (leaveCrew): no await between here and the enqueue.
         guard !stopped else { throw DeliveryError.stopped }
         let now = clock.nowMs()
+        let body = EnvelopeBody.text(TextMessage(sentAtMs: now, text: text, replyTo: replyTo))
         do {
-            try EnvelopeBody.text(TextMessage(sentAtMs: now, text: text, replyTo: replyTo)).validate()
+            try body.validate()
         } catch let error as EnvelopeError {
             throw DeliveryError.invalidText(error)
         }
+        let audience = try resolveAudience(requested, body: body)
         // No await between this check and the append: concurrent sends cannot overshoot the cap.
         guard unfinishedCount(.text) < policy(.text).queueCap else {
             throw DeliveryError.queueFull
@@ -186,21 +407,39 @@ public actor DeliveryEngine {
         let (nonce, msgId) = try freshNonce(orThrow: .invalidText(.badNonceLength))
         let record = OutboundMessage(
             msgId: msgId, text: text, sentAtMs: now, state: .queued, attempts: 0,
-            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce, replyTo: replyTo)
+            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce, replyTo: replyTo,
+            audience: audience)
         return try await enqueue(record)
     }
 
-    /// Queues an event (spec 5 type 4, spec 11 Events), persisted before anything else like a text.
-    /// A status event (every kind but `.message`) first supersedes every unfinished earlier status
-    /// event whose `ref` has the same UTF-8 bytes (`.sharingPaused` and `.sharingResumed` have none,
-    /// so they supersede each other): those fail `.superseded` and are never written again. Only
-    /// then is the `maxOutboundEvents` cap counted, so a superseding event is never the one too many.
+    /// Queues an event for the sole crew (spec 5 type 4, spec 11 Events), persisted before anything else
+    /// like a text. A status event (every kind but `.message`) first supersedes every unfinished earlier
+    /// status event of the same audience whose `ref` has the same UTF-8 bytes (`.sharingPaused` and
+    /// `.sharingResumed` have none, so they supersede each other): those fail `.superseded` and are never
+    /// written again. Only then is the `maxOutboundEvents` cap counted, so a superseding event is never
+    /// the one too many.
     ///
     /// `sentAtMs` defaults to the engine's clock. It must be when the app queues the event, never an
     /// earlier action time (spec 5); the 2 h expiry runs from it.
     public func send(
         event kind: EventKind, ref: String? = nil, code: UInt32? = nil, etaMin: UInt32? = nil,
         sentAtMs: Int64? = nil
+    ) async throws -> OutboundMessage {
+        try await queueEvent(kind, ref: ref, code: code, etaMin: etaMin, sentAtMs: sentAtMs, audience: nil)
+    }
+
+    /// Queues an event for `audience` (spec 16.2): `.friends` seals it with our personal key and writes it
+    /// twice (spec 11, Draft 10); `.crew(keyId:)` seals it with that crew key. Superseding is per audience.
+    public func send(
+        event kind: EventKind, ref: String? = nil, code: UInt32? = nil, etaMin: UInt32? = nil,
+        sentAtMs: Int64? = nil, audience: DeliveryAudience
+    ) async throws -> OutboundMessage {
+        try await queueEvent(kind, ref: ref, code: code, etaMin: etaMin, sentAtMs: sentAtMs, audience: audience)
+    }
+
+    private func queueEvent(
+        _ kind: EventKind, ref: String?, code: UInt32?, etaMin: UInt32?, sentAtMs: Int64?,
+        audience requested: DeliveryAudience?
     ) async throws -> OutboundMessage {
         guard !stopped else { throw DeliveryError.stopped }
         guard await ensureLoaded() else { throw DeliveryError.storageFailed }
@@ -213,8 +452,9 @@ public actor DeliveryEngine {
         } catch let error as EnvelopeError {
             throw DeliveryError.invalidEvent(error)
         }
+        let audience = try resolveAudience(requested, body: .event(event))
         // No await from here to the append: the supersede, the cap and the table entry are atomic.
-        let superseded = supersededIndices(by: event)
+        let superseded = supersededIndices(by: event, audience: audience)
         let unfinished = unfinishedCount(.event) - superseded.count
         guard unfinished < policy(.event).queueCap else { throw DeliveryError.queueFull }
         let (nonce, msgId) = try freshNonce(orThrow: .invalidEvent(.badNonceLength))
@@ -228,7 +468,7 @@ public actor DeliveryEngine {
         }
         let record = OutboundMessage(
             msgId: msgId, payload: .event(event), sentAtMs: event.sentAtMs, state: .queued, attempts: 0,
-            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce)
+            nextAttemptAtMs: now, updatedAtMs: now, nonce: nonce, audience: audience)
         return try await enqueue(record, restoringOnFailure: before)
     }
 
@@ -252,12 +492,15 @@ public actor DeliveryEngine {
     /// Indexes of the unfinished status events `event` supersedes (spec 11): none for `.message`.
     /// `ref` is compared as UTF-8 bytes, never with `String ==`, which would treat canonically
     /// equivalent spellings (NFC and NFD) as equal.
-    private func supersededIndices(by event: EventMessage) -> [Int] {
+    /// Only events of the same `audience` count (spec 11, Draft 10): a status to all friends and one to
+    /// a crew are two envelopes that never supersede each other. A `sent` event is finished.
+    private func supersededIndices(by event: EventMessage, audience: DeliveryAudience) -> [Int] {
         guard event.kind != .message else { return [] }
         let key = Array((event.ref ?? "").utf8)
         return records.indices.filter { index in
             let record = records[index]
-            guard let earlier = record.event, earlier.kind != .message, !record.state.isTerminal else { return false }
+            guard let earlier = record.event, earlier.kind != .message, !record.state.isTerminal,
+                  record.audience == audience else { return false }
             return Array((earlier.ref ?? "").utf8) == key
         }
     }
@@ -320,7 +563,13 @@ public actor DeliveryEngine {
         } catch {
             return .invalid(.invalidBody)
         }
+        // Draft 10 (spec 11 Roster, 8.1): a uid with a control character breaks the `u` rules. A caller
+        // error checked before Seal, which stays unchanged (the 1 to 64 byte limit is Seal's own).
+        if legacyCipher == nil, uid.utf8.contains(where: { $0 < 0x20 || $0 == 0x7F }) { return .invalid(.invalidBody) }
         guard !stopped, let me = sealingNodeNum else { return .notReady }
+        // Draft 10 seals it with the own personal key (spec 16.2); without one the client has no
+        // personal channel, which is what `notConfiguredForCrew` says.
+        guard let cipher = legacyCipher ?? ownCipher else { return .gated(.notConfiguredForCrew) }
         let probe = OutgoingPacket(
             payload: Data(), to: MeshKit.broadcastNode, channel: channelIndex,
             wantAck: false, hopLimit: MeshKit.defaultHopLimit)
@@ -409,7 +658,12 @@ public actor DeliveryEngine {
     }
 
     private func maxAttempts(for record: OutboundMessage) -> Int {
-        policy(DeliveryClass(record.payload)).maxAttempts
+        // An event to all friends is written `friendEventAttempts` times and then `sent`, not retried
+        // until a receipt (spec 11, Draft 10); a smaller runtime cap still lowers it.
+        if record.audience == .friends {
+            return min(config.friendEventAttempts, retryLimits.maxAttempts.map { max(1, $0) } ?? Int.max)
+        }
+        return policy(DeliveryClass(record.payload)).maxAttempts
     }
 
     private func maxAgeMs(for record: OutboundMessage) -> Int64 {
@@ -424,12 +678,21 @@ public actor DeliveryEngine {
     /// The configured delay times the runtime factor. The factor also scales the configured
     /// maximum (a 300 s cap becomes 900 s at 3), so the backoff keeps its shape. At least 1 ms.
     private func scaledRetryDelayMs(afterAttempts n: Int) -> Int64 {
-        let base = config.retryDelayMs(afterAttempts: n, random: random())
+        scaled(config.retryDelayMs(afterAttempts: n, random: random()))
+    }
+
+    /// `friendEventSecondAttemptMs x J` (spec 11, Draft 10), `J` the retry schedule's jitter.
+    private func scaledFriendEventDelayMs() -> Int64 {
+        let jitter = 1 + config.jitterFraction * (2 * random() - 1)
+        return scaled(Int64((Double(config.friendEventSecondAttemptMs) * jitter).rounded()))
+    }
+
+    private func scaled(_ base: Int64) -> Int64 {
         let factor = retryLimits.retryDelayFactor
         guard factor.isFinite, factor > 0, factor != 1 else { return base }
-        let scaled = Double(base) * factor
-        guard scaled < Double(DeliverySnapshot.maxStoredMs / 2) else { return base }
-        return max(1, Int64(scaled.rounded()))
+        let product = Double(base) * factor
+        guard product < Double(DeliverySnapshot.maxStoredMs / 2) else { return base }
+        return max(1, Int64(product.rounded()))
     }
 
     public func message(msgId: UInt64) -> OutboundMessage? {
@@ -454,8 +717,24 @@ public actor DeliveryEngine {
         return stream
     }
 
+    /// The key that opened an inbound envelope: legacy mode has one anonymous key; Draft 10 names
+    /// the role and `keyId` (the replay window's identity) and, for a personal key, its owner.
+    private enum InboundKey {
+        case legacy
+        case crew(keyId: UInt32)
+        case personal(owner: String, keyId: UInt32)
+    }
+
+    /// The reason string of `.dropped` when a packet is not attributed to a person (spec 16.3).
+    static let unattributedReason = "unattributed"
+
     /// Feed every `ReceivedPacket` here; anything off the crew port is ignored. A stopped engine
     /// drops every packet silently: its crew is gone, so nothing is entered, queued or saved.
+    ///
+    /// Draft 10 (spec 16.4): the packet must carry a person's attribution (the session's binding rule,
+    /// 16.3); the envelope is opened with that person's key or a crew key (steps 1 and 2); then the
+    /// echo rule, then the keyed replay window, then the receipts. A packet that fails any step before
+    /// the window never touches it. Legacy mode needs no attribution and has the one key.
     public func handleInbound(_ packet: ReceivedPacket) async {
         guard packet.portNum == MeshKit.privateAppPort, !stopped else { return }
         // Without the persisted replay window we cannot dedupe; the sender's retry comes back.
@@ -467,21 +746,61 @@ public actor DeliveryEngine {
         guard !stopped else { return }
 
         let opened: OpenedEnvelope
-        do {
-            opened = try cipher.open(packet.payload, fromNode: packet.from)
-        } catch let error as EnvelopeError {
-            emit(.dropped(fromNode: packet.from, reason: error.rawValue))
-            return
-        } catch {
-            emit(.dropped(fromNode: packet.from, reason: EnvelopeError.malformed.rawValue))
-            return
+        let key: InboundKey
+        let attributedUid: String?
+        if let legacyCipher {
+            do {
+                opened = try legacyCipher.open(packet.payload, fromNode: packet.from)
+            } catch let error as EnvelopeError {
+                emit(.dropped(fromNode: packet.from, reason: error.rawValue))
+                return
+            } catch {
+                emit(.dropped(fromNode: packet.from, reason: EnvelopeError.malformed.rawValue))
+                return
+            }
+            key = .legacy
+            attributedUid = nil
+        } else {
+            // Only a packet the session attributed to a person is ever opened (spec 16.3, 15.4).
+            guard case .person(let uid, _)? = packet.attribution else {
+                emit(.dropped(fromNode: packet.from, reason: Self.unattributedReason))
+                return
+            }
+            do {
+                let result = try EnvelopeOpening.open(
+                    packet.payload, fromNode: packet.from, sender: uid, keyring: keyring)
+                opened = result.envelope
+                switch result.role {
+                case .crew: key = .crew(keyId: result.keyId)
+                case .personal(let owner): key = .personal(owner: owner, keyId: result.keyId)
+                }
+            } catch let error as EnvelopeOpenError {
+                emit(.dropped(fromNode: packet.from, reason: error.identifier))
+                return
+            } catch {
+                emit(.dropped(fromNode: packet.from, reason: EnvelopeError.malformed.rawValue))
+                return
+            }
+            attributedUid = uid
         }
         if let me = currentNodeNum, packet.from == me { return }
 
         // No await from here to the persist: the window check and its effects are atomic.
         let now = clock.nowMs()
-        let verdict = replayWindow.check(
-            fromNode: packet.from, msgId: opened.msgId, sentAtMs: opened.body.sentAtMs, nowMs: now)
+        let verdict: ReplayVerdict
+        switch key {
+        case .legacy:
+            verdict = replayWindow.check(
+                fromNode: packet.from, msgId: opened.msgId, sentAtMs: opened.body.sentAtMs, nowMs: now)
+        case .crew(let keyId):
+            verdict = keyedWindow.check(
+                key: ReplayKey(role: .crew, keyId: keyId), fromNode: packet.from, msgId: opened.msgId,
+                sentAtMs: opened.body.sentAtMs, nowMs: now)
+        case .personal(_, let keyId):
+            verdict = keyedWindow.check(
+                key: ReplayKey(role: .personal, keyId: keyId), fromNode: packet.from, msgId: opened.msgId,
+                sentAtMs: opened.body.sentAtMs, nowMs: now)
+        }
         var changed = false
         switch verdict {
         case .stale, .future:
@@ -489,9 +808,11 @@ public actor DeliveryEngine {
             return
         case .duplicate:
             // The sender is retrying, so our earlier receipt was probably lost (texts and events alike).
+            // An envelope of a personal key draws nothing, a duplicate included (spec 11, Draft 10).
+            if case .personal = key { break }
             switch opened.body {
             case .text, .event:
-                changed = queueReReceipt(from: packet.from, msgId: opened.msgId, now: now)
+                changed = queueReReceipt(from: packet.from, msgId: opened.msgId, now: now, crewKeyId: crewKeyId(of: key))
             case .receipts, .rosterAnnounce:
                 break
             }
@@ -500,33 +821,87 @@ public actor DeliveryEngine {
             changed = true
             // Authenticated and new: this node is in the crew and was on the air just now.
             emit(.memberHeard(node: packet.from, atMs: now))
-            switch opened.body {
-            case .text(let body):
-                emit(.record(.incomingText(IncomingText(
-                    fromNode: packet.from, msgId: opened.msgId, text: body.text,
-                    sentAtMs: body.sentAtMs,
-                    receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
-                    hopsAway: packet.hopsAway, replyTo: body.replyTo))))
-                queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
-            case .receipts(let batch):
-                emit(.receiptsReceived(
-                    fromNode: packet.from, packetId: packet.id, receipts: batch.receipts, reads: batch.reads))
-                _ = applyReceipts(batch, from: packet.from, now: now)
-            case .rosterAnnounce(let announce):
-                emit(.roster(fromNode: packet.from, announce))
-            case .event(let body):
-                // Receipted exactly like a text (spec 11); never given a read entry by the engine.
-                emit(.record(.incomingEvent(IncomingEvent(
-                    fromNode: packet.from, msgId: opened.msgId, event: body, sentAtMs: body.sentAtMs,
-                    receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
-                    hopsAway: packet.hopsAway))))
-                recordInboundEventPair(Receipt(fromNode: packet.from, msgId: opened.msgId))
-                queueReceipt(from: packet.from, msgId: opened.msgId, now: now)
+            switch key {
+            case .legacy, .crew:
+                acceptCrewBody(
+                    opened, from: packet, key: key, attributedUid: attributedUid, now: now)
+            case .personal(let owner, _):
+                acceptPersonalBody(opened, from: packet, owner: owner, attributedUid: attributedUid, now: now)
             }
         }
         if changed { await persist() }
         // Wakes the flush loop for a new pending receipt.
         flushSignal.signal()
+    }
+
+    /// The crew key id a pending receipt is filed under: the opening crew key, 0 in legacy mode.
+    private func crewKeyId(of key: InboundKey) -> UInt32 {
+        if case .crew(let keyId) = key { return keyId }
+        return 0
+    }
+
+    /// An accepted envelope of the legacy key or a crew key: shown and receipted as before.
+    private func acceptCrewBody(
+        _ opened: OpenedEnvelope, from packet: ReceivedPacket, key: InboundKey, attributedUid: String?, now: Int64
+    ) {
+        let keyId = crewKeyId(of: key)
+        let role: KeyRole? = { if case .crew = key { return .crew } else { return nil } }()
+        switch opened.body {
+        case .text(let body):
+            emit(.record(.incomingText(IncomingText(
+                fromNode: packet.from, msgId: opened.msgId, text: body.text,
+                sentAtMs: body.sentAtMs,
+                receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
+                hopsAway: packet.hopsAway, replyTo: body.replyTo, ownerUid: attributedUid, key: role))))
+            queueReceipt(from: packet.from, msgId: opened.msgId, now: now, crewKeyId: keyId)
+        case .receipts(let batch):
+            emit(.receiptsReceived(
+                fromNode: packet.from, packetId: packet.id, receipts: batch.receipts, reads: batch.reads))
+            // Draft 10: a receipt counts only for a record sealed with the key that opened it (P28);
+            // legacy mode has the one key and no audience to compare.
+            let openedWith: UInt32? = { if case .crew(let id) = key { return id } else { return nil } }()
+            _ = applyReceipts(batch, from: packet.from, now: now, crewKeyId: openedWith)
+            if let openedWith, let attributedUid {
+                suppressPendingReceipts(listedIn: batch, from: packet.from, owner: attributedUid, crewKeyId: openedWith)
+            }
+        case .rosterAnnounce(let announce):
+            // Only the legacy key carries one here: a crew key may not (spec 16.2), and never opens one.
+            if case .legacy = key { emit(.roster(fromNode: packet.from, announce)) }
+        case .event(let body):
+            // Receipted exactly like a text (spec 11); never given a read entry by the engine.
+            emit(.record(.incomingEvent(IncomingEvent(
+                fromNode: packet.from, msgId: opened.msgId, event: body, sentAtMs: body.sentAtMs,
+                receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
+                hopsAway: packet.hopsAway, ownerUid: attributedUid, key: role))))
+            recordInboundEventPair(Receipt(fromNode: packet.from, msgId: opened.msgId), crewKeyId: keyId)
+            queueReceipt(from: packet.from, msgId: opened.msgId, now: now, crewKeyId: keyId)
+        }
+    }
+
+    /// An accepted envelope of a person's personal key (spec 11, Draft 10): an event to all friends
+    /// or a roster announce. It queues no receipt and no read entry, ever (P24).
+    private func acceptPersonalBody(
+        _ opened: OpenedEnvelope, from packet: ReceivedPacket, owner: String, attributedUid: String?, now: Int64
+    ) {
+        switch opened.body {
+        case .event(let body):
+            emit(.record(.incomingEvent(IncomingEvent(
+                fromNode: packet.from, msgId: opened.msgId, event: body, sentAtMs: body.sentAtMs,
+                receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
+                hopsAway: packet.hopsAway, ownerUid: attributedUid ?? owner, key: .personal(owner: owner)))))
+        case .rosterAnnounce(let announce):
+            // The registry, not the announce, decides whom the node belongs to (spec 16.3): a uid that
+            // differs from the registry's, byte for byte, changes nothing. A valid one refreshes only the
+            // shown name, and only when it is newer than the last one from that node.
+            guard registry.isRegistered(packet.from, to: announce.uid) else { return }
+            if let last = friendProfileAtMs[packet.from], announce.sentAtMs <= last { return }
+            friendProfileAtMs[packet.from] = announce.sentAtMs
+            emit(.friendProfile(
+                owner: announce.uid, displayName: announce.displayName, nodeNum: packet.from,
+                sentAtMs: announce.sentAtMs))
+        case .text, .receipts:
+            break // Unreachable: the audience check refuses them for a personal key (16.4 step 2).
+        }
     }
 
     // MARK: Loading and persistence
@@ -564,11 +939,41 @@ public actor DeliveryEngine {
         } catch {
             return false
         }
-        if let snapshot {
+        if var snapshot {
+            // A version 1 to 4 file belonged to one crew key (decision 4a): re-key it once. Legacy mode
+            // keeps its Draft 9 window and records as they are.
+            if legacyCipher == nil, snapshot.version < 5, let id = legacyCrewKeyId {
+                snapshot = snapshot.migrated(legacyCrewKeyId: id)
+            }
             records = snapshot.outbound
             pending = snapshot.pendingReceipts
             replayWindow = snapshot.replayWindow
-            readPairs = Array(snapshot.readPairs.suffix(config.maxPendingReceipts))
+            keyedWindow = snapshot.keyedReplayWindow
+            readPairs = snapshot.readPairs.suffix(config.maxPendingReceipts).map { ReadPair(crewKeyId: nil, pair: $0) }
+            // A friends event that was written for the last time before the restart never learned whether
+            // the node took it (the watch is memory only): it gets that attempt again rather than a `sent`
+            // nobody saw. An extra identical copy costs a little airtime and changes nothing for readers.
+            let now = clock.nowMs()
+            for index in records.indices where records[index].audience == .friends && !records[index].state.isTerminal
+                && records[index].attempts >= config.friendEventAttempts {
+                records[index].attempts = config.friendEventAttempts - 1
+                records[index].nextAttemptAtMs = now
+            }
+        }
+        // A crew that left while the app was closed: the file still names its key, the keyring no longer
+        // holds it, so its records, pending receipts and window entries go now, as `updateKeys` does for
+        // a crew that leaves while running. Legacy mode has one fixed key and keeps what it loads.
+        if legacyCipher == nil {
+            var named = Set(pending.map(\.crewKeyId))
+            named.formUnion(keyedWindow.crewKeyIds)
+            for case .crew(let id) in records.map(\.audience) { named.insert(id) }
+            purgeOnLoad.formUnion(named.subtracting(keyring.crewKeys.map(\.keyId)))
+        }
+        // Crews that left before this load (`updateKeys`): their data goes now.
+        if !purgeOnLoad.isEmpty {
+            let gone = purgeOnLoad
+            purgeOnLoad = []
+            _ = purgeCrews(gone)
         }
         loaded = true
         return true
@@ -590,8 +995,12 @@ public actor DeliveryEngine {
 
     private func writeSnapshot() async -> Bool {
         guard loaded else { return false }
+        // Draft 10 mode saves the Draft 9 window empty: the keyed one replaces it (a migration already
+        // re-keyed its entries), and keeping both would store every entry twice.
         let snapshot = DeliverySnapshot(
-            outbound: records, pendingReceipts: pending, replayWindow: replayWindow, readPairs: readPairs)
+            outbound: records, pendingReceipts: pending,
+            replayWindow: legacyCipher == nil ? ReplayWindow() : replayWindow,
+            readPairs: readPairs.map(\.pair), keyedReplayWindow: keyedWindow)
         do {
             try await store.save(snapshot)
             return true
@@ -643,26 +1052,38 @@ public actor DeliveryEngine {
     }
 
     private func apply(_ outcome: PacketOutcome, packetId: UInt32, msgId: UInt64) async {
-        guard let index = records.firstIndex(where: { $0.msgId == msgId }),
-              !records[index].state.isTerminal else { return }
+        guard let index = records.firstIndex(where: { $0.msgId == msgId }) else { return }
+        // A `sent` event stands, but a late refusal still refunds its attempt (spec 11, Draft 10).
+        if records[index].state.isTerminal {
+            guard records[index].state == .sent, case .rejectedByNode = outcome else { return }
+        }
         let now = clock.nowMs()
         let isLatest = packetsByMsg[msgId]?.last == packetId
         var record = records[index]
         switch outcome {
-        case .handedToNode:
-            guard raise(&record, to: .handedToNode, now: now) else { return }
-        case .heardOnMesh:
-            guard raise(&record, to: .heardOnMesh, now: now) else { return }
+        case .handedToNode, .heardOnMesh:
+            let target: DeliveryState = outcome == .handedToNode ? .handedToNode : .heardOnMesh
+            let raised = raise(&record, to: target, now: now)
+            // The last counted attempt of an event to all friends was taken by the node: `sent`.
+            let completes = sentWatches[msgId]?.packetId == packetId
+                && record.attempts >= maxAttempts(for: record) && record.audience == .friends
+            if sentWatches[msgId]?.packetId == packetId { sentWatches[msgId] = nil }
+            guard raised || completes else { return }
+            if completes { markSent(&record, now: now) }
         case .rejectedByNode:
             // The node did not take it: it never went out, so the attempt is refunded,
             // even when it answers an older attempt (refusals can come late).
             // Unmapped so a repeated refusal for the same packet is not counted twice.
             guard packetToMsg.removeValue(forKey: packetId) != nil else { return }
+            if sentWatches[msgId]?.packetId == packetId { sentWatches[msgId] = nil }
             record.attempts = max(0, record.attempts - 1)
             record.rejectCount += 1
+            let finished = record.state == .sent
             if record.rejectCount >= config.maxRejects {
-                fail(&record, .rejectedByNode)
-            } else if isLatest {
+                // A `sent` event stands: only its extra attempt stops.
+                if finished { record.nextAttemptAtMs = nil } else { fail(&record, .rejectedByNode) }
+            } else if isLatest || finished || (record.audience == .friends && record.nextAttemptAtMs == nil) {
+                // A friends event that wrote its last attempt has no retry timer standing.
                 record.nextAttemptAtMs = now + config.rejectedDelayMs(random: random())
             }
             // A newer attempt is in flight otherwise: its timer stands.
@@ -673,6 +1094,15 @@ public actor DeliveryEngine {
             // Nobody relayed it; the normal backoff timer already covers the retry.
             return
         case .linkLost:
+            if sentWatches[msgId]?.packetId == packetId {
+                // The last copy of an event to all friends: without its `QueueStatus` it may not have gone
+                // out, so it is not `sent`; the attempt is refunded and written again with the link.
+                sentWatches[msgId] = nil
+                record.attempts = max(0, record.attempts - 1)
+                record.nextAttemptAtMs = now
+                sendBlockedUntilMs = max(sendBlockedUntilMs, now + config.sendErrorRetryDelayMs)
+                break
+            }
             // Only a record the node never accepted is certain not to have left.
             guard isLatest, record.state == .queued else { return }
             record.attempts = max(0, record.attempts - 1)
@@ -691,6 +1121,15 @@ public actor DeliveryEngine {
         record.state = state
         stampStages(&record, now: now)
         return true
+    }
+
+    /// An event to all friends is finished once its last counted attempt is on air: `sent` says no
+    /// more (spec 11, Draft 10). It is not `heardOnMesh`, so `heardAtMs` stays as it is.
+    private func markSent(_ record: inout OutboundMessage, now: Int64) {
+        record.state = .sent
+        record.failure = nil
+        record.nextAttemptAtMs = nil
+        if record.handedAtMs == nil { record.handedAtMs = now }
     }
 
     /// `handedAtMs` from `handedToNode` on, `heardAtMs` from `heardOnMesh` on; only when still nil.
@@ -722,13 +1161,17 @@ public actor DeliveryEngine {
 
     // MARK: Receipts in
 
-    private func applyReceipts(_ batch: ReceiptBatch, from node: UInt32, now: Int64) -> Bool {
+    /// `crewKeyId` is the crew key that opened the envelope (nil in legacy mode): only a record sealed
+    /// for that crew counts (spec 11, "Receipts per crew"), and a friends event never does.
+    private func applyReceipts(_ batch: ReceiptBatch, from node: UInt32, now: Int64, crewKeyId: UInt32?) -> Bool {
         guard let me = currentNodeNum else { return false }
         var changed = false
         // A pair in both lists counts as read; processing both kinds as a set gives that.
         let entries = batch.receipts.map { (receipt: $0, read: false) } + batch.reads.map { (receipt: $0, read: true) }
         for (receipt, isRead) in entries where receipt.fromNode == me {
-            guard let index = records.firstIndex(where: { $0.msgId == receipt.msgId }) else { continue }
+            guard let index = records.firstIndex(where: {
+                $0.msgId == receipt.msgId && (crewKeyId == nil || $0.audience == .crew(keyId: crewKeyId!))
+            }) else { continue }
             var record = records[index]
             var touched = false
             if !record.deliveredTo.contains(node) {
@@ -800,9 +1243,16 @@ public actor DeliveryEngine {
         now - record.sentAtMs >= maxAgeMs(for: record)
     }
 
+    /// A `sent` event normally has nothing left to write; only a late refusal of one of its copies
+    /// gives it one more attempt (`apply`), so it is due like an unfinished record then.
+    private func mayWrite(_ record: OutboundMessage) -> Bool {
+        !record.state.isTerminal || record.state == .sent
+    }
+
     private func isDue(_ record: OutboundMessage, now: Int64) -> Bool {
-        !record.state.isTerminal && !isExpired(record, now: now) && record.attempts < maxAttempts(for: record)
+        mayWrite(record) && !isExpired(record, now: now) && record.attempts < maxAttempts(for: record)
             && (record.nextAttemptAtMs ?? Int64.max) <= now && !unsavedMsgIds.contains(record.msgId)
+            && canSeal(record)
     }
 
     /// Fails expired and unanswered records, purges old terminal ones. True if anything changed.
@@ -815,12 +1265,25 @@ public actor DeliveryEngine {
             // First, so that expiry wins over a retry or a verdict falling due at the same instant.
             if isExpired(record, now: now) {
                 fail(&record, .expired)
-            } else if record.attempts >= maxAttempts(for: record),
+            } else if record.audience != .friends, record.attempts >= maxAttempts(for: record),
                       let due = record.nextAttemptAtMs, due <= now {
+                // An event to all friends has no verdict: it is `sent`, or it expires.
                 fail(&record, .noReceipt)
             } else {
                 continue
             }
+            commit(record, at: index, now: now)
+            changed = true
+        }
+        // An event to all friends whose last copy got no `QueueStatus` within 5 s is `sent` (after expiry,
+        // which wins at the same instant).
+        for (msgId, watch) in sentWatches where watch.deadlineMs <= now {
+            sentWatches[msgId] = nil
+            guard let index = records.firstIndex(where: { $0.msgId == msgId }),
+                  !records[index].state.isTerminal, records[index].attempts >= maxAttempts(for: records[index])
+            else { continue }
+            var record = records[index]
+            markSent(&record, now: now)
             commit(record, at: index, now: now)
             changed = true
         }
@@ -871,8 +1334,19 @@ public actor DeliveryEngine {
         guard let index = records.firstIndex(where: { $0.msgId == msgId }),
               isDue(records[index], now: now) else { return true }
         var record = records[index]
+        // The key of the record's audience is gone (its crew left, or the own key was replaced): the
+        // record sits until it expires, and the loop looks again after the usual 5 s.
+        guard let cipher = sealingCipher(for: record.audience) else {
+            sendBlockedUntilMs = max(sendBlockedUntilMs, now + config.sendErrorRetryDelayMs)
+            return false
+        }
         let payload: Data
         do {
+            // Spec 16.2: the sender never seals a body its key's role may not carry (send() already refused it).
+            if legacyCipher == nil {
+                let role: KeyRole.Kind = record.audience == .friends ? .personal : .crew
+                try Audience.checkBeforeSeal(role, body: Self.body(of: record))
+            }
             payload = try cipher.seal(Self.body(of: record), fromNode: myNode, nonce: record.nonce)
         } catch {
             // Unreachable after send()'s validation; fail rather than loop forever.
@@ -883,7 +1357,12 @@ public actor DeliveryEngine {
         }
         record.sealedFromNode = myNode
         record.attempts += 1
-        record.nextAttemptAtMs = now + scaledRetryDelayMs(afterAttempts: record.attempts)
+        if record.audience == .friends {
+            // The next copy `30 s x J` later; after the last one nothing is due: `sent` ends it.
+            record.nextAttemptAtMs = record.attempts < maxAttempts(for: record) ? now + scaledFriendEventDelayMs() : nil
+        } else {
+            record.nextAttemptAtMs = now + scaledRetryDelayMs(afterAttempts: record.attempts)
+        }
         commit(record, at: index, now: now)
         // `sealedFromNode` must be on disk before the nonce goes out: otherwise a restart
         // under another node number would reuse the nonce with a different AAD.
@@ -894,7 +1373,7 @@ public actor DeliveryEngine {
         }
 
         // State may have moved while persisting (expired included: after expiry nothing is written).
-        guard let current = records.first(where: { $0.msgId == msgId }), !current.state.isTerminal,
+        guard let current = records.first(where: { $0.msgId == msgId }), mayWrite(current),
               !isExpired(current, now: clock.nowMs()),
               case .ready(let nodeNow) = senderState, nodeNow == myNode else {
             refund(msgId: msgId)
@@ -911,6 +1390,12 @@ public actor DeliveryEngine {
             // No await between mapping and taking the early results.
             packetToMsg[packetId] = msgId
             packetsByMsg[msgId, default: []].append(packetId)
+            // Before the early results are applied: one of them may be this copy's `QueueStatus`.
+            if let written = records.first(where: { $0.msgId == msgId }), written.audience == .friends,
+               written.attempts >= maxAttempts(for: written) {
+                sentWatches[msgId] = SentWatch(
+                    packetId: packetId, deadlineMs: clock.nowMs() + Self.flowControlWaitMs)
+            }
             sendsInFlight -= 1
             let early = earlyResults.removeValue(forKey: packetId) ?? []
             if sendsInFlight == 0 { earlyResults.removeAll() }
@@ -1003,7 +1488,7 @@ public actor DeliveryEngine {
 
     private func refund(msgId: UInt64) {
         guard let index = records.firstIndex(where: { $0.msgId == msgId }),
-              !records[index].state.isTerminal else { return }
+              mayWrite(records[index]) else { return }
         var record = records[index]
         record.attempts = max(0, record.attempts - 1)
         record.nextAttemptAtMs = clock.nowMs()
@@ -1014,9 +1499,15 @@ public actor DeliveryEngine {
         var best: Int64?
         func consider(_ t: Int64) { best = min(best ?? t, t) }
         let isReady = sealingNodeNum != nil
+        for watch in sentWatches.values { consider(watch.deadlineMs) }
         for record in records {
             if record.state.isTerminal {
                 consider(record.updatedAtMs + config.terminalRetentionMs)
+                // A `sent` event with a refused copy to write again.
+                if record.state == .sent, isReady, canSeal(record), record.attempts < maxAttempts(for: record),
+                   let due = record.nextAttemptAtMs {
+                    consider(max(due, sendBlockedUntilMs))
+                }
                 continue
             }
             consider(record.sentAtMs + maxAgeMs(for: record))
@@ -1025,7 +1516,8 @@ public actor DeliveryEngine {
             if record.attempts >= maxAttempts(for: record) {
                 // The final wait for a receipt runs on its absolute deadline, link or not.
                 consider(due)
-            } else if isReady {
+            } else if isReady, canSeal(record) {
+                // A record without its key waits for `updateKeys`, which wakes the loop.
                 consider(max(due, sendBlockedUntilMs))
             }
         }
@@ -1035,12 +1527,15 @@ public actor DeliveryEngine {
     // MARK: Receipt flush loop
 
     /// A text arrived (or its copy did): one pending receipt per pair, whose arrival restarts the debounce.
-    private func queueReceipt(from node: UInt32, msgId: UInt64, now: Int64) {
-        if let index = pending.firstIndex(where: { $0.fromNode == node && $0.msgId == msgId }) {
+    /// `crewKeyId` is the crew key that opened it (0 in legacy mode): its receipt is sealed with that key.
+    private func queueReceipt(from node: UInt32, msgId: UInt64, now: Int64, crewKeyId: UInt32) {
+        if let index = pending.firstIndex(where: {
+            $0.fromNode == node && $0.msgId == msgId && $0.crewKeyId == crewKeyId
+        }) {
             pending[index].lastArrivedAtMs = now
             return
         }
-        appendPending(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now))
+        appendPending(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now, crewKeyId: crewKeyId))
     }
 
     private func appendPending(_ entry: PendingReceipt) {
@@ -1050,25 +1545,51 @@ public actor DeliveryEngine {
         }
     }
 
-    private func hasSentRead(_ pair: Receipt) -> Bool {
-        readPairs.contains(pair)
+    /// A pair under one crew key: the key is part of the identity (spec 9 Draft 10), so the same
+    /// `(fromNode, msgId)` under two keys is two texts. `crewKeyId` is 0 in legacy mode.
+    private struct KeyedPair: Hashable {
+        var crewKeyId: UInt32
+        var node: UInt32
+        var msgId: UInt64
+
+        init(crewKeyId: UInt32, node: UInt32, msgId: UInt64) {
+            self.crewKeyId = crewKeyId
+            self.node = node
+            self.msgId = msgId
+        }
+
+        init(_ entry: PendingReceipt) { self.init(crewKeyId: entry.crewKeyId, node: entry.fromNode, msgId: entry.msgId) }
     }
 
-    private func isInboundEvent(_ pair: Receipt) -> Bool {
-        inboundEventPairs.contains(pair)
+    /// A pair a read entry was sent for. `crewKeyId` nil: loaded from a file, which stores the pair
+    /// alone, so it matches under every key.
+    private struct ReadPair {
+        var crewKeyId: UInt32?
+        var pair: Receipt
     }
 
-    private func recordInboundEventPair(_ pair: Receipt) {
-        guard !isInboundEvent(pair) else { return }
-        inboundEventPairs.append(pair)
+    /// `crewKeyId` nil asks about any key (the caller does not know the text's crew).
+    private func hasSentRead(_ pair: Receipt, crewKeyId: UInt32?) -> Bool {
+        readPairs.contains { $0.pair == pair && ($0.crewKeyId == nil || crewKeyId == nil || $0.crewKeyId == crewKeyId) }
+    }
+
+    private func isInboundEvent(_ pair: Receipt, crewKeyId: UInt32?) -> Bool {
+        inboundEventPairs.contains {
+            $0.node == pair.fromNode && $0.msgId == pair.msgId && (crewKeyId == nil || $0.crewKeyId == crewKeyId)
+        }
+    }
+
+    private func recordInboundEventPair(_ pair: Receipt, crewKeyId: UInt32) {
+        guard !isInboundEvent(pair, crewKeyId: crewKeyId) else { return }
+        inboundEventPairs.append(KeyedPair(crewKeyId: crewKeyId, node: pair.fromNode, msgId: pair.msgId))
         if inboundEventPairs.count > Self.maxInboundEventPairs {
             inboundEventPairs.removeFirst(inboundEventPairs.count - Self.maxInboundEventPairs)
         }
     }
 
-    private func recordReadPair(_ pair: Receipt) {
-        guard !hasSentRead(pair) else { return }
-        readPairs.append(pair)
+    private func recordReadPair(_ pair: Receipt, crewKeyId: UInt32?) {
+        guard !hasSentRead(pair, crewKeyId: crewKeyId) else { return }
+        readPairs.append(ReadPair(crewKeyId: crewKeyId, pair: pair))
         if readPairs.count > config.maxPendingReceipts {
             readPairs.removeFirst(readPairs.count - config.maxPendingReceipts)
         }
@@ -1076,7 +1597,19 @@ public actor DeliveryEngine {
 
     /// Whether `entry` is part of the receipts envelope that is sealed and being written.
     private func isInFlight(_ entry: PendingReceipt) -> Bool {
-        inFlightReceipts.contains { $0.pair == entry.pair && $0.read == entry.read }
+        inFlightReceipts.contains { $0.pair == entry.pair && $0.read == entry.read && $0.crewKeyId == entry.crewKeyId }
+    }
+
+    /// The pending entries of one crew key.
+    private func pendingEntries(of keyId: UInt32) -> [PendingReceipt] {
+        pending.filter { $0.crewKeyId == keyId }
+    }
+
+    /// The crew keys with something pending, in the order of their oldest entry.
+    private var pendingKeyIds: [UInt32] {
+        var seen: [UInt32] = []
+        for entry in pending where !seen.contains(entry.crewKeyId) { seen.append(entry.crewKeyId) }
+        return seen
     }
 
     /// Turns read entries on or off (spec 11, "Read receipts"; default on). The app calls it at
@@ -1088,6 +1621,35 @@ public actor DeliveryEngine {
         guard sendsReads != on else { return }
         sendsReads = on
         flushSignal.signal()
+    }
+
+    /// Receipt suppression (spec 11, Draft 10; SHOULD): `knows(holderUid, ofUid)` says whether the host
+    /// knows that the person `holderUid` holds the personal key of `ofUid`. With it, the first receipt
+    /// for a pair still pending is dropped when another member's `Receipts` envelope under the same crew
+    /// key already lists the pair, but only if the pair's sender can read that member (a receipt the
+    /// sender cannot attribute is never counted). Nil, the default: never suppress.
+    public func setReceiptSuppression(_ knows: (@Sendable (_ holderUid: String, _ ofUid: String) -> Bool)?) {
+        receiptSuppression = knows
+    }
+
+    /// An accepted `Receipts` envelope under crew key `crewKeyId` from `node` (owned by `owner`) lists
+    /// pairs: drop our pending FIRST receipt for each, if the host knows the pair's sender holds the
+    /// personal key of `owner`. Never: a re-receipt, a pending first receipt a duplicate already matched,
+    /// an entry being written, one with a read joined, a read-only entry (reads are never suppressed), a
+    /// pair whose sender is the envelope's own node or ours. No await: `handleInbound` saves after.
+    private func suppressPendingReceipts(
+        listedIn batch: ReceiptBatch, from node: UInt32, owner: String, crewKeyId: UInt32
+    ) {
+        guard let knows = receiptSuppression, node != currentNodeNum else { return }
+        for pair in batch.receipts + batch.reads where pair.fromNode != node && pair.fromNode != currentNodeNum {
+            guard !unsuppressible.contains(KeyedPair(crewKeyId: crewKeyId, node: pair.fromNode, msgId: pair.msgId)),
+                  let index = pending.firstIndex(where: {
+                      $0.pair == pair && $0.crewKeyId == crewKeyId && !$0.read && !isInFlight($0)
+                  }),
+                  let holder = registry.owner(of: pair.fromNode),
+                  knows(holder, owner) else { continue }
+            pending.remove(at: index)
+        }
     }
 
     /// While reads are off, strips them from the pending entries (not from an envelope being
@@ -1128,9 +1690,17 @@ public actor DeliveryEngine {
     /// engine is stopped or its store is not loaded, so the caller does not mark the text read;
     /// true otherwise, also when nothing is sent (see `ReadMarkOutcome`).
     @discardableResult
-    public func markRead(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64) async -> Bool {
-        await markReadOutcome(fromNode: fromNode, msgId: msgId, receivedAtMs: receivedAtMs, now: now) != .notRecorded
+    public func markRead(
+        fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64, crewKeyId: UInt32? = nil
+    ) async -> Bool {
+        await markReadOutcome(
+            fromNode: fromNode, msgId: msgId, receivedAtMs: receivedAtMs, now: now, crewKeyId: crewKeyId
+        ) != .notRecorded
     }
+
+    /// The crew key id of the only crew key held (0 in legacy mode and with none): where a read entry
+    /// goes when the caller does not name the crew of the text.
+    private var soleCrewKeyId: UInt32 { keyring.crewKeys.count == 1 ? keyring.crewKeys[0].keyId : 0 }
 
     /// `markRead` with the detail of what happened. At most one read entry goes out per
     /// `(fromNode, msgId)`, and none for a text received over `receiptMaxAgeMs` ago (those are only
@@ -1138,26 +1708,41 @@ public actor DeliveryEngine {
     /// out in both lists of one envelope (no new packet, no new arrival); otherwise a new reads-only
     /// entry is queued and counts as an arrival. An entry in the envelope being written is left
     /// alone and a new reads-only entry is queued beside it.
-    public func markReadOutcome(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64) async -> ReadMarkOutcome {
+    ///
+    /// `crewKeyId` names the crew the text came in (the host knows it: `IncomingText` carries only the
+    /// role); without it the read follows
+    /// the pair's pending entry, else the only crew key held.
+    public func markReadOutcome(
+        fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, now: Int64, crewKeyId: UInt32? = nil
+    ) async -> ReadMarkOutcome {
         guard !stopped, await ensureLoaded() else { return .notRecorded }
         guard !stopped else { return .notRecorded }
         // No await from here to the persist: the checks and the queueing are atomic.
         guard sendsReads else { return .notSent }
         let pair = Receipt(fromNode: fromNode, msgId: msgId)
+        // The crew of the text: named by the caller, else the one of its pending entry. Nil: unknown,
+        // and the checks below match under any key.
+        let known = crewKeyId ?? pending.first(where: { $0.pair == pair })?.crewKeyId
         // There is nothing to read in an event (spec 11): nothing is queued or remembered.
-        if isInboundEvent(pair) { return .notSent }
-        if hasSentRead(pair) { return .notSent }
-        if pending.contains(where: { $0.pair == pair && $0.read }) { return .notSent }
+        if isInboundEvent(pair, crewKeyId: known) { return .notSent }
+        if hasSentRead(pair, crewKeyId: known) { return .notSent }
+        if pending.contains(where: { $0.pair == pair && $0.read && (known == nil || $0.crewKeyId == known) }) {
+            return .notSent
+        }
         if now - receivedAtMs > config.receiptMaxAgeMs {
-            recordReadPair(pair)
+            recordReadPair(pair, crewKeyId: known)
             await persist()
             return .notSent
         }
-        if let index = pending.firstIndex(where: { $0.pair == pair && !$0.read && !isInFlight($0) }) {
+        if let index = pending.firstIndex(where: {
+            $0.pair == pair && !$0.read && !isInFlight($0) && (known == nil || $0.crewKeyId == known)
+        }) {
             pending[index].read = true
             pending[index].withReceipt = true
         } else {
-            appendPending(PendingReceipt(fromNode: fromNode, msgId: msgId, firstArrivedAtMs: now, read: true))
+            appendPending(PendingReceipt(
+                fromNode: fromNode, msgId: msgId, firstArrivedAtMs: now, read: true,
+                crewKeyId: known ?? soleCrewKeyId))
         }
         await persist()
         flushSignal.signal()
@@ -1167,30 +1752,39 @@ public actor DeliveryEngine {
     /// A duplicate text earns a receipt again, at most once per pair per
     /// `reReceiptIntervalMs` (the first copy's receipt does not count). Returns
     /// whether a receipt was queued; anything else is absorbed.
-    private func queueReReceipt(from node: UInt32, msgId: UInt64, now: Int64) -> Bool {
+    private func queueReReceipt(from node: UInt32, msgId: UInt64, now: Int64, crewKeyId: UInt32) -> Bool {
         let pair = Receipt(fromNode: node, msgId: msgId)
-        // Already owed: the pending entry answers this copy too (it only restarts the debounce).
-        if let index = pending.firstIndex(where: { $0.pair == pair && $0.carriesReceipt }) {
+        let keyed = KeyedPair(crewKeyId: crewKeyId, node: node, msgId: msgId)
+        // Already owed: the pending entry answers this copy too (it only restarts the debounce). A
+        // duplicate has matched it, so suppression leaves it alone (spec 11, Draft 10).
+        if let index = pending.firstIndex(where: { $0.pair == pair && $0.crewKeyId == crewKeyId && $0.carriesReceipt }) {
             pending[index].lastArrivedAtMs = now
+            unsuppressible.insert(keyed)
             return true
         }
         // A read waits alone (its receipt went out earlier): the receipt joins it (spec 11, Re-receipt).
-        if sendsReads, let index = pending.firstIndex(where: { $0.pair == pair && $0.read && !isInFlight($0) }) {
+        if sendsReads, let index = pending.firstIndex(where: {
+            $0.pair == pair && $0.crewKeyId == crewKeyId && $0.read && !isInFlight($0)
+        }) {
             pending[index].withReceipt = true
             pending[index].lastArrivedAtMs = now
+            unsuppressible.insert(keyed)
             return true
         }
         let interval = config.reReceiptIntervalMs
         // A clock that went backwards drops the entry too: one extra receipt beats keeping it forever.
         reReceiptQueuedAtMs = reReceiptQueuedAtMs.filter { now >= $0.value && now - $0.value < interval }
-        let key = PairKey(node: node, msgId: msgId)
-        guard reReceiptQueuedAtMs[key] == nil else { return false }
-        reReceiptQueuedAtMs[key] = now
+        guard reReceiptQueuedAtMs[keyed] == nil else { return false }
+        reReceiptQueuedAtMs[keyed] = now
         // A text the user has read gets its re-receipt in both lists (spec 11), unless reads are off.
         // An event never does: a receiver MUST NOT send a read entry for one.
-        let read = sendsReads && !isInboundEvent(pair)
-            && (hasSentRead(pair) || pending.contains { $0.pair == pair && $0.read })
-        appendPending(PendingReceipt(fromNode: node, msgId: msgId, firstArrivedAtMs: now, read: read, withReceipt: read))
+        let read = sendsReads && !isInboundEvent(pair, crewKeyId: crewKeyId)
+            && (hasSentRead(pair, crewKeyId: crewKeyId)
+                || pending.contains { $0.pair == pair && $0.crewKeyId == crewKeyId && $0.read })
+        // A re-receipt is never suppressed: the duplicate shows the earlier receipts did not reach the sender.
+        unsuppressible.insert(keyed)
+        appendPending(PendingReceipt(
+            fromNode: node, msgId: msgId, firstArrivedAtMs: now, read: read, withReceipt: read, crewKeyId: crewKeyId))
         return true
     }
 
@@ -1209,33 +1803,50 @@ public actor DeliveryEngine {
             let aged = pending.filter { isAged($0, now: now) }
             if !aged.isEmpty {
                 // A read that ages out unsent is still the pair's read (spec 11, "Otherwise").
-                for entry in aged where entry.read { recordReadPair(entry.pair) }
+                for entry in aged where entry.read { recordReadPair(entry.pair, crewKeyId: entry.crewKeyId) }
                 pending.removeAll { isAged($0, now: now) }
                 changed = true
             }
             if changed { await persist() }
             pruneWrittenReceipts(now: clock.nowMs())
-            if pending.isEmpty { batchJitterMs = nil }
+            pruneBatchState()
 
-            // Spec 11 hold-off: no receipts envelope at all until it ends (repeats wait too).
-            guard clock.nowMs() >= receiptHoldOffUntilMs else { break }
-            // Over: what was pending at its end has gone (or never was); later arrivals use their timers.
-            if !flushAllIsDue { flushAllAfterHoldOff = false }
-            if flushIsDue(now: clock.nowMs()) {
+            // Spec 11 hold-off, per crew key: no receipts envelope of that key until it ends (its repeats
+            // wait too). Once over, what was pending at its end has gone (or never was); later arrivals
+            // use their timers.
+            for keyId in flushAllAfterHoldOff where clock.nowMs() >= holdOffEnd(keyId) && !flushAllIsDue(keyId) {
+                flushAllAfterHoldOff.remove(keyId)
+            }
+            if let keyId = pendingKeyIds.first(where: { clock.nowMs() >= holdOffEnd($0) && flushIsDue(keyId: $0, now: clock.nowMs()) }) {
                 guard let me = sealingNodeNum, clock.nowMs() >= receiptBlockedUntilMs else { break }
-                if await flushChunk(myNode: me) { continue }
+                if await flushChunk(myNode: me, keyId: keyId) { continue }
                 // A refusal during that write started a hold-off (and cancelled it): its end still
-                // flushes everything.
-                guard clock.nowMs() >= receiptHoldOffUntilMs else { break }
+                // flushes everything of that key.
+                guard clock.nowMs() >= holdOffEnd(keyId) else { break }
                 // The rest follows the usual timers (they are due by now) once the link allows.
-                flushAllAfterHoldOff = false
+                flushAllAfterHoldOff.remove(keyId)
                 break
             }
-            guard let due = repeats.first, due.dueAtMs <= clock.nowMs(), clock.nowMs() >= receiptBlockedUntilMs else { break }
-            repeats.removeFirst()
+            guard let due = repeats.first(where: { clock.nowMs() >= holdOffEnd($0.entries.first?.crewKeyId ?? 0) }),
+                  due.dueAtMs <= clock.nowMs(), clock.nowMs() >= receiptBlockedUntilMs else { break }
+            repeats.removeAll { $0.seq == due.seq }
             await sendRepeat(due)
         }
         return nextFlushDeadline()
+    }
+
+    /// When the hold-off of `keyId` ends (0: none).
+    private func holdOffEnd(_ keyId: UInt32) -> Int64 { receiptHoldOffUntilMs[keyId] ?? 0 }
+
+    /// Forgets the batch timers and the suppression marks of what is no longer pending.
+    private func pruneBatchState() {
+        let live = Set(pending.map(\.crewKeyId))
+        batchJitterMs = batchJitterMs.filter { live.contains($0.key) }
+        batchQuietMs = batchQuietMs.filter { live.contains($0.key) }
+        if !unsuppressible.isEmpty {
+            let owed = Set(pending.map(KeyedPair.init))
+            unsuppressible.formIntersection(owed)
+        }
     }
 
     /// Spec 11: dropped once `receiptMaxAgeMs` has passed since it was queued, inclusive.
@@ -1243,47 +1854,66 @@ public actor DeliveryEngine {
         now - entry.firstArrivedAtMs >= config.receiptMaxAgeMs
     }
 
-    /// Everything pending at the end of a hold-off, or the batch's (jittered) debounce.
-    private func flushIsDue(now: Int64) -> Bool {
-        if flushAllIsDue { return true }
-        guard let due = flushDueAt() else { return false }
+    /// Everything pending at the end of a key's hold-off, or the key's batch (jittered) quiet delay.
+    private func flushIsDue(keyId: UInt32, now: Int64) -> Bool {
+        if flushAllIsDue(keyId) { return true }
+        guard let due = flushDueAt(keyId: keyId) else { return false }
         return now >= due
     }
 
-    /// A refusal's hold-off flushes everything at its end (spec 11): something pending now was
+    /// A refusal's hold-off flushes everything of its key at its end (spec 11): something pending now was
     /// already pending then (restored, or queued during it). An entry that arrived after the end
     /// follows its own timers. Only meaningful once the hold-off is over.
-    private var flushAllIsDue: Bool {
-        flushAllAfterHoldOff && pending.contains { $0.lastArrivedAtMs <= receiptHoldOffUntilMs }
+    private func flushAllIsDue(_ keyId: UInt32) -> Bool {
+        flushAllAfterHoldOff.contains(keyId)
+            && pending.contains { $0.crewKeyId == keyId && $0.lastArrivedAtMs <= holdOffEnd(keyId) }
     }
 
-    /// Debounce after the last arrival, capped by the max delay after the first, plus the batch's
-    /// jitter (both bounds move by it, so it is never earlier than without the knob).
-    private func flushDueAt() -> Int64? {
-        guard let first = pending.map(\.firstArrivedAtMs).min(),
-              let last = pending.map(\.lastArrivedAtMs).max() else { return nil }
-        return min(last + config.receiptDebounceMs, first + config.receiptMaxDelayMs) + batchJitter()
+    /// Quiet delay after the last arrival, capped by the max delay after the first, plus the batch's
+    /// jitter (both bounds move by it, so it is never earlier than without the knob). Of one crew key.
+    private func flushDueAt(keyId: UInt32) -> Int64? {
+        let entries = pendingEntries(of: keyId)
+        guard let first = entries.map(\.firstArrivedAtMs).min(),
+              let last = entries.map(\.lastArrivedAtMs).max() else { return nil }
+        return min(last + quietDelay(keyId: keyId), first + config.receiptMaxDelayMs) + batchJitter(keyId: keyId)
     }
 
-    /// 0...`receiptJitterMs`, drawn once per batch (redrawn after the queue empties).
-    private func batchJitter() -> Int64 {
+    /// The quiet delay of the key's batch: `receiptDebounceMs` in legacy mode; in Draft 10 mode drawn
+    /// uniformly from `receiptQuietMinMs...receiptQuietMaxMs` once per batch, so that receivers do not
+    /// flush together (spec 11, Draft 10), and kept until the key's queue empties.
+    private func quietDelay(keyId: UInt32) -> Int64 {
+        guard legacyCipher == nil else { return config.receiptDebounceMs }
+        if let drawn = batchQuietMs[keyId] { return drawn }
+        let low = config.receiptQuietMinMs
+        let high = max(low, config.receiptQuietMaxMs)
+        let span = Double(high - low + 1)
+        let quiet = min(high, max(low, low + Int64((span * random()).rounded(.down))))
+        batchQuietMs[keyId] = quiet
+        return quiet
+    }
+
+    /// 0...`receiptJitterMs`, drawn once per batch of the key (redrawn after its queue empties).
+    private func batchJitter(keyId: UInt32) -> Int64 {
         guard config.receiptJitterMs > 0 else { return 0 }
-        if let jitter = batchJitterMs { return jitter }
+        if let jitter = batchJitterMs[keyId] { return jitter }
         let drawn = Int64((Double(config.receiptJitterMs) * random()).rounded(.down))
         let jitter = min(max(0, drawn), config.receiptJitterMs)
-        batchJitterMs = jitter
+        batchJitterMs[keyId] = jitter
         return jitter
     }
 
-    /// The oldest pending entries up to 10, counting both lists; the entries of one pair (a restored
-    /// receipt and a read queued beside it) always go together (spec 11).
-    private func nextChunk() -> [PendingReceipt] {
+    /// The oldest pending entries of `keyId` up to 10, counting both lists; the entries of one pair (a
+    /// restored receipt and a read queued beside it) always go together (spec 11). One envelope is
+    /// sealed with one crew key, so it lists only that key's pairs (spec 11, Draft 10 "Receipts per crew").
+    private func nextChunk(keyId: UInt32) -> [PendingReceipt] {
         var chunk: [PendingReceipt] = []
         var taken = Set<Int>()
         var entries = 0
-        for index in pending.indices where !taken.contains(index) {
+        for index in pending.indices where !taken.contains(index) && pending[index].crewKeyId == keyId {
             let pair = pending[index].pair
-            let group = pending.indices[index...].filter { !taken.contains($0) && pending[$0].pair == pair }
+            let group = pending.indices[index...].filter {
+                !taken.contains($0) && pending[$0].pair == pair && pending[$0].crewKeyId == keyId
+            }
             let count = group.reduce(0) { $0 + pending[$1].entryCount }
             guard entries + count <= CrewCipher.maxReceipts else { break }
             for member in group {
@@ -1304,7 +1934,7 @@ public actor DeliveryEngine {
     }
 
     /// Sends the oldest `maxReceipts` pending entries, receipts and reads together. False means stop and wait.
-    private func flushChunk(myNode: UInt32) async -> Bool {
+    private func flushChunk(myNode: UInt32, keyId: UInt32) async -> Bool {
         // Ask before sealing: while the gate refuses, the entries stay and nothing is sealed.
         if await sendIsGated() {
             receiptBlockedUntilMs = clock.nowMs() + config.sendErrorRetryDelayMs
@@ -1314,17 +1944,23 @@ public actor DeliveryEngine {
         // A refusal handled while the gate was asked started a hold-off (spec 11): nothing is
         // sealed or written, and no 5 s block; its end flushes everything. No await from here to
         // the send handle below, so a later refusal finds it to cancel.
-        guard clock.nowMs() >= receiptHoldOffUntilMs else { return false }
+        guard clock.nowMs() >= holdOffEnd(keyId) else { return false }
         // Reads may have been turned off while the gate was asked: no await up to the seal below.
         applyReadSwitch()
-        let chunk = nextChunk()
+        let chunk = nextChunk(keyId: keyId)
         guard myNode != 0 else { return false }
         // Only if the switch just emptied the queue: the pass looks again.
-        guard !chunk.isEmpty else { return pending.isEmpty }
+        guard !chunk.isEmpty else { return pendingEntries(of: keyId).isEmpty }
         let batch = ReceiptBatch(
             sentAtMs: clock.nowMs(),
             receipts: chunk.filter(\.carriesReceipt).map(\.pair),
             reads: chunk.filter(\.read).map(\.pair))
+        // Its crew key is gone (`updateKeys` purges these, so this is a race): nobody can read it.
+        guard let cipher = crewCipher(keyId: keyId) else {
+            removePending(chunk)
+            await persist()
+            return true
+        }
         let writtenOn = connection
         sendsInFlight += 1
         do {
@@ -1338,9 +1974,8 @@ public actor DeliveryEngine {
             emit(.receiptsSent(
                 fromNode: myNode, packetId: packetId, receipts: batch.receipts, reads: batch.reads, isRepeat: false))
             inFlightReceipts = []
-            for sent in chunk where sent.read { recordReadPair(sent.pair) }
+            for sent in chunk where sent.read { recordReadPair(sent.pair, crewKeyId: sent.crewKeyId) }
             removePending(chunk)
-            if pending.isEmpty { batchJitterMs = nil }
             // Lost on the air it is not retried (the sender's retry repairs it); refused it is
             // restored, but only on the connection that wrote it.
             if connection == writtenOn {
@@ -1402,7 +2037,9 @@ public actor DeliveryEngine {
     /// beside an in-flight receipt for the same text stays.
     private func removePending(_ entries: [PendingReceipt]) {
         for sent in entries {
-            if let index = pending.firstIndex(where: { $0.pair == sent.pair && $0.read == sent.read }) {
+            if let index = pending.firstIndex(where: {
+                $0.pair == sent.pair && $0.read == sent.read && $0.crewKeyId == sent.crewKeyId
+            }) {
                 pending.remove(at: index)
             }
         }
@@ -1428,6 +2065,7 @@ public actor DeliveryEngine {
 
     /// One pair and one kind (`read` false: the receipt).
     private struct CarriedKey: Hashable {
+        var crewKeyId: UInt32
         var node: UInt32
         var msgId: UInt64
         var read: Bool
@@ -1438,14 +2076,14 @@ public actor DeliveryEngine {
         let seq = receiptWriteSeq
         receiptWriteSeq += 1
         for entry in entries {
-            if entry.carriesReceipt { lastCarriedSeq[CarriedKey(node: entry.fromNode, msgId: entry.msgId, read: false)] = seq }
-            if entry.read { lastCarriedSeq[CarriedKey(node: entry.fromNode, msgId: entry.msgId, read: true)] = seq }
+            if entry.carriesReceipt { lastCarriedSeq[CarriedKey(crewKeyId: entry.crewKeyId, node: entry.fromNode, msgId: entry.msgId, read: false)] = seq }
+            if entry.read { lastCarriedSeq[CarriedKey(crewKeyId: entry.crewKeyId, node: entry.fromNode, msgId: entry.msgId, read: true)] = seq }
         }
         return seq
     }
 
     private func carriedAfter(_ seq: Int, _ entry: PendingReceipt, read: Bool) -> Bool {
-        (lastCarriedSeq[CarriedKey(node: entry.fromNode, msgId: entry.msgId, read: read)] ?? -1) > seq
+        (lastCarriedSeq[CarriedKey(crewKeyId: entry.crewKeyId, node: entry.fromNode, msgId: entry.msgId, read: read)] ?? -1) > seq
     }
 
     /// Ends the wait of envelopes written longer than `receiptResultWaitMs` ago, and forgets the
@@ -1496,22 +2134,26 @@ public actor DeliveryEngine {
         var reads = 0
         for entry in refused.entries where !isAged(entry, now: now) {
             let receipt = entry.carriesReceipt && !carriedAfter(refused.seq, entry, read: false)
-                && !pending.contains { $0.pair == entry.pair && $0.carriesReceipt }
+                && !pending.contains { $0.pair == entry.pair && $0.crewKeyId == entry.crewKeyId && $0.carriesReceipt }
             let read = entry.read && sendsReads && !carriedAfter(refused.seq, entry, read: true)
-                && !pending.contains { $0.pair == entry.pair && $0.read }
+                && !pending.contains { $0.pair == entry.pair && $0.crewKeyId == entry.crewKeyId && $0.read }
             guard receipt || read else { continue }
             insertByAge(PendingReceipt(
                 fromNode: entry.fromNode, msgId: entry.msgId, firstArrivedAtMs: entry.firstArrivedAtMs,
-                lastArrivedAtMs: entry.lastArrivedAtMs, read: read, withReceipt: read && receipt))
+                lastArrivedAtMs: entry.lastArrivedAtMs, read: read, withReceipt: read && receipt,
+                crewKeyId: entry.crewKeyId))
             if receipt { receipts += 1 }
             if read { reads += 1 }
         }
         // Its entries are pending again, so they get their own repeat when they go out.
         repeats.removeAll { $0.seq == refused.seq }
-        receiptHoldOffUntilMs = max(receiptHoldOffUntilMs, now + config.rejectedDelayMs(random: random()))
-        flushAllAfterHoldOff = true
-        // A chunk still waiting inside `sender.send` must not be written inside the hold-off.
-        inFlightReceiptSend?.cancel()
+        // Per crew key: the refused envelope's key waits, another crew's batches do not (spec 11, Draft 10).
+        let refusedKeyId = refused.entries.first?.crewKeyId ?? 0
+        receiptHoldOffUntilMs[refusedKeyId] = max(
+            holdOffEnd(refusedKeyId), now + config.rejectedDelayMs(random: random()))
+        flushAllAfterHoldOff.insert(refusedKeyId)
+        // A chunk of this key still waiting inside `sender.send` must not be written inside the hold-off.
+        if inFlightReceipts.first.map({ $0.crewKeyId == refusedKeyId }) ?? true { inFlightReceiptSend?.cancel() }
         emit(.receiptsRequeued(packetId: refused.packetId, receipts: receipts, reads: reads))
         if receipts + reads > 0 { await persist() }
         flushSignal.signal()
@@ -1529,7 +2171,7 @@ public actor DeliveryEngine {
         entries.filter(\.carriesReceipt).map {
             PendingReceipt(
                 fromNode: $0.fromNode, msgId: $0.msgId, firstArrivedAtMs: $0.firstArrivedAtMs,
-                lastArrivedAtMs: $0.lastArrivedAtMs)
+                lastArrivedAtMs: $0.lastArrivedAtMs, crewKeyId: $0.crewKeyId)
         }
     }
 
@@ -1543,6 +2185,7 @@ public actor DeliveryEngine {
         guard due.connection == connection, sealingNodeNum == me else { return }
         let entries = due.entries
         let batch = ReceiptBatch(sentAtMs: clock.nowMs(), receipts: entries.map(\.pair), reads: [])
+        guard let first = entries.first, let cipher = crewCipher(keyId: first.crewKeyId) else { return }
         do {
             let payload = try cipher.seal(.receipts(batch), fromNode: me)
             let packetId = try await sender.send(receiptsPacket(payload))
@@ -1554,21 +2197,22 @@ public actor DeliveryEngine {
         }
     }
 
-    private struct PairKey: Hashable {
-        var node: UInt32
-        var msgId: UInt64
-    }
-
     private func nextFlushDeadline() -> Int64? {
         var best: Int64?
         func consider(_ t: Int64) { best = min(best ?? t, t) }
         let ready = sealingNodeNum != nil
-        if let due = flushAllIsDue ? receiptHoldOffUntilMs : flushDueAt() {
-            if ready { consider(max(due, receiptBlockedUntilMs, receiptHoldOffUntilMs)) }
+        for keyId in pendingKeyIds {
+            if let due = flushAllIsDue(keyId) ? holdOffEnd(keyId) : flushDueAt(keyId: keyId) {
+                if ready { consider(max(due, receiptBlockedUntilMs, holdOffEnd(keyId))) }
+            }
         }
         if let first = pending.map(\.firstArrivedAtMs).min() { consider(first + config.receiptMaxAgeMs) }
         // Repeats wait behind a due flush that is blocked, so they share its block.
-        if ready, let due = repeats.first?.dueAtMs { consider(max(due, receiptHoldOffUntilMs, receiptBlockedUntilMs)) }
+        if ready {
+            for due in repeats {
+                consider(max(due.dueAtMs, holdOffEnd(due.entries.first?.crewKeyId ?? 0), receiptBlockedUntilMs))
+            }
+        }
         return best
     }
 
@@ -1595,6 +2239,37 @@ public actor DeliveryEngine {
 }
 
 // MARK: - Helpers
+
+extension KeyedReplayWindow {
+    /// The crew key ids that have entries, read the same way as `removingEntries(of:)`.
+    var crewKeyIds: Set<UInt32> {
+        guard count > 0,
+              let data = try? JSONEncoder().encode(self),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let entries = object["entries"] as? [[String: Any]] else { return [] }
+        return Set(entries.compactMap { entry in
+            entry["role"] as? String == KeyRole.Kind.crew.rawValue ? (entry["keyId"] as? NSNumber)?.uint32Value : nil
+        })
+    }
+
+    /// The window without the entries of `key` (a crew that was left). `KeyedReplayWindow` keeps its
+    /// entries private, so this goes through its stable, validated JSON shape; a window that cannot be
+    /// re-read comes back empty (spec 9: never trust a stored window).
+    func removingEntries(of key: ReplayKey) -> KeyedReplayWindow {
+        guard count > 0,
+              let data = try? JSONEncoder().encode(self),
+              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let entries = object["entries"] as? [[String: Any]] else { return self }
+        object["entries"] = entries.filter {
+            !($0["role"] as? String == key.role.rawValue && ($0["keyId"] as? NSNumber)?.uint32Value == key.keyId)
+        }
+        guard let rewritten = try? JSONSerialization.data(withJSONObject: object),
+              let window = try? JSONDecoder().decode(KeyedReplayWindow.self, from: rewritten) else {
+            return KeyedReplayWindow(capacity: capacity)
+        }
+        return window
+    }
+}
 
 /// Airtime limits the app may set at run time (`DeliveryEngine.setRetryLimits`); the defaults change nothing.
 public struct DeliveryRetryLimits: Sendable, Equatable {

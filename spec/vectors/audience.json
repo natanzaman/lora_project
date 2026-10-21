@@ -1,0 +1,1765 @@
+{
+ "format": 1,
+ "audience_gate": [
+  {
+   "name": "personal_text",
+   "role": "personal",
+   "type": 1,
+   "result": "wrongAudience"
+  },
+  {
+   "name": "personal_receipts",
+   "role": "personal",
+   "type": 2,
+   "result": "wrongAudience"
+  },
+  {
+   "name": "personal_roster",
+   "role": "personal",
+   "type": 3,
+   "result": "ok"
+  },
+  {
+   "name": "personal_event",
+   "role": "personal",
+   "type": 4,
+   "result": "ok"
+  },
+  {
+   "name": "crew_text",
+   "role": "crew",
+   "type": 1,
+   "result": "ok"
+  },
+  {
+   "name": "crew_receipts",
+   "role": "crew",
+   "type": 2,
+   "result": "ok"
+  },
+  {
+   "name": "crew_roster",
+   "role": "crew",
+   "type": 3,
+   "result": "wrongAudience"
+  },
+  {
+   "name": "crew_event",
+   "role": "crew",
+   "type": 4,
+   "result": "ok"
+  }
+ ],
+ "open_as": [
+  {
+   "name": "crew_text_ok",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220c780180c9c2bd30b9d8c58af82a1b36b73eed949de1b2d424c825a34837da094d3633e9e7c7e624eb5b",
+   "result": "ok",
+   "key_role": "crew",
+   "type": 1,
+   "msg_id": "780180c9c2bd30b9"
+  },
+  {
+   "name": "crew_event_ok",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d67bc0b01220cc97d1276844f265c5d83f2252a20f6d8072a242906a57fa2ade2e36ca127c0f3d39552171e63703f190cc4e4c786",
+   "result": "ok",
+   "key_role": "crew",
+   "type": 4,
+   "msg_id": "c97d1276844f265c"
+  },
+  {
+   "name": "crew_receipts_ok",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110021d67bc0b01220c03223cfd58f8939c490191ec2a27c558acf811a0a5b5937263a5c7bf1d8629621804e267c0c717882bc8dc987117c09f4dbcde8e2b",
+   "result": "ok",
+   "key_role": "crew",
+   "type": 2,
+   "msg_id": "03223cfd58f8939c"
+  },
+  {
+   "name": "friends_event_ok",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d63eaeb4f220cf40ae1dd31071bdffd7a36432a1928aed44fede184ba285c33f3d960f479f5907524716fad34c2",
+   "result": "ok",
+   "key_role": "personal",
+   "type": 4,
+   "msg_id": "f40ae1dd31071bdf"
+  },
+  {
+   "name": "friends_roster_ok",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110031d63eaeb4f220c9b2bf37b2fa2989c584233422a2eacc9a15c2c3dadf319ec5c060f09ab896cee1b4a516984d00fbd5cc2fe3246fd463f7058b9243db9c1c16bf54ba9",
+   "result": "ok",
+   "key_role": "personal",
+   "type": 3,
+   "msg_id": "9b2bf37b2fa2989c"
+  },
+  {
+   "name": "text_under_personal_key",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d63eaeb4f220c29f5312bd7922a765069b6f42a1bf6d9d2d53130086a37c6692a51e2c23a4f3f24130bf83c98546e96",
+   "result": "wrongAudience"
+  },
+  {
+   "name": "receipts_under_personal_key",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110021d63eaeb4f220c0864de5bbb4f5bd6bf6d38e52a278712f3d056c666e7909202c7e84e3e1c192a5ce82fe4ab5a6cbce150445f5c88afefe8232feb85",
+   "result": "wrongAudience"
+  },
+  {
+   "name": "roster_under_crew_key",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110031d67bc0b01220c5dea03b7dff81d641c100c1c2a2e05f7543dd0565aba3536e7d162641753cf8e373617eb479b93ff90a171299083773d054a03214c11b85432584dd5",
+   "result": "wrongAudience"
+  },
+  {
+   "name": "unknown_crew_key_id",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220ce8b15320c481ae445f19e4882a1b99320bc727978734e5b2764fd57d79713ec192080c0d9bee0c2195",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "no_keys_but_personal_event_ok",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [],
+   "other_personal_keys": [],
+   "from_node": 1000001,
+   "envelope": "080110041d63eaeb4f220ce2849c9b553f6286c5c0a06c2a19a086f3e5962cc5b8659b3ba2695c32cd0a73283886b7f4b440",
+   "result": "ok",
+   "key_role": "personal",
+   "type": 4,
+   "msg_id": "e2849c9b553f6286"
+  },
+  {
+   "name": "other_friends_key_never_tried",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d49304583220ce5ce9211cdbb7bda5dccee862a1943b632f23ad6d413b3008613e816d9687aaff686ea05cdf36a",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "other_friends_key_text_never_tried",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d49304583220c85a724dd42cbbdf5778a69ee2a1b68b7a074d1b0a699c22c0a0046cf0a7c8cac0ea8c57ed83ae55f91",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "own_key_not_tried_on_friend_channel",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d4a08e022220cb1077eee19ed96881f3535a32a19877a5b2b08cd4572376455c0c38a1a2b40fae97d328c16f732",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "own_key_text_not_tried_on_friend_channel",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d4a08e022220cae874ee71fc6603b05f8fc1b2a1b1bcdd95b0317e6548a50c5dbfcf5d45f8b382ea3412165ec2e5ddd",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "crew_key_id_zero_absent_field",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "08011001220cc487259e73861a3ce082cdb12a1bfc99684b2a97fe155345610c3ea049d3d2d43e2048d9a54ddc9396",
+   "result": "ok",
+   "key_role": "crew",
+   "type": 1,
+   "msg_id": "c487259e73861a3c"
+  },
+  {
+   "name": "crew_key_id_zero_explicit_field",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d00000000220c1ece6c00b0c91afaec13d9f02a1b2a7622afc461ba5569288197a89ca7f4c04c4360ee19b04e3b115a",
+   "result": "ok",
+   "key_role": "crew",
+   "type": 1,
+   "msg_id": "1ece6c00b0c91afa"
+  },
+  {
+   "name": "crew_key_id_zero_not_held",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "08011001220c164a05d559f6a4e3c3539ecd2a1bc5c161cff15fa2345c9df03350172aee147b3944f5670614c6b611",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "many_crew_keys_select_by_key_id",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+    "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+    "d6cd8f11a4e6d004281dc63d0860d7ebf9342f347847e784363d9421e5238072",
+    "0bcd94260265a05c2614fa8b4cac4bdc4f70309b8a9de5626392ec2940e1db58"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d74da4000220cadd467b0fb796747e24028d32a201b2add42ae2f73739e984c4a1dd85df0f43a09dd8ccd7690357692fa5d04aa1c",
+   "result": "ok",
+   "key_role": "crew",
+   "type": 4,
+   "msg_id": "add467b0fb796747"
+  },
+  {
+   "name": "many_crew_keys_first_listed",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+    "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+    "d6cd8f11a4e6d004281dc63d0860d7ebf9342f347847e784363d9421e5238072",
+    "0bcd94260265a05c2614fa8b4cac4bdc4f70309b8a9de5626392ec2940e1db58"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110021d67bc0b01220cf2e8f667e35c20893051e0852a2754e21bc50c7022e5d442e414aebcd1d2a53a8be73a5eb20c62fb6be212044c77030ecbb3303cf6",
+   "result": "ok",
+   "key_role": "crew",
+   "type": 2,
+   "msg_id": "f2e8f667e35c2089"
+  },
+  {
+   "name": "many_crew_keys_personal_wins_by_id",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+    "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+    "d6cd8f11a4e6d004281dc63d0860d7ebf9342f347847e784363d9421e5238072",
+    "0bcd94260265a05c2614fa8b4cac4bdc4f70309b8a9de5626392ec2940e1db58"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110031d63eaeb4f220c6ba2d503edc2f2bbeaf847fc2a2eff28c66c0d55d35519c1211ac7c0b75c3fa72a7e1ae93e6564bc07e5d9d9c9ea5a8d7eea6c7bba350384cdbfab6e",
+   "result": "ok",
+   "key_role": "personal",
+   "type": 3,
+   "msg_id": "6ba2d503edc2f2bb"
+  },
+  {
+   "name": "wrong_from_node_auth_failed",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000002,
+   "envelope": "080110011d67bc0b01220c6b3eba884f4cd758316ba3072a1b813e9432defd5b01821f75408a6566e249db427d13c771795a7d7c",
+   "result": "authFailed"
+  },
+  {
+   "name": "wrong_from_node_auth_failed_personal",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000002,
+   "envelope": "080110041d63eaeb4f220c40d2297fa21942d3af4c91872a19c19bdfdd6c04502cc8c338323f7346a82fad0fab2f7f4cdd22",
+   "result": "authFailed"
+  },
+  {
+   "name": "tampered_ciphertext_auth_failed",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220c293552e65965ec78b24b007b2a1ba5090455ddcab6adf466c9daf013070c37fb3d105bfb038588ca84",
+   "result": "authFailed"
+  },
+  {
+   "name": "key_id_of_personal_key_sealed_with_other_key",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d63eaeb4f220c4449f1d4e7e91e535017db6f2a193e1f9d13606d396aa7eaa39c642d9e44d5cb2aca6f18e4bed2",
+   "result": "authFailed"
+  },
+  {
+   "name": "key_id_of_crew_key_sealed_with_other_key",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220ca477b0b58ab2d7bc00d54ab32a1beca61e342cc5a3137276a7bebe31c70db3714314fda3305eef9722",
+   "result": "authFailed"
+  },
+  {
+   "name": "min_length_ciphertext_auth_failed",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220c36fc4e7c294f5523a89582452a110000000000000000000000000000000000",
+   "result": "authFailed"
+  },
+  {
+   "name": "malformed_header_before_key_selection",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "0801100118",
+   "result": "malformed"
+  },
+  {
+   "name": "unknown_type_5_before_key_selection",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "08011005",
+   "result": "unknownType"
+  },
+  {
+   "name": "unknown_type_5_with_matching_key_id",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110051d67bc0b01220c61b06c465fdfe721d9eb7a3f2a2800000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "result": "unknownType"
+  },
+  {
+   "name": "unsupported_version_before_key_selection",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080210011d67bc0b01220c47d484dc96e0f154049538612a2800000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "result": "unsupportedVersion"
+  },
+  {
+   "name": "bad_nonce_length_matching_key_id",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220bf09d9f786f286468534a832a2800000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "result": "badNonceLength"
+  },
+  {
+   "name": "bad_nonce_length_beats_key_id_mismatch",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d0df0ad0b220bf09d9f786f286468534a832a2800000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "result": "badNonceLength"
+  },
+  {
+   "name": "bad_nonce_length_beats_short_ciphertext",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220bf09d9f786f286468534a832a03000000",
+   "result": "badNonceLength"
+  },
+  {
+   "name": "type_5_beats_bad_nonce",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110051d67bc0b01220bf09d9f786f286468534a832a2800000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "result": "unknownType"
+  },
+  {
+   "name": "short_ciphertext_matching_crew_key_id_16_bytes",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d67bc0b01220cf09d9f786f286468534a83002a1000000000000000000000000000000000",
+   "result": "ciphertextTooShort"
+  },
+  {
+   "name": "short_ciphertext_matching_crew_key_id_1_byte",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d67bc0b01220cf09d9f786f286468534a83002a0100",
+   "result": "ciphertextTooShort"
+  },
+  {
+   "name": "short_ciphertext_matching_crew_key_id_empty",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d67bc0b01220cf09d9f786f286468534a8300",
+   "result": "ciphertextTooShort"
+  },
+  {
+   "name": "short_ciphertext_matching_personal_key_id_16_bytes",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d63eaeb4f220cf09d9f786f286468534a83002a1000000000000000000000000000000000",
+   "result": "ciphertextTooShort"
+  },
+  {
+   "name": "short_ciphertext_absent_key_id_zero_crew_held",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "66657374792d6d6573682f6b65796964302f746573742f2e00000000ff1d224b",
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "08011004220cf09d9f786f286468534a83002a1000000000000000000000000000000000",
+   "result": "ciphertextTooShort"
+  },
+  {
+   "name": "short_ciphertext_no_matching_key_id_16_bytes",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d0df0ad0b220cf09d9f786f286468534a83002a1000000000000000000000000000000000",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "short_ciphertext_no_matching_key_id_empty",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d0df0ad0b220cf09d9f786f286468534a8300",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "short_ciphertext_absent_key_id_no_zero_key_held",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "08011004220cf09d9f786f286468534a83002a1000000000000000000000000000000000",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "short_ciphertext_other_friends_key_id_16_bytes",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d49304583220cf09d9f786f286468534a83002a1000000000000000000000000000000000",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "short_ciphertext_own_key_id_16_bytes_on_friend_channel",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d4a08e022220cf09d9f786f286468534a83002a1000000000000000000000000000000000",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "short_ciphertext_crew_key_not_held_16_bytes",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d67bc0b01220cf09d9f786f286468534a83002a1000000000000000000000000000000000",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "invalid_body_beats_wrong_audience_text_personal",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d63eaeb4f220c6040f35c6feaf43ed4db6ae72a1c2c4eb8f37d668f37637e8808534e730779f5f02fbc28847fc7a4d5e8",
+   "result": "invalidBody"
+  },
+  {
+   "name": "invalid_body_beats_wrong_audience_roster_crew",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110031d67bc0b01220cacb93ba21837c5cd3fe4fea22a2e663b1ad288b0c31963f2e4661c37472a2660353bc36d8e2772774079c86e6eec95fb0052f2b6cd794e01d961852e",
+   "result": "invalidBody"
+  },
+  {
+   "name": "malformed_body_beats_wrong_audience_text_personal",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d63eaeb4f220ca2e7913a67c680af47eeb7602a123e205982b9be8a5381efc4efc51e71accbcf",
+   "result": "malformedBody"
+  },
+  {
+   "name": "malformed_body_beats_wrong_audience_roster_crew",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110031d67bc0b01220c3fa75a34112fb2fbd7e705a52a127efaea9c890c03b04bed1ebe9cad6b2e18bf",
+   "result": "malformedBody"
+  },
+  {
+   "name": "malformed_body_beats_wrong_audience_receipts_personal",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110021d63eaeb4f220ca623f3ab641760cf911fbc5c2a12cc479239fa6729722b50ca07cf80750f0189",
+   "result": "malformedBody"
+  },
+  {
+   "name": "malformed_body_event_personal",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d63eaeb4f220c47335376952425a9c3306cf52a128534cbd9f90cea275efbcacf29420027077f",
+   "result": "malformedBody"
+  },
+  {
+   "name": "malformed_body_text_crew",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220cac63d1902ceb844574f80db92a12eaed68d5618777adedbc5a7291e5f3b3ce1a",
+   "result": "malformedBody"
+  },
+  {
+   "name": "invalid_body_event_kind_9_personal",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d63eaeb4f220c41ec08c668e6498f8b3aba872a19c355b035a21b01470990a8809eae0bf764ee0eec08b66b6002",
+   "result": "invalidBody"
+  },
+  {
+   "name": "invalid_body_text_future_timestamp_crew",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220ca94d2a43c724d5c81f7f45b12a1cda9731b5fbc6d82553f8d5a3b8ed700b7b8568cb57cc4b43b2ac2f50",
+   "result": "invalidBody"
+  },
+  {
+   "name": "invalid_body_roster_node_num_personal",
+   "person_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110031d63eaeb4f220c9ae776bf40a2301449c687eb2a2e6923b31425631cd5536cd377e83a7eacce425944a3096682abd69df738587ea53ee91403797df5271041bcc56be3",
+   "result": "invalidBody"
+  },
+  {
+   "name": "own_person_event_ok",
+   "person_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d4a08e022220c466d64191c8b6d2220ab82e32a1934e4ecba33a06205467b6dbf3ea18aeb2ef7d1587110e39464",
+   "result": "ok",
+   "key_role": "personal",
+   "type": 4,
+   "msg_id": "466d64191c8b6d22"
+  },
+  {
+   "name": "own_person_roster_ok",
+   "person_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110031d4a08e022220ce16453f8cbd5c8eabcc44e582a2e30236f38a6cfbe34e774cc589cd2346f03c0998141f98a70914edfd000f5c3cbc2a352f10dda9d60d166f0cff773",
+   "result": "ok",
+   "key_role": "personal",
+   "type": 3,
+   "msg_id": "e16453f8cbd5c8ea"
+  },
+  {
+   "name": "own_person_crew_text_ok",
+   "person_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d67bc0b01220ce8377c5e2b750b03150bbc382a1bc94e34a410460f42c4cd3d9b1aab0bbdae58d234c947839cb145ea",
+   "result": "ok",
+   "key_role": "crew",
+   "type": 1,
+   "msg_id": "e8377c5e2b750b03"
+  },
+  {
+   "name": "own_person_text_under_own_key_wrong_audience",
+   "person_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110011d4a08e022220c1caf48874967b26d69c629342a1bf51c9c875373a08fe5cdb5897ebc83923d2326fa012075fed460c1",
+   "result": "wrongAudience"
+  },
+  {
+   "name": "own_person_receipts_under_own_key_wrong_audience",
+   "person_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110021d4a08e022220ce34f4c8e53af7f675927b37c2a2781a01855087649ce2bc2993ba2e8d95baf4655e4cf1b7958201587a7029310f5dd0321c1d02b50",
+   "result": "wrongAudience"
+  },
+  {
+   "name": "own_person_friends_key_never_tried",
+   "person_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d63eaeb4f220cc90691529c9d2501bef22c702a195e0ef834290b7c95b0dbeeb30940ff413ec167a11feef0b3a9",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "own_person_other_friends_key_never_tried",
+   "person_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d49304583220c99bcac5ed077355f7439a5282a19096a6c537437982dd6d04e21518422b296e1f95b598a808e00",
+   "result": "keyIdMismatch"
+  },
+  {
+   "name": "own_person_short_ciphertext_own_key_id",
+   "person_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000001,
+   "envelope": "080110041d4a08e022220cf09d9f786f286468534a83002a1000000000000000000000000000000000",
+   "result": "ciphertextTooShort"
+  },
+  {
+   "name": "own_person_wrong_from_node_auth_failed",
+   "person_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "own_key": "0000000000000000000000000000000000000000000000000000000000000000",
+   "crew_keys": [
+    "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0"
+   ],
+   "other_personal_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "95264e2cae130c1ee9f9efa7fdb7a8e1484ab8fb9060b1081fab979affb099c3"
+   ],
+   "from_node": 1000003,
+   "envelope": "080110041d4a08e022220c3c2f59dd0585d9a750089d132a199b1c6d7a55b01b347394082bb8af70186fe0bd9a3100ef629c",
+   "result": "authFailed"
+  }
+ ],
+ "attribute": [
+  {
+   "name": "decoded_ch0_own_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000005,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "owner",
+   "owner": "me"
+  },
+  {
+   "name": "decoded_ch0_own_second_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000006,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "owner",
+   "owner": "me"
+  },
+  {
+   "name": "decoded_ch0_friend_node_unbound",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "decoded_ch0_unregistered_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000077,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "own_node_missing_from_registry",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000005,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "owner",
+   "owner": "me"
+  },
+  {
+   "name": "own_node_registered_to_other_person",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000005,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "owner",
+   "owner": "me"
+  },
+  {
+   "name": "own_node_listed_under_two_uids",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000005,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000005,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "owner",
+   "owner": "me"
+  },
+  {
+   "name": "decoded_ch0_second_node_listed_twice_under_me",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000006,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000006,
+     "owner": "me"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "owner",
+   "owner": "me"
+  },
+  {
+   "name": "decoded_ch0_second_node_listed_under_two_uids",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000006,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000006,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "decoded_ch0_second_node_registered_to_friend_only",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000006,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "decoded_ch0_without_personal_match_second_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000006,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": false,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "decoded_ch0_without_personal_match_own_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000006,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": false,
+   "packet": {
+    "from_node": 1000005,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "decoded_ch0_without_personal_match_friend_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": false,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "uid_case_differs_is_another_person",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000006,
+     "owner": "ME"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "uid_nfd_vs_nfc_is_another_person",
+   "own_node": 1000005,
+   "own_uid": "Café",
+   "registry": [
+    {
+     "node_num": 1000006,
+     "owner": "Café"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "uid_nfd_same_bytes_is_own_person",
+   "own_node": 1000005,
+   "own_uid": "Café",
+   "registry": [
+    {
+     "node_num": 1000006,
+     "owner": "Café"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "owner",
+   "owner": "Café"
+  },
+  {
+   "name": "uid_non_ascii_two_uids_registered_to_none",
+   "own_node": 1000005,
+   "own_uid": "Café",
+   "registry": [
+    {
+     "node_num": 1000006,
+     "owner": "Café"
+    },
+    {
+     "node_num": 1000006,
+     "owner": "Café"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": false
+   },
+   "result": "unboundNode"
+  },
+  {
+   "name": "decoded_ch1_friend_node_not_attributed",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": true,
+    "channel": 1,
+    "pki_encrypted": false
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_ch2_friend_node_not_attributed",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": true,
+    "channel": 2,
+    "pki_encrypted": false
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_ch7_friend_node_not_attributed",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": true,
+    "channel": 7,
+    "pki_encrypted": false
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_ch1_own_node_not_attributed",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000005,
+    "decoded": true,
+    "channel": 1,
+    "pki_encrypted": false
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_ch1_unregistered_node_not_attributed",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000077,
+    "decoded": true,
+    "channel": 1,
+    "pki_encrypted": false
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_ch1_without_personal_match_not_attributed",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": false,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 1,
+    "pki_encrypted": false
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_pki_ch0_from_friend_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_pki_ch0_from_own_second_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000006,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_pki_ch0_from_own_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000005,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_pki_ch0_from_unregistered_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000077,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_pki_ch0_without_personal_match",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000006,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": false,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": true,
+    "channel": 0,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "decoded_pki_ch1_from_friend_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": true,
+    "channel": 1,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "encrypted_pki_ch0_from_friend_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": false,
+    "channel": 0,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "encrypted_pki_ch0_from_own_second_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000006,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000006,
+    "decoded": false,
+    "channel": 0,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "encrypted_pki_hash_channel_from_friend_node",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": false,
+    "channel": 77,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  },
+  {
+   "name": "encrypted_pki_channel_above_255",
+   "own_node": 1000005,
+   "own_uid": "me",
+   "registry": [
+    {
+     "node_num": 1000005,
+     "owner": "me"
+    },
+    {
+     "node_num": 1000001,
+     "owner": "alice"
+    }
+   ],
+   "personal_match": true,
+   "packet": {
+    "from_node": 1000001,
+    "decoded": false,
+    "channel": 256,
+    "pki_encrypted": true
+   },
+   "result": "notAttributed"
+  }
+ ]
+}

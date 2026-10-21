@@ -275,11 +275,15 @@ _PACKET_KEYS = frozenset(("portnum", "to", "channel"))
 _PACKET_TO = frozenset(("broadcast", "own", "other"))
 
 
-def _crew_match(crew_key: CrewKey, channels: dict[int, dict]) -> bool:
+def _crew_match(crew_key: CrewKey | None, channels: dict[int, dict]) -> bool:
     """Section 13.5 crew match: slot 0 present with this crew's name and PSK and role PRIMARY.
 
     A missing slot 0, or one that is DISABLED, SECONDARY or has no role, never matches.
+    Draft 10: the key is the client's own personal key; None (a client that holds a crew key
+    but no personal key of its own) has no personal channel, so the match never holds.
     """
+    if crew_key is None:
+        return False
     channel0 = channels.get(0)
     if not isinstance(channel0, dict):
         return False
@@ -293,7 +297,7 @@ def _crew_match(crew_key: CrewKey, channels: dict[int, dict]) -> bool:
     return _same("PRIMARY", _channel_role(channel0))
 
 
-def connect_guard_writes(crew_key: CrewKey, node_state: dict) -> tuple[bool, list[dict]]:
+def connect_guard_writes(crew_key: CrewKey | None, node_state: dict) -> tuple[bool, list[dict]]:
     """Section 13.5 connect guard: (crew_match, removal writes)."""
     if not isinstance(node_state, dict):
         raise TypeError("node state must be a dict")
@@ -308,9 +312,14 @@ def _is_int(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def send_gate(crew_key: CrewKey, node_state: dict, packet: dict, node_restarting: bool = False) -> str | None:
+def send_gate(crew_key: CrewKey | None, node_state: dict, packet: dict,
+              node_restarting: bool = False) -> str | None:
     """Section 13.5: None (allowed), "notConfiguredForCrew", "notCrewChannel", "extraChannelEnabled"
     or "nodeRestarting".
+
+    Draft 10: `crew_key` is the client's own personal key, or None for a client that holds a
+    crew key but no personal key of its own: the personal-channel match then never holds, so
+    every PRIVATE_APP packet and every direct packet is "notConfiguredForCrew".
 
     packet = {"portnum": int, "to": "broadcast"|"own"|"other", "channel": int}.
     When several rules refuse a packet the reason is, in this order: the send gate (the crew

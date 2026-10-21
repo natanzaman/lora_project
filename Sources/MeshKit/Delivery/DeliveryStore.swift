@@ -13,10 +13,14 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
     /// With `read`: the pair also goes out in `receipts` of the same envelope (spec 11, Upgrade and
     /// Re-receipt), for a client that does not know `reads`. False for `read == false`.
     public var withReceipt: Bool
+    /// Draft 10: the crew key the text was opened with; its receipt goes out sealed with that key
+    /// (spec 11, Draft 10). A file from before version 5 has none: it decodes as 0, a placeholder
+    /// `DeliverySnapshot.migrated(legacyCrewKeyId:)` replaces.
+    public var crewKeyId: UInt32
 
     public init(
         fromNode: UInt32, msgId: UInt64, firstArrivedAtMs: Int64, lastArrivedAtMs: Int64? = nil,
-        read: Bool = false, withReceipt: Bool = false
+        read: Bool = false, withReceipt: Bool = false, crewKeyId: UInt32 = 0
     ) {
         self.fromNode = fromNode
         self.msgId = msgId
@@ -24,6 +28,7 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
         self.lastArrivedAtMs = lastArrivedAtMs ?? firstArrivedAtMs
         self.read = read
         self.withReceipt = read && withReceipt
+        self.crewKeyId = crewKeyId
     }
 
     /// Goes out in `receipts`.
@@ -33,7 +38,7 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
     var pair: Receipt { Receipt(fromNode: fromNode, msgId: msgId) }
 
     private enum CodingKeys: String, CodingKey {
-        case fromNode, msgId, firstArrivedAtMs, lastArrivedAtMs, read, withReceipt
+        case fromNode, msgId, firstArrivedAtMs, lastArrivedAtMs, read, withReceipt, crewKeyId
     }
 
     /// Files from before read receipts have no `read`: a plain receipt. A `read` without
@@ -47,6 +52,7 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
         read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
         let both = try c.decodeIfPresent(Bool.self, forKey: .withReceipt) ?? false
         withReceipt = read && both
+        crewKeyId = try c.decodeIfPresent(UInt32.self, forKey: .crewKeyId) ?? 0
     }
 }
 
@@ -59,14 +65,22 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
     /// event records (`OutboundMessage.event`), which a version 2 build would re-seal as an empty
     /// text under the event's nonce. Version 4 stores each record's body as a tagged `payload`
     /// (`MessagePayload`) in place of the top-level `text` and `event`, which a version 3 build
-    /// cannot decode. Version 1 to 3 files still load, with defaults (no events before 3).
-    public static let currentVersion = 4
+    /// cannot decode. Version 5 (Draft 10) keys the replay window (`keyedReplayWindow`), gives each
+    /// record an `audience` and each pending receipt a `crewKeyId`: a version 4 build would ignore
+    /// them and could re-open a replay hole, so it quarantines the file instead. Version 1 to 4
+    /// files still load, with defaults (no events before 3); `migrated(legacyCrewKeyId:)` makes them
+    /// version 5.
+    public static let currentVersion = 5
 
     public var version: Int
     /// Oldest first.
     public var outbound: [OutboundMessage]
     public var pendingReceipts: [PendingReceipt]
+    /// The Draft 9 window, used by the engine's legacy single-key mode. A Draft 10 engine uses
+    /// `keyedReplayWindow` and leaves this empty.
     public var replayWindow: ReplayWindow
+    /// The Draft 10 window (spec 9), one for all keys; entries are `(role, keyId, fromNode, msgId)`.
+    public var keyedReplayWindow: KeyedReplayWindow
     /// Texts a read entry was already sent for, newest last, at most `maxPendingReceipts` (500):
     /// the "at most one read entry per text" rule must survive a restart (spec 11).
     public var readPairs: [Receipt]
@@ -76,17 +90,19 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
         outbound: [OutboundMessage] = [],
         pendingReceipts: [PendingReceipt] = [],
         replayWindow: ReplayWindow = ReplayWindow(),
-        readPairs: [Receipt] = []
+        readPairs: [Receipt] = [],
+        keyedReplayWindow: KeyedReplayWindow = KeyedReplayWindow()
     ) {
         self.version = version
         self.outbound = outbound
         self.pendingReceipts = pendingReceipts
         self.replayWindow = replayWindow
         self.readPairs = readPairs
+        self.keyedReplayWindow = keyedReplayWindow
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, outbound, pendingReceipts, replayWindow, readPairs
+        case version, outbound, pendingReceipts, replayWindow, readPairs, keyedReplayWindow
     }
 
     /// Stored timestamps must lie in `0..<maxStoredMs` (2^53: exact in a double, far past
@@ -105,6 +121,8 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
         pendingReceipts = try c.decode([PendingReceipt].self, forKey: .pendingReceipts)
         replayWindow = (try? c.decode(ReplayWindow.self, forKey: .replayWindow)) ?? ReplayWindow()
         readPairs = try c.decodeIfPresent([Receipt].self, forKey: .readPairs) ?? []
+        // Same rule for the keyed window (spec 9, Draft 10): invalid or absent -> empty, queue kept.
+        keyedReplayWindow = (try? c.decodeIfPresent(KeyedReplayWindow.self, forKey: .keyedReplayWindow)) ?? KeyedReplayWindow()
 
         func ms(_ v: Int64) -> Bool { v >= 0 && v < Self.maxStoredMs }
         func count(_ v: Int) -> Bool { v >= 0 && v <= Self.maxStoredCount }
@@ -121,6 +139,45 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
             throw DecodingError.dataCorruptedError(
                 forKey: .pendingReceipts, in: c, debugDescription: "pending receipt out of range")
         }
+    }
+}
+
+extension DeliverySnapshot {
+    /// A version 1 to 4 snapshot as version 5 (decision 4a): the Draft 9 window's entries become
+    /// `(crew, legacyCrewKeyId)` entries of the keyed window, every record's audience becomes
+    /// `.crew(legacyCrewKeyId)` and every pending receipt gets that crew key id, because those files
+    /// belonged to one crew's key. Pure; a snapshot already at version 5 or later is returned as is.
+    /// `replayWindow` is left untouched for the engine's legacy mode.
+    public func migrated(legacyCrewKeyId: UInt32) -> DeliverySnapshot {
+        guard version < 5 else { return self }
+        var out = self
+        out.version = 5
+        out.keyedReplayWindow = Self.rekeyed(replayWindow, crewKeyId: legacyCrewKeyId)
+        for i in out.outbound.indices { out.outbound[i].audience = .crew(keyId: legacyCrewKeyId) }
+        for i in out.pendingReceipts.indices { out.pendingReceipts[i].crewKeyId = legacyCrewKeyId }
+        return out
+    }
+
+    /// `ReplayWindow` keeps its entries private, so the re-key goes through its (stable, validated)
+    /// JSON shape: each entry gains `role` and `keyId`; the capacity becomes the Draft 10 one. A window
+    /// that cannot be re-keyed is empty (spec 9: discard, never trust).
+    private static func rekeyed(_ window: ReplayWindow, crewKeyId: UInt32) -> KeyedReplayWindow {
+        guard window.count > 0,
+              let data = try? JSONEncoder().encode(window),
+              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let entries = object["entries"] as? [[String: Any]] else { return KeyedReplayWindow() }
+        object["capacity"] = KeyedReplayWindow.defaultCapacity
+        object["entries"] = entries.map { entry -> [String: Any] in
+            var e = entry
+            e["role"] = KeyRole.Kind.crew.rawValue
+            e["keyId"] = crewKeyId
+            return e
+        }
+        guard let rekeyed = try? JSONSerialization.data(withJSONObject: object),
+              let keyed = try? JSONDecoder().decode(KeyedReplayWindow.self, from: rekeyed) else {
+            return KeyedReplayWindow()
+        }
+        return keyed
     }
 }
 
@@ -170,7 +227,12 @@ public actor FileDeliveryStore: DeliveryStore {
     public let url: URL
     private let file: AtomicJSONFile
 
-    public init(url: URL, clock: MeshClock = SystemClock()) {
+    /// The crew key id a version 1 to 4 file belonged to (one file per crew key before Draft 10), so
+    /// `load` can migrate it (`DeliverySnapshot.migrated`). Nil keeps such a file as it is.
+    private let legacyCrewKeyId: UInt32?
+
+    public init(url: URL, clock: MeshClock = SystemClock(), legacyCrewKeyId: UInt32? = nil) {
+        self.legacyCrewKeyId = legacyCrewKeyId
         self.url = url
         self.file = AtomicJSONFile(url: url, clock: clock, keptCorruptFiles: Self.keptCorruptFiles)
     }
@@ -183,6 +245,7 @@ public actor FileDeliveryStore: DeliveryStore {
             guard (1...DeliverySnapshot.currentVersion).contains(snapshot.version) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+            if let legacyCrewKeyId { return snapshot.migrated(legacyCrewKeyId: legacyCrewKeyId) }
             return snapshot
         } catch {
             file.quarantine()

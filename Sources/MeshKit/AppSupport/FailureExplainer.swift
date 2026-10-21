@@ -345,6 +345,24 @@ public enum FailureExplainer {
             return Explanation(
                 title: "The crew changed", detail: "Nothing was sent: this crew is no longer active on the phone.",
                 advice: ["Write the message again"])
+        case .noCrewKey:
+            return Explanation(
+                title: "No crew to send to", detail: "This phone holds no crew key, so a crew message cannot be sent.",
+                advice: ["Join a crew first"])
+        case .ambiguousCrew:
+            return Explanation(
+                title: "Which crew?", detail: "This phone is in more than one crew and the message did not say which.",
+                advice: ["Pick the crew to send to"])
+        case .noPersonalKey:
+            return Explanation(
+                title: "Your personal key is missing",
+                detail: "Nothing was sent: this phone has no personal key of its own yet.",
+                advice: ["Finish setting up your profile, then send it again"])
+        case .wrongAudience:
+            return Explanation(
+                title: "That cannot go to that group",
+                detail: "This kind of message is not allowed for the chosen group, or the crew is not active on the phone.",
+                advice: ["Choose another group"])
         }
     }
 

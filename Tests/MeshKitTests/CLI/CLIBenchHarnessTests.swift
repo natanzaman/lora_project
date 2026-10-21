@@ -235,6 +235,28 @@ final class CLIBenchHarnessTests: XCTestCase {
         XCTAssertNil(d["packet"])
     }
 
+    /// Draft 10: the new `friendProfile` update has a line and a JSON object of its own.
+    func testFriendProfileHasALineAndAJSONObject() {
+        let update = DeliveryUpdate.friendProfile(owner: "uid-ann", displayName: "Ann", nodeNum: 0x51A0_1001, sentAtMs: 9)
+        let line = CLIFormat.deliveryLine(update)
+        XCTAssertTrue(line.hasPrefix("friend profile"), line)
+        XCTAssertTrue(line.contains("Ann") && line.contains("uid-ann"), line)
+        let d = CLIFormat.deliveryJSON(update, nowMs: 3)
+        XCTAssertEqual(d["event"] as? String, "friendProfile")
+        XCTAssertEqual(d["uid"] as? String, "uid-ann")
+        XCTAssertEqual(d["displayName"] as? String, "Ann")
+        XCTAssertEqual(d["sentAtMs"] as? Int64, 9)
+        XCTAssertEqual(d["t"] as? Int64, 3)
+    }
+
+    /// Draft 10: an outbound event in `sent` prints its state name; `send-text` words it as "not confirmed".
+    func testASentRecordPrintsItsStateAndSendTextDoesNotCallItDelivered() {
+        let record = OutboundMessage(msgId: 4, text: "x", sentAtMs: 1, state: .sent, attempts: 2)
+        XCTAssertTrue(CLIFormat.deliveryStateText(record).hasPrefix("sent (attempt 2)"), CLIFormat.deliveryStateText(record))
+        XCTAssertEqual(CLIFormat.deliveryJSON(.record(.outbound(record)), nowMs: 0)["state"] as? String, "sent")
+        XCTAssertTrue(CLISendTextCommand.sentNotDeliveredMessage.contains("not confirmed delivered"))
+    }
+
     func testPacketLogWarnsOnceOnTheFirstFailedWrite() throws {
         // A read-only handle: every write fails.
         let url = try tempDirectory("readonly").appendingPathComponent("p.jsonl")

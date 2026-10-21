@@ -26,6 +26,9 @@ public struct DeliveryPresentation: Sendable, Equatable {
         case .delivered:
             let count = message.deliveredTo.count
             self.init(label: count > 0 ? "Delivered to \(count)" : "Delivered", isFinal: true)
+        case .sent:
+            // An event to all friends (Draft 10): on air twice, never confirmed by anyone.
+            self.init(label: "Sent", isFinal: true)
         case .failed:
             self = Self.failure(message.failure, attempts: message.attempts)
         case .queued, .handedToNode, .heardOnMesh:
@@ -330,6 +333,9 @@ public enum ConversationTimeline {
         switch m.state {
         case .failed:
             return .failed
+        case .sent:
+            // Went on air, never confirmed: one check, like "heard on mesh".
+            return .sent
         case .delivered:
             return everyoneRead(m, crewNodes: crewNodes, myNodeNum: myNodeNum) ? .read : .delivered
         case .queued, .handedToNode, .heardOnMesh:

@@ -95,6 +95,9 @@ public enum DiagnosticMapper {
                 packetId: packetId, receiptIds: msgIds(receipts), readIds: msgIds(reads), isRepeat: nil)]
         case .receiptsRequeued(let packetId, let receipts, let reads):
             return [.receiptsRequeued(packetId: packetId, receipts: receipts, reads: reads)]
+        case .friendProfile(_, _, let nodeNum, _):
+            // A roster announce from a friend (no new kind): counts and tags only, never the uid or name.
+            return [.rosterAnnounce(from: NodeTag(nodeNum), memberCount: memberCount)]
         }
     }
 
@@ -233,7 +236,7 @@ public struct DiagnosticOutboundTracker: Sendable {
         switch update {
         case .record(.outbound(let m)): message = m
         case .record(.incomingText), .record(.incomingEvent), .roster, .dropped, .memberHeard, .receiptsSent,
-             .receiptsReceived, .receiptsRequeued:
+             .receiptsReceived, .receiptsRequeued, .friendProfile:
             return DiagnosticMapper.kinds(for: update, memberCount: memberCount)
         }
         let now = Seen(state: message.state, attempts: message.attempts, failure: message.failure)

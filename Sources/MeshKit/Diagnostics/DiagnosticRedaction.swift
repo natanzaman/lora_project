@@ -183,6 +183,10 @@ public struct DiagnosticCode: Sendable, Hashable, Codable, CustomStringConvertib
             case .nonceCollision: self.init(group: "delivery", "nonce_collision")
             case .storageFailed: self.init(group: "delivery", "storage_failed")
             case .stopped: self.init(group: "delivery", "stopped")
+            case .noCrewKey: self.init(group: "delivery", "no_crew_key")
+            case .ambiguousCrew: self.init(group: "delivery", "ambiguous_crew")
+            case .noPersonalKey: self.init(group: "delivery", "no_personal_key")
+            case .wrongAudience: self.init(group: "delivery", "wrong_audience")
             }
         case let e as PacketSendError:
             switch e {

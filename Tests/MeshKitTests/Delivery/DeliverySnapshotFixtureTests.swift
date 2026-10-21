@@ -5,7 +5,7 @@ import XCTest
 /// R7: delivery files written by older builds (`Tests/Fixtures/delivery/`, made by the version 3
 /// encoder before `MessagePayload`; v2 and v1 derived from it with the keys those versions lacked)
 /// still load field for field, and the queued text is retried with the same plaintext under the
-/// same nonce. Saves are version 4, in the `payload` shape only.
+/// same nonce. Saves are version 5 (Draft 10), in the `payload` shape only.
 final class DeliverySnapshotFixtureTests: XCTestCase {
     private static let t: Int64 = 1_760_000_000_000
     private let me = DeliveryHarness.me
@@ -186,11 +186,11 @@ final class DeliverySnapshotFixtureTests: XCTestCase {
         }
     }
 
-    func testAVersion5FileIsQuarantined() async throws {
+    func testAVersion6FileIsQuarantined() async throws {
         let dir = try tempDir()
         let url = dir.appendingPathComponent("delivery.json")
         var root = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("snapshot-v3.json")) as? [String: Any])
-        root["version"] = 5
+        root["version"] = 6
         try JSONSerialization.data(withJSONObject: root).write(to: url)
         let loaded = try await FileDeliveryStore(url: url, clock: ManualClock(startMs: 5)).load()
         XCTAssertNil(loaded)
@@ -200,7 +200,7 @@ final class DeliverySnapshotFixtureTests: XCTestCase {
 
     // MARK: Resuming
 
-    func testAnEngineOnTheVersion3FixtureRetriesTheQueuedTextWithTheSameBytesAndSavesVersion4() async throws {
+    func testAnEngineOnTheVersion3FixtureRetriesTheQueuedTextWithTheSameBytesAndSavesVersion5() async throws {
         let dir = try tempDir()
         let url = dir.appendingPathComponent("delivery.json")
         try fixture("snapshot-v3.json").write(to: url)
@@ -224,9 +224,9 @@ final class DeliverySnapshotFixtureTests: XCTestCase {
         let record = await h.record(id(1))
         XCTAssertEqual(record?.attempts, 2)
 
-        // The attempt was saved before the write: as version 4, payload only.
+        // The attempt was saved before the write: as version 5, payload only.
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        XCTAssertEqual(raw["version"] as? Int, 4)
+        XCTAssertEqual(raw["version"] as? Int, 5)
         let records = try XCTUnwrap(raw["outbound"] as? [[String: Any]])
         XCTAssertEqual(records.count, 4)
         for r in records {
@@ -244,16 +244,16 @@ final class DeliverySnapshotFixtureTests: XCTestCase {
         await h.engine.stop()
     }
 
-    // MARK: Version 4 shape
+    // MARK: Version 4 shape (kept by version 5)
 
-    func testVersion4RoundTripsTextAndEventInTheTaggedPayloadShape() throws {
+    func testVersion5RoundTripsTextAndEventInTheTaggedPayloadShape() throws {
         let snapshot = DeliverySnapshot(outbound: [failedText, deliveredText, eventRecord, queuedReply],
                                         pendingReceipts: pending, replayWindow: window, readPairs: readPairs)
         let data = try JSONEncoder().encode(snapshot)
         XCTAssertEqual(try JSONDecoder().decode(DeliverySnapshot.self, from: data), snapshot)
 
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(root["version"] as? Int, 4)
+        XCTAssertEqual(root["version"] as? Int, 5)
         let records = try XCTUnwrap(root["outbound"] as? [[String: Any]])
         let text = try XCTUnwrap(records[3]["payload"] as? [String: Any])
         XCTAssertEqual(text["kind"] as? String, "text")

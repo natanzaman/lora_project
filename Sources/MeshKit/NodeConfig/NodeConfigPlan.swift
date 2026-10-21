@@ -306,6 +306,22 @@ extension CrewChannelIdentity: CustomStringConvertible, CustomDebugStringConvert
     var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 }
 
+/// `SendGateIdentity` with the key reduced to what the match needs, so a long-lived `Session` does not
+/// hold a key (see `CrewChannelIdentity`).
+enum ResolvedSendGate: Sendable, Equatable {
+    case none
+    case ownPersonal(CrewChannelIdentity)
+    case crewKeysOnly
+
+    init(_ identity: SendGateIdentity) {
+        switch identity {
+        case .none: self = .none
+        case .ownPersonal(let key): self = .ownPersonal(CrewChannelIdentity(crewKey: key))
+        case .crewKeysOnly: self = .crewKeysOnly
+        }
+    }
+}
+
 /// Where a packet goes, as the send gate sees it (spec 13.5).
 enum SendGateTarget: Sendable, Equatable {
     case broadcast
@@ -372,8 +388,8 @@ struct NodeConfigState: Sendable, Equatable {
     /// The send gate, the crew-channel rule, the direct-packet rule and the node-restarting rule
     /// (spec 13.5), in that order: nil when the packet may be written to a node in this state.
     /// `nodeRestarting` (the node is restarting and the packet is not the discard reboot) refuses
-    /// every packet, those the gate exempts included. `crew` nil is a
-    /// client that does not act for a crew (no gate, no crew-channel rule, only the
+    /// every packet, those the gate exempts included. `gate` `.none` is a
+    /// client that holds no key (no gate, no crew-channel rule, only the
     /// direct-packet rule). The size limits (6.3) are checked by the caller, before all three.
     ///
     /// Gated while the crew match fails: any PRIVATE_APP packet (whatever `to` and
@@ -382,10 +398,16 @@ struct NodeConfigState: Sendable, Equatable {
     /// lives. Packets to our own node (admin) and broadcasts of other ports (the SOS text)
     /// are never gated.
     func sendRefusal(
-        crew: CrewChannelIdentity?, portNum: Int, target: SendGateTarget, channel: UInt32, nodeRestarting: Bool = false
+        gate: ResolvedSendGate, portNum: Int, target: SendGateTarget, channel: UInt32, nodeRestarting: Bool = false
     ) -> PacketSendError? {
-        if let crew {
-            if !matchesCrew(crew) {
+        switch gate {
+        case .none:
+            break
+        case .crewKeysOnly:
+            // Draft 10: no personal channel, so the match never holds.
+            if portNum == MeshKit.privateAppPort || target == .other { return .notConfiguredForCrew }
+        case .ownPersonal(let identity):
+            if !matchesCrew(identity) {
                 if portNum == MeshKit.privateAppPort || target == .other { return .notConfiguredForCrew }
             } else if portNum == MeshKit.privateAppPort, channel != 0 {
                 return .notCrewChannel

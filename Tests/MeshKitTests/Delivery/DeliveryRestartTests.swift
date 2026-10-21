@@ -18,6 +18,7 @@ final class RefusalCountingSender: PacketSender, @unchecked Sendable {
     func send(_ packet: OutgoingPacket) async throws -> UInt32 { try await inner.send(packet) }
     func events() async -> AsyncStream<PacketSenderEvent> { await inner.events() }
     func requireCrew(_ crewKey: CrewKey?) async { await inner.requireCrew(crewKey) }
+    func requireGate(_ identity: SendGateIdentity) async { await inner.requireGate(identity) }
 
     func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError? {
         bump()

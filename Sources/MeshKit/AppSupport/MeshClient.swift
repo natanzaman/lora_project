@@ -29,12 +29,25 @@ public actor MeshClient {
         let name: String?
         let session: Session
         let executor: NodeConfigExecutor
-        /// nil while no crew is set: nothing seals envelopes without it.
+        /// nil while no crew is set (Draft 10: no key held): nothing seals envelopes without it.
         var engine: DeliveryEngine?
         /// Bumped by every attach and detach: the crew pumps of an older one drop what they read.
+        /// Draft 10 mode also bumps it at a crew switch (the engine stays, its update pump restarts).
         var crewGeneration = 0
+        /// Bumped by every engine attach and detach (not by a Draft 10 crew switch): the inbound
+        /// pipe lives as long as its engine. Equal to `crewGeneration` in legacy mode.
+        var engineGeneration = 0
+        /// Draft 10: updates are forwarded only for the generation in here, set once the crew's keys
+        /// are in the engine, so what the old crew's engine still emits never carries the new epoch.
+        var updatesOpenFor = -1
+        /// Draft 10: the connect guard's pump, and the own key it was started with.
+        var guardTasks: [Task<Void, Never>] = []
+        var guardKey: CrewKey?
+        var guardGeneration = 0
         var tasks: [Task<Void, Never>] = []
         var crewTasks: [Task<Void, Never>] = []
+        /// Draft 10: the inbound pipe, which outlives a crew switch.
+        var engineTasks: [Task<Void, Never>] = []
         var sessionState: SessionState = .stopped
         /// From `pair` until the first handshake: a failed first connect ends the pairing instead of
         /// retrying in the background.
@@ -75,6 +88,14 @@ public actor MeshClient {
     /// False when the stored pairing could not be read or is from a newer app: never save over it.
     private var pairingWritable = true
     private var crew: CrewInvite?
+    /// Draft 10 mode (`start(crew:keyring:registry:)`, decisions 1a and 3a): the client owns the
+    /// keyring and node registry, and the engine is the keyed one. False is Draft 9 legacy mode.
+    private var keyringMode = false
+    private var keyring = Keyring(ownUid: "")
+    private var registry = NodeRegistry()
+    /// The keys friends' keys replaced, as this client made the replacements (the keyring reports
+    /// only their ids), by uid bytes, oldest first: what `keyringArchive()` stores.
+    private var replacedLog: [Data: [CrewKey]] = [:]
     /// Bumped by exactly one by every `setCrew` that changes the crew or its mirror (this includes
     /// `setCrew(nil)` when only the saved pairing names a crew: key lost, no engine), and by the
     /// start when the invite sets a crew. Every bump sends a `.pairingChanged` (at the start also
@@ -87,6 +108,8 @@ public actor MeshClient {
     /// Applied to every engine this client makes.
     private var sendsReads = true
     private var retryLimits = DeliveryRetryLimits()
+    /// Applied to every engine this client makes (spec 11, Draft 10 "Receipt suppression"); nil never suppresses.
+    private var receiptSuppression: (@Sendable (_ holderUid: String, _ ofUid: String) -> Bool)?
 
     private var context: Context?
     private var nextGeneration = 0
@@ -147,7 +170,29 @@ public actor MeshClient {
     /// resumes the saved node, if any. Once only. `pair`, `setCrew` and `unpair` calls before
     /// `start()` are ignored (no event, nothing saved); pass the latest invite here.
     public func start(crew: CrewInvite?) async {
-        await serially { await $0.startNow(crew: crew) }
+        await serially { await $0.startNow(crew: crew, keys: nil) }
+    }
+
+    /// Draft 10 start (decisions 1a and 3a): as `start(crew:)`, and the client holds `keyring` and
+    /// `registry` (the host persists them; `keyringArchive()` and `KeyringArchive` are the format).
+    /// The invite is the truth for the crew: the keyring's crew keys are replaced by the invite's.
+    /// A crew key the keyring refuses (the same bytes held as a personal key) counts as a lost
+    /// crew key. `replacedKeys`: the keys friends' keys replaced (`KeyringArchive.Restored`).
+    /// Emits `.keysChanged` once. The engine exists whenever any key is held.
+    public func start(
+        crew: CrewInvite?, keyring: Keyring, registry: NodeRegistry = NodeRegistry(),
+        replacedKeys: [String: [CrewKey]] = [:]
+    ) async {
+        await serially {
+            await $0.startNow(crew: crew, keys: StartKeys(keyring: keyring, registry: registry, replaced: replacedKeys))
+        }
+    }
+
+    /// Draft 10 keys handed to `start`.
+    struct StartKeys: Sendable {
+        var keyring: Keyring
+        var registry: NodeRegistry
+        var replaced: [String: [CrewKey]]
     }
 
     /// Stops the pairing (engine, guard, session) without forgetting it, then finishes every
@@ -208,14 +253,100 @@ public actor MeshClient {
         await serially(returning: { await $0.setCrewNow(invite) })
     }
 
+    // MARK: Keys (Draft 10)
+
+    /// Sets the client's own person and personal key (spec 2, 16.1). The uid of a client started
+    /// with `Keyring(ownUid:)` is already known: then only the key is set. Another uid is taken
+    /// only while no friend's key is held (a new account starts from a new keyring). A key already
+    /// held is never replaced: rotating the own key is out of this phase (`ownKeyAlreadySet`).
+    /// Throws `MeshClientKeyError.unavailable` outside Draft 10 mode, `KeyringError` for a refusal;
+    /// a refusal changes nothing.
+    public func setOwnIdentity(uid: String, personalKey: CrewKey) async throws {
+        try await changeKeys { ring, _, log in
+            if Array(uid.utf8) == Array(ring.ownUid.utf8) {
+                if let held = ring.ownKey, held != personalKey { throw MeshClientKeyError.ownKeyAlreadySet }
+                try ring.setOwnKey(personalKey)
+                return
+            }
+            guard ring.ownKey == nil else { throw MeshClientKeyError.ownKeyAlreadySet }
+            guard ring.personalKeys.isEmpty else { throw MeshClientKeyError.ownUidLocked }
+            var fresh = Keyring(ownUid: uid)
+            for key in ring.crewKeys { try fresh.addCrewKey(key) }
+            try fresh.setOwnKey(personalKey)
+            ring = fresh
+            log = [:]
+        }
+    }
+
+    /// A scanned friend invite (spec 16.1): stored unverified. When a key is held for the uid this
+    /// throws `KeyringError.confirmationNeeded(uid:heldKeyId:newKeyId:)`: show both ids, and call
+    /// again with `confirmingReplacementOf: heldKeyId` once the user agrees.
+    public func addScannedFriend(_ invite: FriendInvite, confirmingReplacementOf heldKeyId: UInt32? = nil) async throws {
+        try await changeKeys { ring, _, log in
+            let before = ring.personalKey(of: invite.uid)
+            try ring.addScannedFriend(invite, confirmingReplacementOf: heldKeyId)
+            Self.noteReplacement(&log, uid: invite.uid, before: before, ring: ring)
+        }
+    }
+
+    /// A key received through the host: it replaces the one held for `uid` and is verified.
+    public func setFriendKeyFromHost(uid: String, key: CrewKey) async throws {
+        try await changeKeys { ring, _, log in
+            let before = ring.personalKey(of: uid)
+            try ring.setFriendKeyFromHost(uid: uid, key: key)
+            Self.noteReplacement(&log, uid: uid, before: before, ring: ring)
+        }
+    }
+
+    /// The host confirmed that the key with `keyId` is `uid`'s current key.
+    public func hostConfirms(uid: String, keyId: UInt32) async throws {
+        try await changeKeys { ring, _, _ in try ring.hostConfirms(uid: uid, keyId: keyId) }
+    }
+
+    /// The host refused the key with `keyId` for `uid`: it is dropped.
+    public func hostRefuses(uid: String, keyId: UInt32) async throws {
+        try await changeKeys { ring, _, _ in try ring.hostRefuses(uid: uid, keyId: keyId) }
+    }
+
+    /// Forgets `uid`'s key (the host no longer lists the friend).
+    public func removeFriend(uid: String) async throws {
+        try await changeKeys { ring, _, _ in ring.removeFriend(uid: uid) }
+    }
+
+    /// Replaces the node registry (spec 16.3) as a whole; only the host sets it, no mesh message does.
+    public func setRegistry(_ bindings: [NodeBinding]) async throws {
+        try await changeKeys { _, registry, _ in registry = NodeRegistry(bindings: bindings) }
+    }
+
+    /// The keys as they are now (an empty keyring outside Draft 10 mode).
+    public func keyringSnapshot() -> Keyring { keyring }
+
+    /// Ids and flags only.
+    public func keyringSummary() -> KeyringSummary { KeyringSummary(keyring) }
+
+    /// What the host stores (decision 3a), with the replaced keys this client logged. Store it after
+    /// every `.keysChanged`.
+    public func keyringArchive() -> KeyringArchive {
+        var replaced: [String: [CrewKey]] = [:]
+        for (uid, keys) in replacedLog { replaced[String(decoding: uid, as: UTF8.self)] = keys }
+        return KeyringArchive(keyring: keyring, replacedKeys: replaced)
+    }
+
     // MARK: Messaging
 
-    /// Throws `MeshClientError.noCrew` without an engine; the engine's errors pass through.
+    /// Throws `MeshClientError.noCrew` without an engine; the engine's errors pass through (Draft 10:
+    /// `noCrewKey`, `ambiguousCrew`, then `noPersonalKey`, in the engine's order). In Draft 10 mode this
+    /// is the text for the sole crew; `send(text:replyTo:crew:)` names the crew.
     /// `noCrew` is also thrown for a moment while `setCrew` switches crews (the old engine is
     /// stopping, the new one not yet attached) and after a failed pairing until its teardown
     /// ends. Treat it as "retry", not as a node or crew problem.
     public func send(text: String, replyTo: Receipt? = nil) async throws -> OutboundMessage {
         try await currentEngine().send(text: text, replyTo: replyTo)
+    }
+
+    /// A text for the crew with crew key `crew` (Draft 10; `wrongAudience` when that key is not held).
+    public func send(text: String, replyTo: Receipt? = nil, crew keyId: UInt32) async throws -> OutboundMessage {
+        try await currentEngine().send(text: text, replyTo: replyTo, crew: keyId)
     }
 
     public func send(
@@ -224,16 +355,45 @@ public actor MeshClient {
         try await currentEngine().send(event: kind, ref: ref, code: code, etaMin: etaMin, sentAtMs: sentAtMs)
     }
 
-    /// `.notReady` without an engine.
+    /// An event for `audience` (Draft 10, spec 16.2): `.friends` is sealed with the own personal key and
+    /// written twice, `.crew(keyId:)` with that crew key. Without the own personal key `.friends` throws
+    /// `DeliveryError.noPersonalKey`; nothing is queued.
+    public func send(
+        event kind: EventKind, ref: String? = nil, code: UInt32? = nil, etaMin: UInt32? = nil,
+        sentAtMs: Int64? = nil, audience: DeliveryAudience
+    ) async throws -> OutboundMessage {
+        try await currentEngine().send(
+            event: kind, ref: ref, code: code, etaMin: etaMin, sentAtMs: sentAtMs, audience: audience)
+    }
+
+    /// `.notReady` without an engine. Draft 10: sealed with the own personal key (`.gated(.notConfiguredForCrew)`
+    /// without one); `RosterAnnouncePolicy.draft10` says when.
     public func announce(uid: String, displayName: String) async -> AnnounceResult {
         guard !stopped, let engine = context?.engine else { return .notReady }
         return await engine.announce(uid: uid, displayName: displayName)
     }
 
-    /// False without an engine (the host must not mark the text read).
-    public func markRead(fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64) async -> Bool {
+    /// False without an engine (the host must not mark the text read). `crewKeyId` is the crew the
+    /// text came in (Draft 10: a read goes out sealed with that crew's key); without it the read follows
+    /// the pair's pending entry, else the sole crew key the client holds. Ignored in Draft 9 mode.
+    public func markRead(
+        fromNode: UInt32, msgId: UInt64, receivedAtMs: Int64, crewKeyId: UInt32? = nil
+    ) async -> Bool {
         guard !stopped, let engine = context?.engine else { return false }
-        return await engine.markRead(fromNode: fromNode, msgId: msgId, receivedAtMs: receivedAtMs, now: clock.nowMs())
+        return await engine.markRead(
+            fromNode: fromNode, msgId: msgId, receivedAtMs: receivedAtMs, now: clock.nowMs(),
+            crewKeyId: keyringMode ? (crewKeyId ?? soleCrewKeyId) : nil)
+    }
+
+    /// The only crew key held (Draft 10), where the client knows which crew a read belongs to.
+    private var soleCrewKeyId: UInt32? { keyring.crewKeys.count == 1 ? keyring.crewKeys[0].keyId : nil }
+
+    /// Receipt suppression (spec 11, Draft 10; SHOULD): `knows(holderUid, ofUid)` says whether the host
+    /// knows that person `holderUid` holds `ofUid`'s personal key. Kept, and applied to the current
+    /// engine and every later one. Nil, the default, never suppresses.
+    public func setReceiptSuppression(_ knows: (@Sendable (_ holderUid: String, _ ofUid: String) -> Bool)?) async {
+        receiptSuppression = knows
+        await context?.engine?.setReceiptSuppression(knows)
     }
 
     /// Kept, and applied to the current engine and every later one.
@@ -346,9 +506,22 @@ public actor MeshClient {
         return task
     }
 
-    private func startNow(crew invite: CrewInvite?) async {
+    private func startNow(crew requested: CrewInvite?, keys: StartKeys?) async {
         guard !stopped, !started else { return }
         started = true
+        var invite = requested
+        if let keys {
+            keyringMode = true
+            registry = keys.registry
+            replacedLog = [:]
+            for (uid, list) in keys.replaced { replacedLog[Data(uid.utf8)] = list }
+            var ring = keys.keyring
+            for key in ring.crewKeys where key != invite?.crewKey { ring.removeCrewKey(key) }
+            if let wanted = invite, !ring.crewKeys.contains(wanted.crewKey) {
+                do { try ring.addCrewKey(wanted.crewKey) } catch { invite = nil }
+            }
+            keyring = ring
+        }
         do {
             if let stored = try await storage.pairing.load() { pairing = stored }
         } catch {
@@ -358,6 +531,7 @@ public actor MeshClient {
         }
         guard !stopped else { return }
         reconcileCrew(invite)
+        if keyringMode { emit(.keysChanged(KeyringSummary(keyring))) }
         if let id = pairing.pairedPeripheralId {
             await resume(id: id)
         } else {
@@ -378,7 +552,8 @@ public actor MeshClient {
                 return
             }
             // Another crew's texts and queue must not show up under this one.
-            if let stale = CrewSwitch.staleKeyId(stored: pairing.crewKeyId, inviteKeyId: keyId) {
+            // Draft 10 has one file for every key: the engine drops a crew's data when its key goes.
+            if !keyringMode, let stale = CrewSwitch.staleKeyId(stored: pairing.crewKeyId, inviteKeyId: keyId) {
                 removeDeliveryFile(keyId: stale)
             }
             pairing.crewName = invite.crewName
@@ -460,6 +635,7 @@ public actor MeshClient {
     /// Returns the crew epoch after the switch.
     private func setCrewNow(_ invite: CrewInvite?) async -> Int {
         guard !stopped, started else { return crewEpoch }
+        if keyringMode { return await setCrewKeyedNow(invite) }
         let newKeyId = invite?.crewKey.keyId
         if crew == invite, pairing.crewKeyId == newKeyId, pairing.crewName == invite?.crewName { return crewEpoch }
         let oldKeyId = pairing.crewKeyId
@@ -536,7 +712,14 @@ public actor MeshClient {
         ctx.tasks.append(spawn(senderEvents) { await $0.forward(.sender($1), generation: gen) })
         ctx.tasks.append(spawn(statuses) { await $0.forward(.nodeConfig($1), generation: gen) })
 
-        let engine = crew == nil ? nil : await attachCrew(ctx)
+        let engine: DeliveryEngine?
+        if keyringMode {
+            // Before the first packet: the keys and the node registry decide what a packet is.
+            await session.setReceiveContext(receiveContext())
+            engine = wantsKeyedEngine ? await attachKeyedEngine(ctx) : nil
+        } else {
+            engine = crew == nil ? nil : await attachCrew(ctx)
+        }
         guard context === ctx else { return }
         await session.start()
         guard context === ctx else {
@@ -563,13 +746,15 @@ public actor MeshClient {
         let epoch = crewEpoch
         ctx.engine = engine
         ctx.crewGeneration = crewGen
+        ctx.engineGeneration = crewGen
         await engine.setRetryLimits(retryLimits)
         await engine.setSendsReads(sendsReads)
+        await engine.setReceiptSuppression(receiptSuppression)
         await ctx.session.requireCrew(crew.crewKey)
         let received = await ctx.session.receivedPackets()
         let updates = await engine.updates()
         guard isCurrent(ctx, crewGeneration: crewGen) else { return nil }
-        ctx.crewTasks.append(spawn(received) { await $0.inbound($1, generation: gen, crewGeneration: crewGen) })
+        ctx.crewTasks.append(spawn(received) { await $0.inbound($1, generation: gen, engineGeneration: crewGen) })
         ctx.crewTasks.append(spawn(updates) {
             await $0.forward(.delivery($1, crewEpoch: epoch), generation: gen, crewGeneration: crewGen)
         })
@@ -605,6 +790,7 @@ public actor MeshClient {
         ctx.engine = nil
         nextGeneration += 1
         ctx.crewGeneration = nextGeneration
+        ctx.engineGeneration = nextGeneration
         for task in ctx.crewTasks { task.cancel() }
         ctx.crewTasks.removeAll()
         await ctx.executor.stopConnectGuard()
@@ -623,9 +809,11 @@ public actor MeshClient {
 
     /// Everything of `ctx` but the release: pumps, guard, `engine` (it saves its queue), session.
     private func stopParts(_ ctx: Context, engine: DeliveryEngine?) async {
-        for task in ctx.tasks + ctx.crewTasks { task.cancel() }
+        for task in ctx.tasks + ctx.crewTasks + ctx.engineTasks + ctx.guardTasks { task.cancel() }
         ctx.tasks.removeAll()
         ctx.crewTasks.removeAll()
+        ctx.engineTasks.removeAll()
+        ctx.guardTasks.removeAll()
         await ctx.executor.stopConnectGuard()
         await engine?.stop()
         await ctx.session.stop()
@@ -645,7 +833,9 @@ public actor MeshClient {
         ctx.engine = nil
         nextGeneration += 1
         ctx.crewGeneration = nextGeneration
-        let engineKeyId = engine == nil ? nil : crew?.crewKey.keyId
+        ctx.engineGeneration = nextGeneration
+        // Draft 10 has one delivery file for every key: a failed pairing never drops it.
+        let engineKeyId = engine == nil || keyringMode ? nil : crew?.crewKey.keyId
         let switches = crewSwitches
         // The error is read before the Session stops.
         let stopping = Task { [self] () -> Error? in
@@ -685,6 +875,256 @@ public actor MeshClient {
         setLink(.notPaired)
     }
 
+    // MARK: Draft 10 keys inside
+
+    /// Runs `mutate` on copies, on the intent queue, and keeps the result only when it did not throw;
+    /// then tells the session, the engine and the guard, and the host (`.keysChanged`).
+    private func changeKeys(
+        _ mutate: @escaping @Sendable (inout Keyring, inout NodeRegistry, inout [Data: [CrewKey]]) throws -> Void
+    ) async throws {
+        let outcome: Result<Void, Error> = await serially(returning: { await $0.changeKeysNow(mutate) })
+        try outcome.get()
+    }
+
+    private func changeKeysNow(
+        _ mutate: (inout Keyring, inout NodeRegistry, inout [Data: [CrewKey]]) throws -> Void
+    ) async -> Result<Void, Error> {
+        guard !stopped else { return .failure(MeshClientError.stopped) }
+        guard keyringMode, started else { return .failure(MeshClientKeyError.unavailable) }
+        var ring = keyring
+        var reg = registry
+        var log = replacedLog
+        do { try mutate(&ring, &reg, &log) } catch { return .failure(error) }
+        keyring = ring
+        registry = reg
+        replacedLog = log
+        await applyKeysToContext()
+        if !stopped { emit(.keysChanged(KeyringSummary(keyring))) }
+        return .success(())
+    }
+
+    /// Mirrors `Keyring`'s own bookkeeping: the key a replacement displaced is remembered.
+    private static func noteReplacement(
+        _ log: inout [Data: [CrewKey]], uid: String, before: HeldPersonalKey?, ring: Keyring
+    ) {
+        guard let before, let now = ring.personalKey(of: uid), now.key != before.key else { return }
+        var list = log[Data(uid.utf8)] ?? []
+        list.removeAll { $0 == now.key }
+        if !list.contains(before.key) { list.append(before.key) }
+        log[Data(uid.utf8)] = list
+    }
+
+    /// The engine exists whenever any key is held (decision 1a).
+    private var wantsKeyedEngine: Bool { keyring.ownKey != nil || !keyring.crewKeys.isEmpty }
+
+    /// Spec 13.5: no key is a tool; the own personal key decides the match; crew keys alone never match.
+    private var gateIdentity: SendGateIdentity {
+        if let own = keyring.ownKey { return .ownPersonal(own) }
+        return keyring.crewKeys.isEmpty ? .none : .crewKeysOnly
+    }
+
+    /// Personal keys only: a crew key never decrypts a channel layer (spec 16.1, P41).
+    private func receiveContext() -> ReceiveContext {
+        ReceiveContext(
+            keys: keyring.personalKeys.map { ChannelKey(owner: $0.owner, key: $0.key) }, registry: registry,
+            ownUid: keyring.ownKey == nil ? nil : keyring.ownUid)
+    }
+
+    /// The client's one delivery file (decision 4a). A file the Draft 9 client kept for the pairing's
+    /// crew moves there once; the engine re-keys it on load (`legacyCrewKeyId`).
+    private func prepareKeyedDeliveryFile() -> URL {
+        let url = storage.keyedDeliveryURL
+        let manager = FileManager.default
+        guard !manager.fileExists(atPath: url.path), let id = pairing.crewKeyId else { return url }
+        let old = storage.deliveryURL(id)
+        if old != url, manager.fileExists(atPath: old.path) { try? manager.moveItem(at: old, to: url) }
+        return url
+    }
+
+    private func isCurrent(_ ctx: Context, engineGeneration: Int) -> Bool {
+        context === ctx && ctx.engineGeneration == engineGeneration
+    }
+
+    /// Draft 10 `attachCrew`: the keyed engine (with the stored limits and reads choice), the gate
+    /// first, the inbound pipe, the update pump and the connect guard. Returns the engine, to start
+    /// once the session runs.
+    private func attachKeyedEngine(_ ctx: Context) async -> DeliveryEngine? {
+        guard keyringMode, wantsKeyedEngine, ctx.engine == nil else { return nil }
+        let engine = DeliveryEngine(
+            keyring: keyring, registry: registry, sender: ctx.session,
+            store: makeDeliveryStore(prepareKeyedDeliveryFile()), clock: clock, config: config.delivery,
+            legacyCrewKeyId: pairing.crewKeyId)
+        nextGeneration += 1
+        let engineGen = nextGeneration
+        let gen = ctx.generation
+        // Taken now, as in `attachCrew`.
+        let epoch = crewEpoch
+        ctx.engine = engine
+        ctx.engineGeneration = engineGen
+        ctx.crewGeneration = engineGen
+        ctx.updatesOpenFor = engineGen
+        await engine.setRetryLimits(retryLimits)
+        await engine.setSendsReads(sendsReads)
+        await engine.setReceiptSuppression(receiptSuppression)
+        await ctx.session.requireGate(gateIdentity)
+        let received = await ctx.session.receivedPackets()
+        let updates = await engine.updates()
+        guard isCurrent(ctx, engineGeneration: engineGen) else { return nil }
+        ctx.engineTasks.append(spawn(received) { await $0.inbound($1, generation: gen, engineGeneration: engineGen) })
+        ctx.crewTasks.append(spawn(updates) {
+            await $0.forwardUpdate($1, generation: gen, crewGeneration: engineGen, crewEpoch: epoch)
+        })
+        await syncGuard(ctx)
+        guard isCurrent(ctx, engineGeneration: engineGen) else { return nil }
+        return engine
+    }
+
+    /// The connect guard runs with the OWN personal key and only while one is held (P41: a crew key
+    /// never reaches an executor or a node). Starts, restarts for a changed key, or stops.
+    private func syncGuard(_ ctx: Context) async {
+        let key = keyring.ownKey
+        guard ctx.guardKey != key else { return }
+        for task in ctx.guardTasks { task.cancel() }
+        ctx.guardTasks.removeAll()
+        ctx.guardGeneration += 1
+        ctx.guardKey = key
+        let guardGen = ctx.guardGeneration
+        guard let key else {
+            await ctx.executor.stopConnectGuard()
+            return
+        }
+        let gen = ctx.generation
+        let events = await ctx.executor.startConnectGuard(crewKey: key)
+        guard context === ctx else {
+            // Stopped meanwhile: the guard started after the stop turned it off.
+            await ctx.executor.stopConnectGuard()
+            return
+        }
+        guard ctx.guardGeneration == guardGen else { return }
+        ctx.guardTasks.append(spawn(events) { await $0.forwardGuard($1, generation: gen, guardGeneration: guardGen) })
+    }
+
+    /// The keyed engine goes: no key is held any more. It saves its queue first; the session stops
+    /// gating.
+    private func detachKeyedEngine(_ ctx: Context) async {
+        let engine = ctx.engine
+        ctx.engine = nil
+        nextGeneration += 1
+        ctx.crewGeneration = nextGeneration
+        ctx.engineGeneration = nextGeneration
+        ctx.updatesOpenFor = -1
+        for task in ctx.crewTasks + ctx.engineTasks { task.cancel() }
+        ctx.crewTasks.removeAll()
+        ctx.engineTasks.removeAll()
+        await syncGuard(ctx)
+        await engine?.stop()
+        await ctx.session.requireGate(.none)
+    }
+
+    /// Sends the current keys to the live context: the session's receive context, the engine
+    /// (made, replaced keys, or removed) and the guard. No-op while unpaired: `startContext` reads
+    /// the keys.
+    private func applyKeysToContext() async {
+        guard keyringMode, let ctx = context else { return }
+        await ctx.session.setReceiveContext(receiveContext())
+        guard context === ctx else { return }
+        if let engine = ctx.engine {
+            let work = beginInFlight()
+            if wantsKeyedEngine {
+                await engine.updateKeys(keyring: keyring, registry: registry)
+                if context === ctx, ctx.engine === engine { await syncGuard(ctx) }
+            } else {
+                await detachKeyedEngine(ctx)
+            }
+            endInFlight(work)
+        } else if wantsKeyedEngine {
+            let engine = await attachKeyedEngine(ctx)
+            guard context === ctx else { return }
+            await startEngine(engine, ctx)
+        }
+    }
+
+    /// A crew switch in Draft 10 mode (decision 1a): the engine stays and drops the old crew's data
+    /// when it gets the new keys; only the pump of its updates restarts, stamped with the new epoch.
+    private func setCrewKeyedNow(_ invite: CrewInvite?) async -> Int {
+        let newKeyId = invite?.crewKey.keyId
+        if crew == invite, pairing.crewKeyId == newKeyId, pairing.crewName == invite?.crewName { return crewEpoch }
+        var ring = keyring
+        for key in ring.crewKeys { ring.removeCrewKey(key) }
+        if let invite {
+            // A key the keyring refuses (held as a personal key) changes nothing.
+            do { try ring.addCrewKey(invite.crewKey) } catch { return crewEpoch }
+        }
+        crewSwitches += 1
+        keyring = ring
+        crew = invite
+        crewEpoch += 1
+        let epoch = crewEpoch
+        crewKeyLost = false
+        pairing.crewName = invite?.crewName
+        pairing.crewKeyId = newKeyId
+        // Before the switch point is told: what the old crew's engine still emits is not forwarded.
+        let ctx = context
+        if let ctx {
+            nextGeneration += 1
+            ctx.crewGeneration = nextGeneration
+            ctx.updatesOpenFor = -1
+            for task in ctx.crewTasks { task.cancel() }
+            ctx.crewTasks.removeAll()
+        }
+        persistPairing()
+        if let ctx {
+            // The simulated node seals its friends' texts with the new crew from now on.
+            discovery.crewChanged(id: ctx.nodeID, crew: invite?.crewKey)
+            await applyCrewSwitch(ctx, epoch: epoch)
+        }
+        if !stopped { emit(.keysChanged(KeyringSummary(keyring))) }
+        return epoch
+    }
+
+    private func applyCrewSwitch(_ ctx: Context, epoch: Int) async {
+        guard !stopped, context === ctx else { return }
+        guard let engine = ctx.engine else {
+            if wantsKeyedEngine {
+                let made = await attachKeyedEngine(ctx)
+                guard context === ctx else { return }
+                await startEngine(made, ctx)
+            }
+            return
+        }
+        guard wantsKeyedEngine else {
+            let work = beginInFlight()
+            await detachKeyedEngine(ctx)
+            endInFlight(work)
+            return
+        }
+        let gen = ctx.generation
+        let crewGen = ctx.crewGeneration
+        let updates = await engine.updates()
+        guard context === ctx, ctx.crewGeneration == crewGen else { return }
+        ctx.crewTasks.append(spawn(updates) {
+            await $0.forwardUpdate($1, generation: gen, crewGeneration: crewGen, crewEpoch: epoch)
+        })
+        let work = beginInFlight()
+        await engine.updateKeys(keyring: keyring, registry: registry)
+        // From here the engine holds only the new crew: its updates carry the new epoch.
+        if context === ctx, ctx.crewGeneration == crewGen { ctx.updatesOpenFor = crewGen }
+        endInFlight(work)
+    }
+
+    private func forwardUpdate(_ update: DeliveryUpdate, generation: Int, crewGeneration: Int, crewEpoch: Int) {
+        guard let ctx = current(generation, crewGeneration: crewGeneration), ctx.updatesOpenFor == crewGeneration
+        else { return }
+        emit(.delivery(update, crewEpoch: crewEpoch))
+    }
+
+    /// Guard events carry the epoch current when they are read: the guard belongs to the own key,
+    /// which a crew switch does not change.
+    private func forwardGuard(_ event: NodeConfigGuardEvent, generation: Int, guardGeneration: Int) {
+        guard let ctx = current(generation), ctx.guardGeneration == guardGeneration else { return }
+        emit(.connectGuard(event, crewEpoch: crewEpoch))
+    }
+
     // MARK: Events in
 
     private func spawn<Element: Sendable>(
@@ -713,8 +1153,10 @@ public actor MeshClient {
         emit(event)
     }
 
-    private func inbound(_ packet: ReceivedPacket, generation: Int, crewGeneration: Int) async {
-        guard let engine = current(generation, crewGeneration: crewGeneration)?.engine else { return }
+    private func inbound(_ packet: ReceivedPacket, generation: Int, engineGeneration: Int) async {
+        guard let ctx = current(generation), ctx.engineGeneration == engineGeneration, let engine = ctx.engine else {
+            return
+        }
         // A switch during this call stops the engine, which then drops the packet (R1).
         await engine.handleInbound(packet)
     }
@@ -814,17 +1256,28 @@ public actor MeshClient {
 
     private func currentEngine() throws -> DeliveryEngine {
         guard !stopped else { throw MeshClientError.stopped }
-        guard let engine = context?.engine else { throw MeshClientError.noCrew }
-        return engine
+        // Draft 10: with an engine the engine decides, in its own order (noCrewKey, ambiguousCrew,
+        // wrongAudience, then noPersonalKey), so the client and the engine never disagree. Nothing is
+        // sealed, queued or probed without the own personal key (spec 13.5).
+        if let engine = context?.engine { return engine }
+        // No engine to ask (unpaired, or no key at all): the missing personal key is the actionable half.
+        if keyringMode, keyring.ownKey == nil { throw DeliveryError.noPersonalKey }
+        throw MeshClientError.noCrew
     }
 
     /// The queue the next engine of the pairing's crew will resume, read from its file.
     private func storedQueue() async -> [OutboundMessage] {
-        guard let keyId = pairing.crewKeyId else { return [] }
+        if !keyringMode && pairing.crewKeyId == nil { return [] }
         do {
-            let url = storage.deliveryURL(keyId)
+            let url = keyringMode ? prepareKeyedDeliveryFile() : storage.deliveryURL(pairing.crewKeyId ?? 0)
             let asideBefore = Self.quarantinedCopies(of: url)
-            if let snapshot = try await FileDeliveryStore(url: url, clock: clock).load() { return snapshot.outbound }
+            if var snapshot = try await FileDeliveryStore(url: url, clock: clock).load() {
+                // A Draft 9 file belonged to the pairing's crew (decision 4a).
+                if keyringMode, snapshot.version < 5, let id = pairing.crewKeyId {
+                    snapshot = snapshot.migrated(legacyCrewKeyId: id)
+                }
+                return snapshot.outbound
+            }
             // A corrupt file was just moved aside by this read and reads as empty: say so, once (FR-6).
             // A copy kept from an earlier read is not news.
             if !Self.quarantinedCopies(of: url).subtracting(asideBefore).isEmpty {

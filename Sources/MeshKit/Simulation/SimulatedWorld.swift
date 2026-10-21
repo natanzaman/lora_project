@@ -46,6 +46,9 @@ public final class SimulatedWorld: NodeDiscovery, @unchecked Sendable {
         }
         self.links = links
         self.scanned = scanned
+        // Nodes that carry personal channels hear each other's packets on the air.
+        let air = SimulatedAir(nodes: entries.map(\.node))
+        for node in air.nodes { node.attachAir(air) }
     }
 
     public func entry(_ id: String) -> Entry? { entries.first { $0.id == id } }
@@ -95,4 +98,30 @@ public final class SimulatedWorld: NodeDiscovery, @unchecked Sendable {
     public func restoredTransport(matching id: String) async -> MeshTransport? { nil }
 
     public func release(id: String) {}
+}
+
+/// The radio between the nodes of a `SimulatedWorld`: a packet one node sends is heard by every
+/// other node (spec 15). There is no range, loss or delay; each node decides what it can read.
+/// Nodes are held weakly, so the air never keeps a node alive.
+final class SimulatedAir: @unchecked Sendable {
+    private struct Weak { weak var node: SimulatedNode? }
+    private let members: [Weak]
+
+    /// `nodes` without repeats of the same object.
+    init(nodes: [SimulatedNode]) {
+        var seen = Set<ObjectIdentifier>()
+        members = nodes.filter { seen.insert(ObjectIdentifier($0)).inserted }.map { Weak(node: $0) }
+    }
+
+    var nodes: [SimulatedNode] { members.compactMap(\.node) }
+
+    func transmit(_ packet: SimulatedNode.OnAirPacket, from sender: SimulatedNode) {
+        for node in nodes where node !== sender { node.hear(packet) }
+    }
+}
+
+extension SimulatedNode {
+    func attachAir(_ air: SimulatedAir) {
+        locked { state.air = air }
+    }
 }

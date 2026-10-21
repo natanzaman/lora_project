@@ -45,19 +45,22 @@ final class DeliveryFileStoreAtomicTests: XCTestCase {
     // MARK: Files from earlier builds
 
     /// What a build at `version` wrote, by hand: version 1 has no `replyTo`, `read` or `readPairs`;
-    /// version 2 adds `replyTo` and read receipts; version 3 also `readPairs`; version 4 (current)
-    /// replaces a record's `text` with `payload`.
+    /// version 2 adds `replyTo` and read receipts; version 3 also `readPairs`; version 4
+    /// replaces a record's `text` with `payload`; version 5 (current) adds the audience, the pending
+    /// receipts' crew key id and the keyed window.
     private func handWritten(version: Int) -> Data {
         let nonce = DeliveryNonces.nonce(forMsgId: 5).base64EncodedString()
         let reply = version >= 2 ? #","replyTo":{"fromNode":9,"msgId":70}"# : ""
-        let read = version >= 2 ? #","read":true,"withReceipt":true"# : ""
+        let read = (version >= 2 ? #","read":true,"withReceipt":true"# : "")
+            + (version >= 5 ? #","crewKeyId":7"# : "")
+        let audience = version >= 5 ? #","audience":{"kind":"crew","keyId":7}"# : ""
         let readPairs = version >= 3 ? #","readPairs":[{"fromNode":9,"msgId":76}]"# : ""
         let body = version >= 4 ? #""payload":{"kind":"text","text":"kept"}"# : #""text":"kept""#
         return Data("""
             {"version":\(version),
              "outbound":[{"msgId":5,\(body),"sentAtMs":1000,"state":"queued","attempts":2,
                           "nextAttemptAtMs":21000,"deliveredTo":[],"updatedAtMs":1500,"nonce":"\(nonce)",
-                          "sealedFromNode":\(DeliveryHarness.me),"rejectCount":0\(reply)}],
+                          "sealedFromNode":\(DeliveryHarness.me),"rejectCount":0\(reply)\(audience)}],
              "pendingReceipts":[{"fromNode":9,"msgId":77,"firstArrivedAtMs":10,"lastArrivedAtMs":20\(read)}],
              "replayWindow":{"capacity":8,"nextSeq":2,"entries":[
                  {"fromNode":3,"msgId":40,"sentAtMs":900,"seq":0},{"fromNode":4,"msgId":41,"sentAtMs":950,"seq":1}]}
@@ -66,7 +69,7 @@ final class DeliveryFileStoreAtomicTests: XCTestCase {
     }
 
     func testFilesFromEveryKnownVersionLoadWithQueueReceiptsAndWindowIntact() async throws {
-        XCTAssertEqual(DeliverySnapshot.currentVersion, 4, "add the new version's file here")
+        XCTAssertEqual(DeliverySnapshot.currentVersion, 5, "add the new version's file here")
         for version in 1...DeliverySnapshot.currentVersion {
             let dir = try tempDir()
             let url = dir.appendingPathComponent("delivery.json")
@@ -87,7 +90,9 @@ final class DeliveryFileStoreAtomicTests: XCTestCase {
             XCTAssertEqual(s.outbound.first?.replyTo, version >= 2 ? Receipt(fromNode: 9, msgId: 70) : nil, label)
             XCTAssertEqual(s.pendingReceipts, [PendingReceipt(
                 fromNode: 9, msgId: 77, firstArrivedAtMs: 10, lastArrivedAtMs: 20,
-                read: version >= 2, withReceipt: version >= 2)], label)
+                read: version >= 2, withReceipt: version >= 2, crewKeyId: version >= 5 ? 7 : 0)], label)
+            // Version 5 stores who a record was sealed for; older files have the placeholder.
+            XCTAssertEqual(s.outbound.first?.audience, .crew(keyId: version >= 5 ? 7 : 0), label)
             XCTAssertEqual(s.replayWindow.capacity, 8, label)
             XCTAssertEqual(s.replayWindow.count, 2, label)
             XCTAssertNotEqual(s.replayWindow, ReplayWindow(), "the stored window, not the empty default: \(label)")

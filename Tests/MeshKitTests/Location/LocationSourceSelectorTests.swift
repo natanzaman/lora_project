@@ -839,6 +839,7 @@ private final class LocationFakeSender: PacketSender, @unchecked Sendable {
     func send(_ packet: OutgoingPacket) async throws -> UInt32 { 1 }
 
     func requireCrew(_ crewKey: CrewKey?) async {}
+    func requireGate(_ identity: SendGateIdentity) async {}
 
     func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError? { nil }
 

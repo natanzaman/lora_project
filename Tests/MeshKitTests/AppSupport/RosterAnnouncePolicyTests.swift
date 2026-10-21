@@ -266,4 +266,37 @@ final class RosterAnnouncePolicyTests: XCTestCase {
         XCTAssertNil(p.lastStrangerWrittenAtMs, "a refused announce starts no cooldown")
         XCTAssertNotNil(p.onStranger(node: 0x2, nowMs: t0 + 2_000), "the next stranger schedules at once")
     }
+
+    // MARK: Draft 10 (P32): no stranger rule
+
+    /// Draft 10 has no stranger rule (spec 11, Roster): an unknown sender, connected or not, schedules
+    /// nothing, however many times it is reported, and the legacy policy still does.
+    func testDraft10NeverSchedulesAStrangerAnnounce() {
+        var p = RosterAnnouncePolicy.draft10(random: { $0.lowerBound })
+        XCTAssertFalse(p.strangerRuleEnabled)
+        XCTAssertNil(p.onStranger(node: 0x1, nowMs: t0), "not connected")
+        XCTAssertTrue(p.onReady(nowMs: t0))
+        XCTAssertNil(p.onStranger(node: 0x1, nowMs: t0))
+        XCTAssertNil(p.onStranger(node: 0x2, nowMs: t0 + 10 * minute))
+        XCTAssertFalse(p.strangerPending)
+        XCTAssertNil(p.lastStrangerWrittenAtMs)
+        var legacy = policy(ScriptedRandom())
+        XCTAssertTrue(legacy.strangerRuleEnabled)
+        XCTAssertTrue(legacy.onReady(nowMs: t0))
+        XCTAssertNotNil(legacy.onStranger(node: 0x1, nowMs: t0))
+    }
+
+    /// The handshake announce and the 24 to 36 min periodic one stay under Draft 10.
+    func testDraft10KeepsTheHandshakeAndThePeriodicAnnounce() {
+        let random = ScriptedRandom([24 * minute, 36 * minute])
+        var p = RosterAnnouncePolicy.draft10(random: { random.next($0) })
+        XCTAssertTrue(p.onReady(nowMs: t0))
+        XCTAssertEqual(p.nextPeriodicAtMs, t0 + 24 * minute)
+        XCTAssertFalse(p.onTick(nowMs: t0 + 24 * minute - 1))
+        XCTAssertTrue(p.onTick(nowMs: t0 + 24 * minute))
+        XCTAssertEqual(p.nextPeriodicAtMs, t0 + 24 * minute + 36 * minute)
+        XCTAssertEqual(random.ranges, [RosterAnnouncePolicy.periodRangeMs, RosterAnnouncePolicy.periodRangeMs])
+        p.onDisconnect()
+        XCTAssertTrue(p.onReady(nowMs: t0 + 100 * minute), "every handshake announces")
+    }
 }

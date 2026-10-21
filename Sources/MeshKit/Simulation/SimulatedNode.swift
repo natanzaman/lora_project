@@ -79,6 +79,33 @@ public final class SimulatedNode: @unchecked Sendable {
         }
     }
 
+    /// A person's personal channel (spec 15, 16.1) as their node holds it on index 0: the name
+    /// `fm<keyId>` and the PSK both come from the personal key. The simulation holds the key because
+    /// the real node holds the PSK; a phone only has it through the key.
+    public struct PersonalChannel: Sendable, Equatable {
+        /// The person's uid.
+        public var owner: String
+        public var key: CrewKey
+
+        public init(owner: String, key: CrewKey) {
+            self.owner = owner
+            self.key = key
+        }
+
+        /// The key's channel hash, what `MeshPacket.channel` carries for a packet this key sealed (15.1).
+        public var channelHash: UInt8 { ChannelLayer.channelHash(of: key) }
+    }
+
+    /// A packet as it travels between simulated nodes: channel ciphertext under the sender's
+    /// personal PSK, with the sender's channel hash, as on the radio (spec 15).
+    struct OnAirPacket: Sendable, Equatable {
+        var from: UInt32
+        var to: UInt32
+        var id: UInt32
+        var channelHash: UInt8
+        var ciphertext: Data
+    }
+
     public enum RestartMode: Sendable, Equatable {
         /// The link dies; the session reconnects and handshakes again once the boot time is over.
         case dropLink
@@ -86,7 +113,7 @@ public final class SimulatedNode: @unchecked Sendable {
         case inPlace
     }
 
-    /// The simulated node's own number.
+    /// The default node number; give each node of a `SimulatedWorld` that carries personal channels its own.
     public static let ownNodeNum: UInt32 = 0x51A0_0001
     /// The neighbour that "relays" the phone's broadcasts (the source of their routing acks).
     public static let relayNodeNum: UInt32 = 0x51A0_00FE
@@ -98,6 +125,9 @@ public final class SimulatedNode: @unchecked Sendable {
         Friend(nodeNum: 0x51A0_1002, longName: "Sim Bo", shortName: "BO02",
                position: Fix(lat: 37.8270, lng: -122.4230)),
     ]
+
+    /// The simulated node's own number (`ownNodeNum` unless the initializer was given another).
+    public let nodeNum: UInt32
 
     /// The fake link. Hand it to a `Session`; each `makeTransport()` call returns this same object.
     public let transport: MockTransport
@@ -112,8 +142,15 @@ public final class SimulatedNode: @unchecked Sendable {
     public static let defaultHistoryLimit = 500
 
     /// `historyLimit`: the newest entries kept in each observation history (at least 1).
-    public init(scenario: Scenario = .factory, clock: MeshClock = SystemClock(), historyLimit: Int = SimulatedNode.defaultHistoryLimit) {
+    /// `nodeNum`: the node's number. `personalChannel`: its owner's personal channel on index 0
+    /// (draft 10); nil keeps the node as it was before personal channels, deaf to the air.
+    public init(
+        scenario: Scenario = .factory, clock: MeshClock = SystemClock(),
+        historyLimit: Int = SimulatedNode.defaultHistoryLimit, nodeNum: UInt32 = SimulatedNode.ownNodeNum,
+        personalChannel: PersonalChannel? = nil
+    ) {
         self.clock = clock
+        self.nodeNum = nodeNum
         transport = MockTransport()
         var crew: CrewKey?
         let firmware: SimulatedFirmware
@@ -128,6 +165,7 @@ public final class SimulatedNode: @unchecked Sendable {
         }
         state = State(firmware: firmware, crew: crew)
         state.historyLimit = max(1, historyLimit)
+        if let personalChannel { Self.install(personalChannel, in: &state) }
         transport.responder = { [weak self] toRadio in self?.respond(to: toRadio) ?? [] }
     }
 
@@ -149,6 +187,31 @@ public final class SimulatedNode: @unchecked Sendable {
     /// The crew whose texts and receipts the simulated friends seal (see the type comment).
     public func setCrew(_ key: CrewKey?) {
         locked { state.crew = key }
+    }
+
+    /// Gives the node its owner's personal channel on index 0 (spec 15): what it sends on air is
+    /// sealed with the key's PSK, and it decodes only what that channel carries. nil makes the node
+    /// deaf to the air again; channel 0 stays as it was. Set before the handshake, as the channel
+    /// dump is what the phone reads.
+    public func setPersonalChannel(_ channel: PersonalChannel?) {
+        locked {
+            if let channel { Self.install(channel, in: &state) } else { state.personal = nil }
+        }
+    }
+
+    public var personalChannel: PersonalChannel? { locked { state.personal } }
+
+    private static func install(_ channel: PersonalChannel, in state: inout State) {
+        state.personal = channel
+        var c = Channel()
+        c.index = 0
+        c.role = .primary
+        c.settings.name = channel.key.channelName
+        c.settings.psk = channel.key.channelPSK
+        c.settings.moduleSettings.positionPrecision = 32
+        c.settings.uplinkEnabled = false
+        c.settings.downlinkEnabled = false
+        state.firmware.channels[0] = c
     }
 
     /// The other crew members. Set before the handshake, they are in the NodeDB when it ends;
@@ -323,7 +386,13 @@ public final class SimulatedNode: @unchecked Sendable {
         guard let fix = Fix(lat: lat, lng: lng, altitudeM: altitudeM, satsInView: satsInView).clamped()
         else { return }  // NaN: ignored
         locked { state.ownPosition = fix }
-        emitIfLinked([.fromRadio(positionPacket(from: Self.ownNodeNum, to: MeshKit.broadcastNode, fix: fix))])
+        var echo = positionPacket(from: nodeNum, to: MeshKit.broadcastNode, fix: fix)
+        // The echo to the own phone and the packet on air are one packet: same id.
+        if let payload = try? Self.protoPosition(fix, nowMs: clock.nowMs()).serializedData(),
+           let id = transmit(port: .positionApp, payload: payload) {
+            echo.packet.id = id
+        }
+        emitIfLinked([.fromRadio(echo)])
     }
 
     /// "GPS on, no fix yet": the node has no position of its own. Later handshakes carry none, and on
@@ -331,7 +400,7 @@ public final class SimulatedNode: @unchecked Sendable {
     /// that, so a position it already holds stays until the next handshake).
     public func clearOwnPosition() {
         locked { state.ownPosition = nil }
-        emitIfLinked([.fromRadio(positionPacket(from: Self.ownNodeNum, to: MeshKit.broadcastNode, fix: Fix(lat: 0, lng: 0)))])
+        emitIfLinked([.fromRadio(positionPacket(from: nodeNum, to: MeshKit.broadcastNode, fix: Fix(lat: 0, lng: 0)))])
     }
 
     /// The node's GPS mode as a triple press on the button sets it: the live and the saved value
@@ -359,7 +428,7 @@ public final class SimulatedNode: @unchecked Sendable {
         telemetry.deviceMetrics = metrics
         guard let payload = try? telemetry.serializedData() else { return }
         let packet = meshPacket(
-            from: Self.ownNodeNum, to: MeshKit.broadcastNode, port: .telemetryApp, payload: payload, local: true)
+            from: nodeNum, to: MeshKit.broadcastNode, port: .telemetryApp, payload: payload, local: true)
         emitIfLinked([.fromRadio(packet)])
     }
 
@@ -373,6 +442,74 @@ public final class SimulatedNode: @unchecked Sendable {
     /// `.dropLink` also refuses connections for `rebootDurationMs`.
     public func restart(_ mode: RestartMode = .dropLink) {
         performReboot(mode)
+    }
+
+    // MARK: Air (draft 10 personal channels)
+
+    /// The node sends a packet on its personal channel (spec 15): sealed under the key's PSK with the
+    /// `from` and id the cipher needs, and heard by the other nodes of its `SimulatedWorld`. Returns
+    /// the packet id, or nil without a personal channel or when the body cannot be serialized.
+    /// Works with the phone linked or not. Nothing reaches this node's own phone: the real node
+    /// echoes its own broadcasts, which `setOwnPosition` already does.
+    @discardableResult
+    public func transmit(port: PortNum, payload: Data, to: UInt32 = MeshKit.broadcastNode) -> UInt32? {
+        transmitOnAir(port: port, payload: payload, to: to, id: nil)
+    }
+
+    @discardableResult
+    func transmitOnAir(port: PortNum, payload: Data, to: UInt32, id: UInt32?) -> UInt32? {
+        var data = DataMessage()
+        data.portnum = port
+        data.payload = payload
+        guard let plain = try? data.serializedData() else { return nil }
+        let (personal, air, packetId) = locked { () -> (PersonalChannel?, SimulatedAir?, UInt32) in
+            var assigned = id ?? 0
+            if id == nil, state.personal != nil {
+                assigned = state.nextMeshId
+                state.nextMeshId += 1
+            }
+            return (state.personal, state.air, assigned)
+        }
+        guard let personal,
+              let sealed = try? ChannelLayer.crypt(plain, psk: personal.key.channelPSK, packetId: packetId, from: nodeNum)
+        else { return nil }
+        air?.transmit(
+            OnAirPacket(from: nodeNum, to: to, id: packetId, channelHash: personal.channelHash, ciphertext: sealed),
+            from: self)
+        return packetId
+    }
+
+    /// A packet heard on the air. A node with no personal channel hears nothing (it is not a draft 10
+    /// node). Otherwise, like firmware v2.7.26: a packet on the own channel, which decrypts to a valid
+    /// `Data`, goes to the phone decoded on channel 0; any other broadcast, and any packet addressed
+    /// to this node, goes still encrypted with the channel hash (spec 15). UNVERIFIED against firmware.
+    func hear(_ packet: OnAirPacket) {
+        let personal = locked { state.stopped ? nil : state.personal }
+        guard let personal, packet.from != nodeNum,
+              packet.to == MeshKit.broadcastNode || packet.to == nodeNum
+        else { return }
+        var p = MeshPacket()
+        p.from = packet.from
+        p.to = packet.to
+        p.id = packet.id
+        p.hopLimit = 3
+        p.hopStart = 3
+        p.rxTime = UInt32(clamping: max(0, clock.nowMs() / 1000))
+        p.rxSnr = 6.5
+        p.rxRssi = -75
+        if packet.channelHash == personal.channelHash,
+           let plain = try? ChannelLayer.crypt(
+               packet.ciphertext, psk: personal.key.channelPSK, packetId: packet.id, from: packet.from),
+           ChannelLayer.validData(plain) != nil, let data = try? DataMessage(serializedBytes: plain) {
+            p.channel = 0
+            p.decoded = data
+        } else {
+            p.channel = UInt32(packet.channelHash)
+            p.encrypted = packet.ciphertext
+        }
+        var m = FromRadio()
+        m.packet = p
+        emitIfLinked([.fromRadio(m)])
     }
 
     // MARK: Observations
@@ -437,6 +574,8 @@ public final class SimulatedNode: @unchecked Sendable {
         var ownMetrics: DeviceMetrics?
         var rebootCount: UInt32 = 1
         var stopped = false
+        var personal: PersonalChannel?
+        var air: SimulatedAir?
 
         var autoReceipts = false
         var receiptDelayMs: Int64 = 2_000

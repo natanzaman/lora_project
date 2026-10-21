@@ -21,6 +21,7 @@ from typing import Any, Callable
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+from festy_mesh import audience as aud  # noqa: E402
 from festy_mesh import channel as chan  # noqa: E402
 from festy_mesh import envelope as env  # noqa: E402
 from festy_mesh import friend  # noqa: E402
@@ -29,7 +30,7 @@ from festy_mesh import qr, replay  # noqa: E402
 from festy_mesh.crew import CrewKey  # noqa: E402
 
 FILES = ("crew_key.json", "envelope.json", "qr.json", "replay.json", "replay_keyed.json",
-         "node_config.json", "channel.json", "person.json")
+         "node_config.json", "channel.json", "person.json", "audience.json")
 
 _HEX_RE = re.compile(r"^(?:[0-9a-f]{2})*$")
 _MSG_ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -586,7 +587,9 @@ def check_node_config(data: dict, rep: Reporter) -> None:
             # `node_restarting` is optional; absent means false (spec 10).
             require_exact_keys({k: v for k, v in case.items() if k != "node_restarting"},
                                {"name", "crew_key", "node", "packet", "refusal"}, name)
-            key, node, packet = crew_key_of(case), get(case, "node"), get(case, "packet")
+            # Draft 10 (spec 10): `crew_key` may be null, a client with no personal key of its own.
+            key = None if get(case, "crew_key") is None else crew_key_of(case)
+            node, packet = get(case, "node"), get(case, "packet")
             restarting = case.get("node_restarting", False)
             if not isinstance(restarting, bool):
                 raise FormatError(f"node_restarting must be a bool, got {restarting!r}")
@@ -832,6 +835,128 @@ def check_person(data: dict, rep: Reporter) -> None:
         rep.run(name, dec_err, "decode_errors")
 
 
+def check_audience(data: dict, rep: Reporter) -> None:
+    require_top_level_keys(data, {"format", "audience_gate", "open_as", "attribute"}, rep.fname)
+    for case in get(data, "audience_gate"):
+        name = rep.name_of(case)
+
+        def one_gate(case: dict = case, name: str = name) -> None:
+            require_exact_keys(case, {"name", "role", "type", "result"}, name)
+            role = get(case, "role")
+            if role not in aud.ROLES:
+                raise FormatError(f"role must be 'personal' or 'crew', got {role!r}")
+            type_id = jint(get(case, "type"), "type")
+            if not 1 <= type_id <= 4:
+                raise FormatError(f"type must be 1 to 4, got {type_id}")
+            result = get(case, "result")
+            if result not in ("ok", "wrongAudience"):
+                raise FormatError(f"result must be ok or wrongAudience, got {result!r}")
+            expect_eq(rep, name, "result", result, aud.audience_gate(role, type_id))
+            # the sender's check before Seal uses the same table
+            type_name = env.TYPE_NAMES[type_id]
+            if result == "ok":
+                aud.check_seal_audience(role, type_name)
+            else:
+                expect_error(rep, name, aud.AudienceError, "wrongAudience",
+                             lambda: aud.check_seal_audience(role, type_name))
+
+        rep.run(name, one_gate, "audience_gate")
+
+    open_errors = {"unsupportedVersion", "malformed", "unknownType", "badNonceLength", "keyIdMismatch",
+                   "ciphertextTooShort", "authFailed", "malformedBody", "invalidBody"}
+    for case in get(data, "open_as"):
+        name = rep.name_of(case)
+
+        def one_open(case: dict = case, name: str = name) -> None:
+            result = get(case, "result")
+            if result not in open_errors | {"ok", "wrongAudience"}:
+                raise FormatError(f"unknown result {result!r}")
+            required = {"name", "person_key", "own_key", "crew_keys", "other_personal_keys", "from_node",
+                        "envelope", "result"} | ({"key_role", "type", "msg_id"} if result == "ok" else set())
+            require_exact_keys(case, required, name)
+            person = CrewKey(hexbytes(get(case, "person_key"), "person_key", 32))
+            own = CrewKey(hexbytes(get(case, "own_key"), "own_key", 32))
+            lists = {}
+            for field in ("crew_keys", "other_personal_keys"):
+                raw = get(case, field)
+                if not isinstance(raw, list):
+                    raise FormatError(f"{field} must be an array")
+                lists[field] = [CrewKey(hexbytes(h, field, 32)) for h in raw]
+            crew, others = lists["crew_keys"], lists["other_personal_keys"]
+            personal = [person] + ([] if own.key_bytes == person.key_bytes else [own]) + others
+            if len({k.key_bytes for k in personal + crew}) != len(personal) + len(crew):
+                raise FormatError("keys of a case must be pairwise different (person_key may equal own_key)")
+            # no two keys of one role share a keyId (16.1)
+            if len({k.key_id for k in personal}) != len(personal) or len({k.key_id for k in crew}) != len(crew):
+                raise FormatError("two keys of one role share a keyId")
+            from_node = jint(get(case, "from_node"), "from_node", 32)
+            envelope = hexbytes(get(case, "envelope"), "envelope")
+            exp = {"result": result}
+            if result == "ok":
+                role = get(case, "key_role")
+                if role not in aud.ROLES:
+                    raise FormatError(f"key_role must be 'personal' or 'crew', got {role!r}")
+                type_id = jint(get(case, "type"), "type")
+                exp.update(key_role=role, type_id=type_id, msg_id=msg_id_int(get(case, "msg_id")))
+            # spec 10: the same result for every order of crew_keys and of other_personal_keys
+            orders = [(c, others) for c in keyring_orders(crew)] + [(crew, o) for o in keyring_orders(others)]
+            for c_order, o_order in orders:
+                got = aud.open_as(person, own, c_order, o_order, from_node, envelope)
+                label = f"crew order {[k.key_id_hex for k in c_order]}, others {[k.key_id_hex for k in o_order]}"
+                expect_eq(rep, name, f"result ({label})", result, got.result)
+                if result == "ok":
+                    expect_eq(rep, name, f"key_role ({label})", exp["key_role"], got.key_role)
+                    expect_eq(rep, name, f"type ({label})", exp["type_id"], got.type_id)
+                    expect_eq(rep, name, f"msg_id ({label})", f"{exp['msg_id']:016x}",
+                              None if got.msg_id is None else f"{got.msg_id:016x}")
+
+        rep.run(name, one_open, "open_as")
+
+    for case in get(data, "attribute"):
+        name = rep.name_of(case)
+
+        def one_attribute(case: dict = case, name: str = name) -> None:
+            result = get(case, "result")
+            if result not in ("owner", "unboundNode", "notAttributed"):
+                raise FormatError(f"result must be owner, unboundNode or notAttributed, got {result!r}")
+            require_exact_keys(case, {"name", "own_node", "own_uid", "registry", "personal_match", "packet",
+                                      "result"} | ({"owner"} if result == "owner" else set()), name)
+            own_node = jint(get(case, "own_node"), "own_node", 32)
+            own_uid = get(case, "own_uid")
+            if not isinstance(own_uid, str):
+                raise FormatError("own_uid must be a string")
+            registry = []
+            for r in get(case, "registry"):
+                require_exact_keys(r, {"node_num", "owner"}, f"{name} registry entry")
+                if not isinstance(r["owner"], str):
+                    raise FormatError("owner must be a string")
+                registry.append((jint(r["node_num"], "node_num", 32), r["owner"]))
+            match = get(case, "personal_match")
+            if not isinstance(match, bool):
+                raise FormatError("personal_match must be a JSON bool")
+            pkt = get(case, "packet")
+            require_exact_keys(pkt, {"from_node", "decoded", "channel", "pki_encrypted"}, f"{name} packet")
+            for flag in ("decoded", "pki_encrypted"):
+                if not isinstance(pkt[flag], bool):
+                    raise FormatError(f"{flag} must be a JSON bool")
+            if not (pkt["decoded"] or pkt["pki_encrypted"]):
+                raise FormatError("an attribute case has decoded or pki_encrypted true (15.4 cases a to c)")
+            from_node, channel = jint(pkt["from_node"], "from_node", 32), jint(pkt["channel"], "channel", 32)
+            for reg in (registry, list(reversed(registry))):
+                got = aud.attribute(own_node, own_uid, reg, match, from_node, pkt["decoded"], channel,
+                                    pkt["pki_encrypted"])
+                expect_eq(rep, name, "result", result, got.result)
+                if result == "owner":
+                    if not isinstance(case["owner"], str):
+                        raise FormatError("owner must be a string")
+                    expect_eq(rep, name, "owner", case["owner"].encode("utf-8"),
+                              None if got.owner is None else got.owner.encode("utf-8"))
+                elif got.owner is not None:
+                    rep.fail(name, "owner", "absent", got.owner)
+
+        rep.run(name, one_attribute, "attribute")
+
+
 # Anti-vacuity floor: a vector file that shrinks (or a group that silently
 # disappears) must fail, not pass with zero cases.
 MINIMUMS: dict[str, dict[str, int]] = {
@@ -842,8 +967,9 @@ MINIMUMS: dict[str, dict[str, int]] = {
     "replay_keyed.json": {"scenarios": 10},
     "channel.json": {"hash": 15, "key_hash": 10, "cipher": 17, "data": 64, "select": 31},
     "person.json": {"encode": 14, "decode_ok": 37, "decode_errors": 76},
+    "audience.json": {"audience_gate": 8, "open_as": 64, "attribute": 33},
     "node_config.json": {"plan": 23, "plan_errors": 34, "diff": 59, "connect": 27, "transaction_abort": 25,
-                         "send_gate": 282, "commit_outcome": 38, "sos": 1, "sos_precondition": 74},
+                         "send_gate": 350, "commit_outcome": 38, "sos": 1, "sos_precondition": 74},
 }
 
 CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {
@@ -855,6 +981,7 @@ CHECKERS: dict[str, Callable[[dict, Reporter], None]] = {
     "node_config.json": check_node_config,
     "channel.json": check_channel,
     "person.json": check_person,
+    "audience.json": check_audience,
 }
 
 

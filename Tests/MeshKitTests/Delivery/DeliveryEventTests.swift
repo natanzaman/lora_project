@@ -513,7 +513,7 @@ final class DeliveryEventTests: XCTestCase {
         let store = FileDeliveryStore(url: url)
         try await store.save(DeliverySnapshot(outbound: [record]))
         let raw = try String(contentsOf: url, encoding: .utf8)
-        XCTAssertTrue(raw.contains("\"version\":4"), raw)
+        XCTAssertTrue(raw.contains("\"version\":5"), raw)
         let loaded = try await store.load()
         XCTAssertEqual(loaded?.outbound, [record])
 
@@ -724,6 +724,7 @@ actor SlotWaitingSender: PacketSender {
     init(state: PacketSenderState) { self.state = state }
 
     func requireCrew(_ crewKey: CrewKey?) async {}
+    func requireGate(_ identity: SendGateIdentity) async {}
     func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError? { nil }
 
     func events() -> AsyncStream<PacketSenderEvent> {

@@ -12,7 +12,7 @@ final class DiagnosticMapperTests: XCTestCase {
     // MARK: Delivery
 
     func testEveryDeliveryStateMapsToAnOutboundKindWithTheTextSizeOnly() throws {
-        for state in [DeliveryState.queued, .handedToNode, .heardOnMesh, .delivered, .failed] {
+        for state in [DeliveryState.queued, .handedToNode, .heardOnMesh, .delivered, .failed, .sent] {
             let failure: DeliveryFailure? = state == .failed ? .noReceipt : nil
             let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(outbound(state, failure: failure, text: "h\u{e9}llo"))))
             XCTAssertEqual(kinds, [.outbound(
@@ -50,7 +50,7 @@ final class DiagnosticMapperTests: XCTestCase {
     }
 
     func testEveryDeliveryStateOfAnEventMapsToAnOutboundEventKindWithNoRef() throws {
-        for state in [DeliveryState.queued, .handedToNode, .heardOnMesh, .delivered, .failed] {
+        for state in [DeliveryState.queued, .handedToNode, .heardOnMesh, .delivered, .failed, .sent] {
             let failure: DeliveryFailure? = state == .failed ? .superseded : nil
             let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(eventRecord(state, failure: failure, kind: .checkedIn))))
             XCTAssertEqual(kinds, [.outboundEvent(
@@ -358,5 +358,40 @@ final class DiagnosticMapperTests: XCTestCase {
         XCTAssertEqual(
             tracker.kinds(for: DeliveryUpdate.roster(fromNode: 0x51A0_1001, announce)),
             [.rosterAnnounce(from: NodeTag(0x1001), memberCount: nil)])
+    }
+
+    // MARK: Draft 10
+
+    func testASentEventIsAnInfoOutboundEventKindWithStateSent() {
+        let kinds = DiagnosticMapper.kinds(for: DeliveryUpdate.record(.outbound(eventRecord(.sent, attempts: 2, kind: .going))))
+        XCTAssertEqual(kinds.count, 1)
+        XCTAssertEqual(kinds.first?.level, .info)
+        guard case .outboundEvent(_, _, let state, let attempt, let failure)? = kinds.first else { return XCTFail("\(kinds)") }
+        XCTAssertEqual(state, .sent)
+        XCTAssertEqual(attempt, 2)
+        XCTAssertNil(failure)
+        XCTAssertTrue(kinds[0].fields.contains { $0.key == "state" && $0.value == "sent" }, "\(kinds[0].fields)")
+    }
+
+    func testAFriendProfileMapsToTheRosterAnnounceKindWithNoUidOrName() throws {
+        let update = DeliveryUpdate.friendProfile(owner: "uid-secret", displayName: "Zebulon", nodeNum: 0x51A0_1001, sentAtMs: 5)
+        let kinds = DiagnosticMapper.kinds(for: update, memberCount: 3)
+        XCTAssertEqual(kinds, [.rosterAnnounce(from: NodeTag(0x1001), memberCount: 3)])
+        let json = String(decoding: try JSONEncoder().encode(kinds), as: UTF8.self)
+        XCTAssertFalse(json.contains("Zebulon"))
+        XCTAssertFalse(json.contains("uid-secret"))
+        // The tracker has no record to compare: it passes the mapping through, every time.
+        var tracker = DiagnosticOutboundTracker()
+        XCTAssertEqual(tracker.kinds(for: update), [.rosterAnnounce(from: NodeTag(0x1001), memberCount: nil)])
+        XCTAssertEqual(tracker.kinds(for: update), [.rosterAnnounce(from: NodeTag(0x1001), memberCount: nil)])
+    }
+
+    func testTheTrackerReportsTheMoveToSentOnce() {
+        var tracker = DiagnosticOutboundTracker()
+        let handed = eventRecord(.handedToNode, attempts: 2, kind: .going)
+        XCTAssertEqual(tracker.kinds(for: DeliveryUpdate.record(.outbound(handed))).count, 1)
+        let sent = eventRecord(.sent, attempts: 2, kind: .going)
+        XCTAssertEqual(tracker.kinds(for: DeliveryUpdate.record(.outbound(sent))).count, 1)
+        XCTAssertEqual(tracker.kinds(for: DeliveryUpdate.record(.outbound(sent))), [])
     }
 }

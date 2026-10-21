@@ -121,6 +121,30 @@ public enum PacketSendError: Error, Sendable, Equatable {
     case nodeRestarting
 }
 
+/// Which keys the client holds, as the send gate of spec 13.5 (Draft 10) sees them. Tri-state:
+/// no key at all is a tool and is not gated; a client with its own personal key computes the
+/// personal-channel match with it for every packet, whichever key sealed the envelope; a client with
+/// a crew key but no personal key of its own has no personal channel, so the match never holds.
+/// Never printed: the key is redacted.
+public enum SendGateIdentity: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+    /// No key: not gated.
+    case none
+    /// The match is computed with this own personal key.
+    case ownPersonal(CrewKey)
+    /// Only crew keys: the match never holds (`notConfiguredForCrew`).
+    case crewKeysOnly
+
+    public var description: String {
+        switch self {
+        case .none: return "SendGateIdentity.none"
+        case .ownPersonal: return "SendGateIdentity.ownPersonal(<redacted>)"
+        case .crewKeysOnly: return "SendGateIdentity.crewKeysOnly"
+        }
+    }
+
+    public var debugDescription: String { description }
+}
+
 /// What the delivery layer needs from the session: hand a packet to the node and
 /// hear what happened to it. Implemented by `Session`; faked in delivery tests.
 public protocol PacketSender: Sendable {
@@ -144,12 +168,37 @@ public protocol PacketSender: Sendable {
     /// No default implementation: a conformer that forgot it would silently never gate.
     func requireCrew(_ crewKey: CrewKey?) async
 
+    /// Draft 10 form of `requireCrew` (spec 13.5): tells the sender which keys the client holds, so
+    /// the personal-channel match is computed with the right one. No default implementation, for the
+    /// reason `requireCrew` has none. `requireCrew(k)` is `requireGate(k == nil ? .none : .ownPersonal(k))`.
+    func requireGate(_ identity: SendGateIdentity) async
+
     /// What `send` would refuse `packet` with on the gate rules of spec 13.5 right now
     /// (`notConfiguredForCrew`, `notCrewChannel`, `extraChannelEnabled`, `nodeRestarting`), nil if they allow it; writes
     /// nothing. `DeliveryEngine` asks before sealing, so a text held back by the gate costs
     /// no attempt, no stored change and no update. Not a promise: the answer can change
     /// before the write, which `send` checks again. No default, for the same reason.
     func sendRefusal(for packet: OutgoingPacket) async -> PacketSendError?
+}
+
+/// Whose a received packet is (spec 15.4, 16.3). A packet that fails the binding rule is dropped
+/// by the session and never gets one.
+public enum PacketAttribution: Sendable, Equatable {
+    /// The owner's, by uid. `viaChannelKey`: it was decrypted with the owner's personal key by the
+    /// client (false: the node decoded it on the client's own personal channel 0).
+    case person(uid: String, viaChannelKey: Bool)
+    /// Not part of this protocol (a PKI direct message or a non-zero channel index): shown to the
+    /// NodeDB as before, never opened as an envelope and never attributed (spec 15.4 cases a, c).
+    case notAttributed
+
+    /// Uids compare as UTF-8 bytes (spec 16.1).
+    public static func == (a: PacketAttribution, b: PacketAttribution) -> Bool {
+        switch (a, b) {
+        case let (.person(x, vx), .person(y, vy)): return vx == vy && x.utf8.elementsEqual(y.utf8)
+        case (.notAttributed, .notAttributed): return true
+        default: return false
+        }
+    }
 }
 
 /// An inbound mesh packet, already stripped of Meshtastic framing. Produced by
@@ -171,14 +220,18 @@ public struct ReceivedPacket: Sendable, Equatable {
     /// Sent by our own node: the firmware hands our own broadcasts (positions at
     /// least, Phase 0) back to the client. Not traffic heard from the mesh.
     public var isFromMe: Bool
+    /// Whose packet this is under spec 16.3 (Draft 10). nil: the session's receive context was
+    /// never set, so nothing was attributed (Draft 9 behaviour).
+    public var attribution: PacketAttribution?
 
     public init(
         from: UInt32, to: UInt32 = MeshKit.broadcastNode, id: UInt32 = 0, channel: UInt32 = 0,
         portNum: Int = MeshKit.privateAppPort, payload: Data = Data(),
         hopLimit: UInt32 = 0, hopStart: UInt32 = 0, rxSnr: Float = 0, rxRssi: Int32 = 0,
-        receivedAtMs: Int64 = 0, isFromMe: Bool = false
+        receivedAtMs: Int64 = 0, isFromMe: Bool = false, attribution: PacketAttribution? = nil
     ) {
         self.isFromMe = isFromMe
+        self.attribution = attribution
         self.from = from
         self.to = to
         self.id = id

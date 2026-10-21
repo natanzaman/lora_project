@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 
+from vecgen.audience import gen_audience
 from vecgen.channel import gen_channel
 from vecgen.common import assert_unique_names
 from vecgen.crew_key import gen_crew_key
@@ -42,6 +43,7 @@ def main():
         "node_config.json": gen_node_config(),
         "channel.json": gen_channel(),
         "person.json": gen_person(),
+        "audience.json": gen_audience(),
     }
     assert_unique_names("crew_key", [files["crew_key.json"]["cases"]])
     for name, doc in files.items():
@@ -66,7 +68,9 @@ def main():
         f"cipher {len(files['channel.json']['cipher'])} data {len(files['channel.json']['data'])} "
         f"select {len(files['channel.json']['select'])}, "
         f"person encode {len(files['person.json']['encode'])} ok {len(files['person.json']['decode_ok'])} "
-        f"err {len(files['person.json']['decode_errors'])}"
+        f"err {len(files['person.json']['decode_errors'])}, "
+        f"audience gate {len(files['audience.json']['audience_gate'])} open_as {len(files['audience.json']['open_as'])} "
+        f"attribute {len(files['audience.json']['attribute'])}"
     )
 
 

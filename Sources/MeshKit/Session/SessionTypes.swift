@@ -245,6 +245,12 @@ public struct SessionNote: Sendable, Equatable {
         case unknownRoutingResult = "unknown_routing_result"
         /// A heartbeat written to learn the node's free TX slots while senders wait on a stale zero.
         case queueProbe = "queue_probe"
+        /// A packet dropped by the binding rule (spec 16.3): valid under a held key, from a node
+        /// not registered to that key's owner (or a decoded packet while the own-channel match fails).
+        case unboundNode = "unbound_node"
+        /// An `unboundNode` packet whose plaintext is a `PRIVATE_APP` envelope carrying the owner's
+        /// key id (16.3: the only case the app may tell the user about).
+        case unboundNodeWarnable = "unbound_node_warnable"
     }
 
     public var code: Code
@@ -258,4 +264,70 @@ public struct SessionNote: Sendable, Equatable {
         self.node = node
         self.error = error
     }
+}
+
+// MARK: Receive context (Draft 10, spec 15.4, 16.3)
+
+/// What the session needs to attribute received packets. The client owns the `Keyring`; the
+/// session only gets the keys derived for channel decryption, the node registry and the own uid.
+public struct ReceiveContext: Sendable, Equatable {
+    /// The personal keys held, the client's own included (at most one per person, spec 16.1).
+    public var keys: [ChannelKey]
+    public var registry: NodeRegistry
+    /// The client's own person; nil when it has no personal key yet (then nothing is the own
+    /// person's, and a decoded packet on channel 0 fails the binding rule).
+    public var ownUid: String?
+
+    public init(keys: [ChannelKey] = [], registry: NodeRegistry = NodeRegistry(), ownUid: String? = nil) {
+        self.keys = keys
+        self.registry = registry
+        self.ownUid = ownUid
+    }
+}
+
+/// How many packets the receive path dropped, for tests and diagnostics (never any content).
+public struct ReceiveCounters: Sendable, Equatable {
+    /// Dropped by the binding rule (spec 16.3).
+    public var unboundNode = 0
+    /// A hash that matched no held key, or only junk: a stranger's packet (spec 15.4).
+    public var noKey = 0
+    /// A decrypted native packet whose `(from, id)` was seen recently (spec 12, Draft 10).
+    public var repeated = 0
+    /// A native position older than the node's stored one (spec 12, Draft 10).
+    public var stalePosition = 0
+
+    public init() {}
+}
+
+/// A small `(from, id)` memory for decrypted native packets (spec 12, Draft 10 SHOULD; not the
+/// window of spec 9). Bounded in ids per node, in age and in nodes, so a flood cannot grow it.
+struct RecentPacketCache: Sendable {
+    /// 64 ids per node: more than a node sends in the 15 minutes at any rate the firmware allows
+    /// for native packets (positions every 30 s at most), and about 1 KB per node.
+    static let idsPerNode = 64
+    /// 15 minutes: longer than the nodes' own duplicate history, which is what lets a replay through.
+    static let maxAgeMs: Int64 = 15 * 60_000
+    /// Nodes remembered; the least recently touched is forgotten beyond it.
+    static let maxNodes = 256
+
+    private struct Entry: Sendable { var ids: [(id: UInt32, atMs: Int64)]; var touchedMs: Int64 }
+    private var nodes: [UInt32: Entry] = [:]
+
+    /// True when `(from, id)` was seen within the age bound (and does not remember it again);
+    /// otherwise remembers it and returns false.
+    mutating func isRepeat(from: UInt32, id: UInt32, nowMs: Int64) -> Bool {
+        var entry = nodes[from] ?? Entry(ids: [], touchedMs: nowMs)
+        entry.ids.removeAll { nowMs - $0.atMs >= Self.maxAgeMs }
+        if entry.ids.contains(where: { $0.id == id }) { return true }
+        entry.ids.append((id, nowMs))
+        if entry.ids.count > Self.idsPerNode { entry.ids.removeFirst(entry.ids.count - Self.idsPerNode) }
+        entry.touchedMs = nowMs
+        nodes[from] = entry
+        if nodes.count > Self.maxNodes, let oldest = nodes.filter({ $0.key != from }).min(by: { $0.value.touchedMs < $1.value.touchedMs })?.key {
+            nodes[oldest] = nil
+        }
+        return false
+    }
+
+    var nodeCount: Int { nodes.count }
 }
