@@ -9,6 +9,7 @@ Status: RESEARCH, nothing built. Bench test of design D PASSED on air 2026-10-20
 - **Channel encryption is AES-CTR with the channel PSK, nonce = packet id (8 bytes LE) + from node (4 bytes LE) + 4 zero bytes.** (source: `src/mesh/CryptoEngine.cpp` `initNonce`, `encryptPacket`.) Any client that holds a PSK can therefore decrypt a packet the node could not.
 - **Phone-side load is set by everything on the air in range, strangers included,** so it is the same for every design below. The phone's work per unwanted packet is a lookup; airtime (the firmware stops sending above 25% to 40% channel use) caps it at roughly one packet every 3 to 4 s (estimate). Phone battery cost: **UNVERIFIED**, never measured.
 - **To-phone queue:** 32 packets on nRF52 (T1000-E), 8 on classic ESP32; when full, new non-text packets are dropped. See N75 in `decisions.md`. (source: `src/mesh/MeshService.cpp` 319-331, `src/mesh/mesh-pb-constants.h` 17-21.)
+- **D needs `device.rebroadcast_mode` `ALL`:** with `LOCAL_ONLY` or `KNOWN_ONLY` the node drops encrypted non-PKI packets before forwarding them (source: `RoutingModule.cpp` 14-20; not tested on air). The node plan already writes `ALL` (spec 13.3, operation 4).
 - 8 channel slots per node; the node's own position goes on the lowest-index channel with non-zero precision; native positions cannot be PKI-encrypted (`docs/hardware.md`, steps 4 and 5; `Router.cpp` 653-655).
 
 ## 2. Designs
@@ -68,4 +69,4 @@ All three decisions: agree with changes.
 ## 4. Open decisions (for Natan)
 1. Design D as the direction (recommended), or B.
 2. Whether crews keep their own key for crew-only chat, or crews simply mean "people who hold each other's keys".
-3. Whether to ask upstream Meshtastic to make the forwarding of undecryptable packets a documented, stable behaviour.
+3. Whether to ask upstream Meshtastic to make the forwarding of undecryptable packets a documented, stable behaviour. What each option involves, the draft post, and a new `rebroadcast_mode` constraint: `docs/upstream-forwarding-ask.md`.
