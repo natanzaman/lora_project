@@ -45,3 +45,4 @@
 - Commit 47fa07a "Spec Draft 10 exit review fixes (design D phase D1)"; docs commit follows (plan.md row + Progress line, this log, handoff Next chat).
 - STATE: D1 done on the branch. Not merged, no tag. Next: D2 (Swift) phase, proposed by the hub; D2 exit criteria in decisions.md N76. Report sent to session_01Pn59mVmsVmnfsfZz2zY2re.
 - Correction: SendMessage to session_01Pn59mVmsVmnfsfZz2zY2re failed (not reachable from this Mac session); the handoff report was printed in this chat for Natan to paste into the hub.
+2026-10-21 research chat (cloud): received the D1 report (eaf8c74, gate ALL CHECKS PASSED, 11 review findings plus 3 re-check findings, all fixed, no open decisions). Checked: Draft 10 keeps sent_at_ms as the sender's action time (section 5 unchanged), so the newest-at merge in festy still holds. Wrote docs/briefs/design-d2-swift.md. Next: Natan starts D2 on his Mac (two chats).
