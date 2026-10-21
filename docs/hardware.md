@@ -16,6 +16,7 @@ Nodes under test: two Seeed SenseCAP Card Tracker T1000-E, 915 MHz, called **A**
 | 6 | Payload and delivery checks | PRIVATE_APP, hop_limit 3, crew channel: **broadcast ceiling 231 bytes** (232/233 `TOO_LARGE`), **DM ceiling 219** (PKI, 220 `TOO_LARGE`), above 233 dropped silently. The 180-char text (232 bytes) cannot be sent; **decision (user, 2026-10-07): text cap 160 UTF-8 bytes, envelope 212 bytes**, which fits both ceilings (spec and code change in Phase 2c). Broadcast want_ack = implicit ack from any relay; DM want_ack = ACK from the destination. Sealed envelopes open in ref_python | VERIFIED |
 | 7 | Real traffic captures | 3 captures in `Tests/Fixtures/real/` (config download + live traffic; admin write transaction; position request and answer), coordinates, undecrypted payloads, strangers' names and debug text blanked, secrets zeroed; README | VERIFIED |
 | 8 | Battery (A only, redo 2026-10-07 afternoon) | A on battery 14:50 to 19:50, final settings, no client, indoors: 94% (4.104 V) at 15:14, 87% (4.024 V) at 19:44, so about 1.5% per hour (1 to 2%/h). Rough estimate 2.5 to 3 days from full with no phone connected. A's 30-minute battery reports were received over the air by B on the crew channel | Measurement VERIFIED; runtime estimate UNVERIFIED |
+| 9 | Design D: per-person channels, receiver decrypts (2026-10-21) | A node forwards a friend's packets it cannot decrypt, ciphertext intact; the Mac decrypted all of them offline with the friend's key: 10 of 10 native packets (positions at 32 bits, NodeInfo, telemetry) and 5 of 5 envelope texts. To-phone queue with A's client gone 10 min: 3 of 40 envelope texts kept, the queue full of strangers and positions. A serial client counts as connected for 15 min after its last contact | VERIFIED (queue count: one run) |
 
 ## Current layout decision: crew-only
 
@@ -346,6 +347,27 @@ All three nodes rebooted with the cable unplugged first (the USB-session pairing
 - **A bare node cannot deliver. VERIFIED:** the same send with nothing connected to B reached `heardOnMesh` three times and ended `not delivered within 120s`. "Delivered" needs the recipient's app (here `meshctl watch`) to decrypt and send the receipt. The phone app is that peer.
 - **Not done over BLE:** a direct (PKI) message, a message relayed through R, and a reconnect after the client drops. R was only confirmed advertising.
 
+## Step 9: design D bench test (2026-10-21 02:34 to 03:45 UTC)
+
+Plan: `docs/per-person-broadcast.md` section 3 (design D: each person has their own channel; the receiving phone decrypts the channel layer itself). FSTA `/dev/cu.usbmodem1301`, FSTB `/dev/cu.usbmodem1401`, Mac only, no phone connected. Raw captures, outputs and the PIN files: `lora_hw_private/designd-2026-10-20/` (kept private; the throwaway keys `keyA`, `keyB` were deleted after the test, so the captures can no longer be decrypted).
+
+- **Starting state.** Both nodes were on channel `fmf8d437aa` with default owner names ("Meshtastic cefe", "Meshtastic 5e95") and BLE PINs matching no PIN file, presumably set by the festy app. No crew file on the Mac produces that channel. The current PINs were saved unprinted (`pin-A.txt`, `pin-B.txt`) and kept through the test. Restore target (Natan, 2026-10-21, "go" on the recommendation): `test-crew.invite`, names FSTA/FSTB.
+- **Tooling.** `meshctl` rebuilt from this branch (the old binary dated from 2026-10-14). `decrypt_foreign.py --self-test`: `self-test PASS`. `meshctl send-text --crew-file` takes a `festymesh://` invite, not a raw 64-hex key, so `keyA`/`keyB` were made as invites with the Python reference (`CrewKey.generate`, `encode_invite`).
+- **Step 1. VERIFIED:** `configure-node.sh --layout crew-only` with `keyA` on FSTA (channel `fm45f5818a`) and `keyB` on FSTB (`fm76f4c155`). `--check-only` on both: `configure-node: already configured, nothing written`.
+- **Steps 2 and 3. VERIFIED:** FSTA recorded 900 s (02:34 to 02:50 UTC) while FSTB ran on battery about 3 to 10 m away with no client. FSTA logged every FSTB packet as `not decoded by the node` and forwarded it to the client anyway. Offline decrypt with `keyB`:
+  `summary: decoded by the node 23, decrypted NODEINFO_APP 1, decrypted POSITION_APP 8, decrypted TELEMETRY_APP 1, undecoded, no key 34`
+  That is all 10 FSTB packets (positions with `precision_bits=32`, about one per 120 s). The 34 stranger packets (25 senders) stayed undecoded. The AES-CTR nonce (`id u64 LE, from u32 LE, 0u32`) is confirmed on real radio traffic.
+- **Step 4. VERIFIED:** FSTA recorded 300 s while FSTB (USB) sent `meshctl send-text "bench d" --crew-file keyB --count 5 --every 20 --wait 5`:
+  `summary: decoded by the node 7, decrypted POSITION_APP 3, decrypted PRIVATE_APP 11`
+  5 of 5 texts opened (11 envelopes: meshctl resends a text that gets no receipt, and nothing on A's side sends receipts), 0 envelope failures. Every FSTB packet in the capture decrypted.
+- **Step 5, run 1 (invalid). VERIFIED cause:** burst 03:00:30 to 03:10:22 UTC, started 40 s after step 4's recording ended: 2 of 40 texts arrived (`q 18/40`, `q 38/40`), and the reconnect delivered only about 5 queued packets. Cause, from source (`SerialConsole.cpp`: `SERIAL_CONNECTION_TIMEOUT (15 * 60) * 1000UL`; `StreamAPI::writeStream` sends every packet while `canWrite`): **after a serial client closes the port, the node treats it as connected for 15 min and keeps draining the to-phone queue into the closed port.** A serial bench test of the queue must leave the node with no serial contact for more than 15 min first (BLE disconnects are seen at once; not tested here).
+- **Step 5, run 2. VERIFIED (one run):** no serial contact with FSTA from 03:13:27 UTC; burst `meshctl send-text "q" --crew-file keyB --count 40 --every 15 --wait 5` from 03:29:32 to 03:39:24 UTC; then `record` on FSTA for 90 s. Result: **3 of 40 texts arrived: 17, 18 and 38.** At reconnect the node delivered about 34 packets within 0.2 s (23 strangers, 5 FSTB positions, about 6 the node decoded itself), then the 3 texts at 1 s intervals:
+  `summary: decoded by the node 7, decrypted POSITION_APP 6, decrypted PRIVATE_APP 3, undecoded, no key 23`
+  So the queue was full (about 32, as N75 says), mostly with strangers' packets and positions, and the envelope texts lost out. Sender side, from meshctl: 36 of 40 texts reached the node (`handedToNode`, up to 5 attempts each, 134 hand-offs in all), 4 never left meshctl (`queued`), and only 1 was heard relayed. **UNVERIFIED:** how many of the 36 FSTB actually put on air (its `airUtilTx` read 10.8% for the hour after run 1, so most were sent, but per-packet airtime throttling was not checked); why 17, 18 and 38 survived rather than the oldest; whether the 3 texts at 1 s intervals came from the queue or a late relay.
+- **Step 6. UNVERIFIED:** no position request to a friend's node (no request tool; FSTB's node cannot decrypt A's channel anyway).
+- **Step 7. VERIFIED:** both nodes back on `test-crew.invite` (`fm24e06ac2`), owner FSTA/FSTB, PINs unchanged from the starting state; `--check-only`: `already configured, nothing written` on both. `keyA`, `keyB` deleted. Not restored: the app crew `fmf8d437aa` (its key is not on the Mac) and the default owner names; re-join from the festy app.
+- **Pass criterion** (steps 3 and 4 decrypt everything FSTB sent while A's capture ran): **met.**
+
 ## Sources checked (2026-10-06)
 
 - Meshtastic device page: https://meshtastic.org/docs/hardware/devices/seeed-studio/sensecap/card-tracker/ (read).
@@ -416,4 +438,5 @@ The repo's protobufs are pinned to `v2.8.1` (`proto/meshtastic`, tag exists). No
 - Firmware-sent NodeInfo replies to strangers in crew-only (the node cannot decode their requests, so it should never answer; not observed either way).
 - "Disable NRF52 bluetooth" while a serial client is connected (one log line).
 - Outdoor range, and anything with more than one hop between our nodes.
+- Design D (step 9): how many of the 40 queue texts FSTB actually put on air; BLE disconnect versus serial for the to-phone queue; a position request to a friend's node.
 - T-Echo Plus (R): battery drain, anything over BLE, the screen contents, and the multi-hop relay test (Phase 4). Its bootloader (UF2 0.6.1, 2021) differs from the T1000-Es'.
