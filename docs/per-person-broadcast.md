@@ -76,7 +76,7 @@ All three decisions: agree with changes.
 ## 4. Decisions (status 2026-10-22; Natan: "go with the fable decisions")
 1. ~~Design D or B~~: D on stock firmware (section 3c).
 2. ~~Crews~~: crews keep their own key for crew-only chat; joining a crew does not hand out personal keys (spec Draft 10).
-3. Upstream ask: post after the option 1/3 decision, only if option 1 (Fable review 2). Reopened 2026-10-22 by the 2.8 finding in section 1: see `docs/upstream-forwarding-ask.md` "Update 2026-10-22".
+3. Upstream ask: Natan 2026-10-22 ("go with recommendation"): post the revised draft soon, before 2.8 goes stable, after an issue search (`docs/upstream-forwarding-ask.md` "Update 2026-10-22"). Natan posts from his account.
 4. ~~D3 timing~~: after the festival.
 5. ~~Remaining bench items~~: receipt load and the pre-encrypted send air test after the festival; the source read is done (section 1).
-6. ~~Festival setup~~: crew on the release (Task 3 build by the cutoff, else festy main), design D on spare nodes, thresholds T1-T3 in `docs/festival-measurement-checklist.md` (draft, Natan to approve).
+6. ~~Festival setup~~: crew on the release (Task 3 build by the cutoff, else festy main), design D on R plus A or B (Natan 2026-10-22), thresholds T1-T3 in `docs/festival-measurement-checklist.md` (draft, Natan to approve).
