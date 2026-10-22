@@ -10,6 +10,8 @@ Status: RESEARCH, nothing built. Bench test of design D PASSED on air 2026-10-20
 - **Phone-side load is set by everything on the air in range, strangers included,** so it is the same for every design below. The phone's work per unwanted packet is a lookup; airtime (the firmware stops sending above 25% to 40% channel use) caps it at roughly one packet every 3 to 4 s (estimate). Phone battery cost: **UNVERIFIED**, never measured.
 - **To-phone queue:** 32 packets on nRF52 (T1000-E), 8 on classic ESP32; when full, new non-text packets are dropped. See N75 in `decisions.md`. (source: `src/mesh/MeshService.cpp` 319-331, `src/mesh/mesh-pb-constants.h` 17-21.)
 - **D needs `device.rebroadcast_mode` `ALL`:** with `LOCAL_ONLY` or `KNOWN_ONLY` the node drops encrypted non-PKI packets before forwarding them (source: `RoutingModule.cpp` 14-20; not tested on air). The node plan already writes `ALL` (spec 13.3, operation 4).
+- **The 2.8 firmware line no longer passes undecryptable packets to the phone (source read 2026-10-22, not tested on air).** Since upstream #10967 (commit `d6b12ea`), `Router::handleReceived` gives a packet for an unknown channel the verdict `OPAQUE_RELAY_ONLY`, relays it and releases it before any module runs, so `RoutingModule` never forwards it (`src/mesh/Router.cpp` at `v2.8.1.8e6a88d` 1756-1765; `DECODE_OPAQUE` 861, 1170; same on `develop`, 2.8.2). In `v2.8.0`, `v2.8.1` (alpha) and `develop`; not in `v2.7.26` or `master` (2.7.27). So design D works only on 2.7.x unless upstream restores it (N81, `docs/upstream-forwarding-ask.md`).
+- **A packet the phone encrypts itself goes on air unchanged (2.7.26 source read, not tested on air).** `MeshService::handleToRadio` sets `from = 0` and keeps the phone's `id` (it makes one only if `id` is 0) (`src/mesh/MeshService.cpp` 189-194); `Router::send` sets `from` to the node's own number (339) and encrypts only a `decoded` payload, so an `encrypted` one is sent as is (348-372); the radio header takes `channel` from the packet as given, never rewritten to a hash (`RadioInterface.cpp` 981). So the phone must set `id` (non-zero), put the friend channel's hash in `channel`, encrypt with its own node's number as `from` in the nonce, and set `hop_limit` itself. A broadcast first passes through the node's own receive path (`sendLocal`, `Router.cpp` 258-260), where decoding fails and the packet stays encrypted; a unicast with `channel` 0 gets the NodeDB channel index (263-267), so a hash of 0 cannot be sent as a unicast. Side effect: `PhoneAPI::handleToRadioPacket` reads `decoded.portnum` from the union, which for an encrypted packet is the length plus 2 ciphertext bytes, and adds an entry to the `lastPortNumToRadio` map per send until the phone reconnects (`PhoneAPI.cpp` 828-867, `PhoneAPI.h` 58): heap growth, not a crash. Pings by pre-encrypted send look possible on 2.7.26; air test still needed.
 - 8 channel slots per node; the node's own position goes on the lowest-index channel with non-zero precision; native positions cannot be PKI-encrypted (`docs/hardware.md`, steps 4 and 5; `Router.cpp` 653-655).
 
 ## 2. Designs
@@ -71,9 +73,10 @@ All three decisions: agree with changes.
 - Option 2 (a small firmware patch) is dropped: "if we were to do option 2, we might as well do option 3". Option 3 (our own firmware, friend keys on the node) is the alternative if the field data is bad.
 - Next: phase D1 spec draft (`docs/briefs/design-d-spec.md`), and festival measurements (`docs/festival-measurement-checklist.md`).
 
-## 4. Open decisions (for Natan; status 2026-10-21)
-1. ~~Design D or B~~: settled, D on stock firmware (section 3c).
-2. ~~Crews~~: settled, crews keep their own key for crew-only chat; joining a crew does not hand out personal keys (D1 brief item 4, spec Draft 10).
-3. Upstream ask (forwarding of undecryptable packets as stable behaviour): still open. Options, draft post (not posted) and the `rebroadcast_mode ALL` constraint: `docs/upstream-forwarding-ask.md`.
-4. Whether D3 (festy) starts before the festival, on a festy branch for spare phones only: open.
-5. Fable's pre-spec bench items not in `docs/festival-measurement-checklist.md` (receipt load with 3 nodes; phone-pre-encrypted send for pings): open, whether to run before or after the festival.
+## 4. Decisions (status 2026-10-22; Natan: "go with the fable decisions")
+1. ~~Design D or B~~: D on stock firmware (section 3c).
+2. ~~Crews~~: crews keep their own key for crew-only chat; joining a crew does not hand out personal keys (spec Draft 10).
+3. Upstream ask: post after the option 1/3 decision, only if option 1 (Fable review 2). Reopened 2026-10-22 by the 2.8 finding in section 1: see `docs/upstream-forwarding-ask.md` "Update 2026-10-22".
+4. ~~D3 timing~~: after the festival.
+5. ~~Remaining bench items~~: receipt load and the pre-encrypted send air test after the festival; the source read is done (section 1).
+6. ~~Festival setup~~: crew on the release (Task 3 build by the cutoff, else festy main), design D on spare nodes, thresholds T1-T3 in `docs/festival-measurement-checklist.md` (draft, Natan to approve).
