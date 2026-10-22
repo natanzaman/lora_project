@@ -17,10 +17,14 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
     /// (spec 11, Draft 10). A file from before version 5 has none: it decodes as 0, a placeholder
     /// `DeliverySnapshot.migrated(legacyCrewKeyId:)` replaces.
     public var crewKeyId: UInt32
+    /// A duplicate of the text arrived while this was owed (or this is the receipt a duplicate queued):
+    /// a re-receipt is never suppressed (spec 11, Draft 10), and that must hold after a restart. A file
+    /// from before this field has none: false.
+    public var reReceipt: Bool
 
     public init(
         fromNode: UInt32, msgId: UInt64, firstArrivedAtMs: Int64, lastArrivedAtMs: Int64? = nil,
-        read: Bool = false, withReceipt: Bool = false, crewKeyId: UInt32 = 0
+        read: Bool = false, withReceipt: Bool = false, crewKeyId: UInt32 = 0, reReceipt: Bool = false
     ) {
         self.fromNode = fromNode
         self.msgId = msgId
@@ -29,6 +33,7 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
         self.read = read
         self.withReceipt = read && withReceipt
         self.crewKeyId = crewKeyId
+        self.reReceipt = reReceipt
     }
 
     /// Goes out in `receipts`.
@@ -38,7 +43,7 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
     var pair: Receipt { Receipt(fromNode: fromNode, msgId: msgId) }
 
     private enum CodingKeys: String, CodingKey {
-        case fromNode, msgId, firstArrivedAtMs, lastArrivedAtMs, read, withReceipt, crewKeyId
+        case fromNode, msgId, firstArrivedAtMs, lastArrivedAtMs, read, withReceipt, crewKeyId, reReceipt
     }
 
     /// Files from before read receipts have no `read`: a plain receipt. A `read` without
@@ -53,6 +58,7 @@ public struct PendingReceipt: Sendable, Codable, Equatable {
         let both = try c.decodeIfPresent(Bool.self, forKey: .withReceipt) ?? false
         withReceipt = read && both
         crewKeyId = try c.decodeIfPresent(UInt32.self, forKey: .crewKeyId) ?? 0
+        reReceipt = try c.decodeIfPresent(Bool.self, forKey: .reReceipt) ?? false
     }
 }
 
@@ -71,6 +77,11 @@ public struct DeliverySnapshot: Sendable, Codable, Equatable {
     /// files still load, with defaults (no events before 3); `migrated(legacyCrewKeyId:)` makes them
     /// version 5.
     public static let currentVersion = 5
+
+    /// What the legacy (Draft 9) engine writes. Its data is single-key, with placeholder key ids, which
+    /// the first Draft 10 load re-keys (`migrated(legacyCrewKeyId:)`); a version 5 file from it would
+    /// pass for a keyed one and be purged as a departed crew.
+    public static let legacyEngineVersion = 4
 
     public var version: Int
     /// Oldest first.

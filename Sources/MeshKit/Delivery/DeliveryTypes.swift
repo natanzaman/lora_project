@@ -302,11 +302,14 @@ public struct IncomingText: Sendable, Equatable {
     public var ownerUid: String?
     /// Draft 10: the role of the key that opened the envelope (crew, or personal of its owner).
     public var key: KeyRole?
+    /// Draft 10: the id of the crew key that opened the envelope; nil for a personal key and in
+    /// legacy mode. `KeyRole.crew` does not say which crew, so a host that switches crews uses this.
+    public var crewKeyId: UInt32?
 
     public init(
         fromNode: UInt32, msgId: UInt64, text: String, sentAtMs: Int64,
         receivedAtMs: Int64, hopsAway: Int? = nil, replyTo: Receipt? = nil,
-        ownerUid: String? = nil, key: KeyRole? = nil
+        ownerUid: String? = nil, key: KeyRole? = nil, crewKeyId: UInt32? = nil
     ) {
         self.fromNode = fromNode
         self.msgId = msgId
@@ -317,6 +320,7 @@ public struct IncomingText: Sendable, Equatable {
         self.replyTo = replyTo
         self.ownerUid = ownerUid
         self.key = key
+        self.crewKeyId = crewKeyId
     }
 }
 
@@ -333,10 +337,13 @@ public struct IncomingEvent: Sendable, Equatable {
     public var ownerUid: String?
     /// Draft 10: the role of the key that opened the envelope.
     public var key: KeyRole?
+    /// Draft 10: the id of the crew key that opened the envelope; nil for a personal key and in legacy mode.
+    public var crewKeyId: UInt32?
 
     public init(
         fromNode: UInt32, msgId: UInt64, event: EventMessage, sentAtMs: Int64,
-        receivedAtMs: Int64, hopsAway: Int? = nil, ownerUid: String? = nil, key: KeyRole? = nil
+        receivedAtMs: Int64, hopsAway: Int? = nil, ownerUid: String? = nil, key: KeyRole? = nil,
+        crewKeyId: UInt32? = nil
     ) {
         self.fromNode = fromNode
         self.msgId = msgId
@@ -346,6 +353,7 @@ public struct IncomingEvent: Sendable, Equatable {
         self.hopsAway = hopsAway
         self.ownerUid = ownerUid
         self.key = key
+        self.crewKeyId = crewKeyId
     }
 }
 

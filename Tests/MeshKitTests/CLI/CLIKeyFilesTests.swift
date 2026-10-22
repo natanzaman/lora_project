@@ -126,6 +126,18 @@ final class CLIKeyFilesTests: XCTestCase {
         XCTAssertNotNil(usageError(["--key-file", "-", "--friend-file", "-"]), "friend files are not stdin")
     }
 
+    func testCrewFileWithKeyFileIsAUsageErrorThatEchoesNoKey() throws {
+        // The legacy engine's `start()` would call `requireCrew` and override the personal gate.
+        let dir = try tempDirectory()
+        let crew = try file("crew.txt", try CrewInvite(crewKey: strangerKey, crewName: "Crew").encoded(), in: dir)
+        let key = try file("me.txt", try link(ownKey, uid: "me"), in: dir)
+        let message = try XCTUnwrap(usageError(["--crew-file", crew, "--key-file", key]))
+        XCTAssertTrue(message.contains("--crew-file") && message.contains("--key-file"), message)
+        for form in keyForms(ownKey) + keyForms(strangerKey) { XCTAssertFalse(message.contains(form)) }
+        XCTAssertNotNil(usageError(["--crew", "festymesh://not-read", "--key-file", key]), "the development flag too")
+        XCTAssertNil(usageError(["--key-file", key]), "each alone stays valid")
+    }
+
     func testMissingAndMalformedFilesAreUsageErrorsThatEchoNothing() throws {
         let dir = try tempDirectory()
         let good = try file("own.txt", try link(ownKey, uid: "me"), in: dir)

@@ -230,6 +230,10 @@ enum CLIArguments {
             if parsed.values["--crew-file"] == "-", parsed.values["--key-file"] == "-" {
                 throw CLIUsageError("--crew-file - and --key-file - cannot both read stdin")
             }
+            // The crew peer's engine calls `requireCrew`, which would override the personal gate.
+            if (parsed.values["--crew-file"] ?? parsed.values["--crew"]) != nil, parsed.values["--key-file"] != nil {
+                throw CLIUsageError("--crew-file and --key-file cannot be used together; watch one or the other")
+            }
             o.crew = try crew(parsed)
             o.personal = try CLIKeyFiles.load(
                 keyFile: parsed.values["--key-file"], friendFiles: parsed.repeated["--friend-file"] ?? [],

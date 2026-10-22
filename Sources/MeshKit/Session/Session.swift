@@ -100,6 +100,10 @@ public actor Session: PacketSender {
     // MARK: Node database
 
     private var nodeTable: [UInt32: MeshNode] = [:]
+    /// The last position attributed to a person from a node, kept apart from `nodeTable` so the
+    /// stale-position rule (spec 12 Draft 10) never compares against the NodeDB dump or a packet the
+    /// attribution rules refused (PKI, other channels). Dropped with the table at each handshake.
+    private var attributedPositions: [AttributedPositionKey: NodePosition] = [:]
     private var mySummary: MyNodeSummary?
     private var channelTable: [ChannelSummary] = []
     /// From the last config dump, plus our own channel writes. Holds PSKs and the
@@ -819,6 +823,7 @@ public actor Session: PacketSender {
         table[myNum] = me
 
         nodeTable = table
+        attributedPositions = [:]  // a rebooted node's clock may restart; one connection at most
         channelTable = hs.channels.values.sorted { $0.index < $1.index }
         configState = hs.config
         positionSectionSeen = hs.positionSeen
@@ -1366,10 +1371,16 @@ public actor Session: PacketSender {
                 let decoded = try Position(serializedBytes: data.payload)
                 position = NodePosition(nodeNum: p.from, position: decoded, receivedAtMs: now, origin: .packet)
                 position?.attributedTo = attributedTo
-                if nativePolicy, let fresh = position, let stored = nodeTable[p.from]?.position,
-                   Self.isOlder(fresh, than: stored) {
-                    counters.stalePosition += 1
-                    return
+                if nativePolicy, let fresh = position, let owner = attributedTo {
+                    let key = AttributedPositionKey(node: p.from, owner: owner)
+                    if let stored = attributedPositions[key], Self.isOlder(fresh, than: stored) {
+                        counters.stalePosition += 1
+                        return
+                    }
+                    // A stamp far ahead of the clock (a malleable replay, a jumped node clock) would
+                    // freeze every genuine position after it, so it is never the baseline; one
+                    // inside the tolerance is, but `isOlder` caps it at its arrival time.
+                    if !Self.stampsAhead(fresh, nowMs: now) { attributedPositions[key] = fresh }
                 }
                 if position == nil {
                     log("ignored position without a fix from \(SessionProtoNames.hex(p.from))")
@@ -1417,12 +1428,29 @@ public actor Session: PacketSender {
         emit(.packet(received))
     }
 
+    private struct AttributedPositionKey: Hashable {
+        let node: UInt32
+        let owner: String
+    }
+
+    /// True when a stamp inside the position is later than the position clock tolerance ahead of now.
+    /// Not the envelope's 10-minute skew bound: AES-CTR is malleable, so an outsider can move a
+    /// recorded position's stamp a few minutes ahead, and as a baseline it would drop every genuine
+    /// position until the clock caught up.
+    private static func stampsAhead(_ position: NodePosition, nowMs: Int64) -> Bool {
+        let limit = nowMs + NodePosition.stampFutureToleranceMs
+        return (position.gpsTimestampMs ?? 0) > limit || position.fixTimeMs > limit
+    }
+
     /// Spec 12 (Draft 10): prefer the newest timestamp carried inside the payload, so a replayed
     /// older position does not move a marker. Compares the GPS stamps if both have one, else the
-    /// fix times; with nothing to compare it is not older.
+    /// fix times; with nothing to compare it is not older. A stored stamp counts only up to the
+    /// moment it arrived (`receivedAtMs`): a baseline stamped ahead (within the 60 s tolerance,
+    /// e.g. a recorded packet with a bit-flipped time) must not block genuine positions stamped
+    /// after it arrived, or one such packet a minute would freeze the person's marker for good.
     private static func isOlder(_ new: NodePosition, than stored: NodePosition) -> Bool {
-        if let a = new.gpsTimestampMs, let b = stored.gpsTimestampMs { return a < b }
-        if new.fixTimeMs > 0, stored.fixTimeMs > 0 { return new.fixTimeMs < stored.fixTimeMs }
+        if let a = new.gpsTimestampMs, let b = stored.gpsTimestampMs { return a < min(b, stored.receivedAtMs) }
+        if new.fixTimeMs > 0, stored.fixTimeMs > 0 { return new.fixTimeMs < min(stored.fixTimeMs, stored.receivedAtMs) }
         return false
     }
 

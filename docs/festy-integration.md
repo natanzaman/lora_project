@@ -247,6 +247,10 @@ Draft 10 adds personal keys and friends beside the crew key (spec 2, 8.1, 15 to 
 
 **Migration and storage:** one delivery file per client; `DeliverySnapshot` version 5 holds the keyed replay window. A version 1 to 4 file is read once with its Draft 9 window re-keyed as `(crew, <the crew key id the file belonged to>)`, its records as `.crew(thatKeyId)` and its pending receipts with that key id; `MeshClient` passes the id when it moves the old `deliveryURL(crewKeyId)` file to the client file. Leaving a crew purges only that crew's records, pending receipts and window entries. Do not downgrade: an older MeshKit refuses a version 5 file.
 
+**Delivery file versions (D2 exit review):** the legacy engine (`start(crew:)`) writes version 4; only a Draft 10 engine writes version 5. So a host can bump first and switch to Draft 10 mode later: the first Draft 10 load re-keys the version 4 file (decision 4a).
+
+**Lost crew key purges its queue (D2 exit review):** in Draft 10 mode, a crew key the client no longer holds at start (Keychain lost the invite, or the key was refused) has its unfinished texts, events and owed receipts purged at load; Draft 9 mode kept the per-crew file for a rejoin. Keep the crew invite in the Keychain with the personal key.
+
 **Not in this phase:** the 13.5 rotation exception and personal-key rotation (N78), several crews in one `MeshClient` (N79), the unbound-node user warning event (N80), `meshctl` and `SimulatedNode` Draft 10 support (D2c).
 
 **Field tooling:** `tools/field_report.py` counts a `sent` record in `n` but as neither heard, delivered nor failed (friends events only).

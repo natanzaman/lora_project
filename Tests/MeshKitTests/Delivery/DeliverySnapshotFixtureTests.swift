@@ -200,7 +200,7 @@ final class DeliverySnapshotFixtureTests: XCTestCase {
 
     // MARK: Resuming
 
-    func testAnEngineOnTheVersion3FixtureRetriesTheQueuedTextWithTheSameBytesAndSavesVersion5() async throws {
+    func testAnEngineOnTheVersion3FixtureRetriesTheQueuedTextWithTheSameBytesAndSavesTheLegacyVersion4() async throws {
         let dir = try tempDir()
         let url = dir.appendingPathComponent("delivery.json")
         try fixture("snapshot-v3.json").write(to: url)
@@ -224,9 +224,10 @@ final class DeliverySnapshotFixtureTests: XCTestCase {
         let record = await h.record(id(1))
         XCTAssertEqual(record?.attempts, 2)
 
-        // The attempt was saved before the write: as version 5, payload only.
+        // The attempt was saved before the write: as version 4 (what the legacy engine writes, so a
+        // Draft 10 engine still migrates the file), payload only.
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        XCTAssertEqual(raw["version"] as? Int, 5)
+        XCTAssertEqual(raw["version"] as? Int, 4)
         let records = try XCTUnwrap(raw["outbound"] as? [[String: Any]])
         XCTAssertEqual(records.count, 4)
         for r in records {

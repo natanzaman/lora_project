@@ -86,7 +86,9 @@ final class MeshClientKeysTests: XCTestCase {
         try await client.addScannedFriend(invite("alice", alice2Key), confirmingReplacementOf: aliceKey.keyId)
         held = await client.keyringSummary()
         XCTAssertEqual(held.friends, [.init(uid: "alice", keyId: alice2Key.keyId, verified: false)])
-        XCTAssertEqual(events.keySummaries.last, held)
+        let expectedHeld = held
+        let sawHeld = await events.wait { _ in events.keySummaries.last == expectedHeld }
+        XCTAssertTrue(sawHeld)
         await client.stop()
     }
 
@@ -120,6 +122,9 @@ final class MeshClientKeysTests: XCTestCase {
     func testAnInviteForTheOwnUidIsRefusedAndTheOwnKeyStays() async throws {
         let rig = MeshClientRig()
         let (client, events) = await rig.startedKeyedClient(crew: nil, keyring: ring())
+        // The start's `.keysChanged` must be collected first, or it would land after `before`.
+        let sawStart = await events.wait { _ in !events.keySummaries.isEmpty }
+        XCTAssertTrue(sawStart)
         let before = events.keySummaries.count
         do {
             try await client.addScannedFriend(invite("me", aliceKey))
@@ -336,9 +341,11 @@ final class MeshClientKeysTests: XCTestCase {
         XCTAssertEqual(summary.crewKeyIds, [crewB.crewKey.keyId])
         queued = await client.outbound()
         XCTAssertEqual(queued, [])
-        let stamps = events.stampedPairingChanges.map(\.crewEpoch)
-        XCTAssertEqual(stamps.last, 2)
-        XCTAssertEqual(events.keySummaries.last?.crewKeyIds, [crewB.crewKey.keyId])
+        let sawSwitch = await events.wait { _ in
+            events.stampedPairingChanges.map(\.crewEpoch).last == 2
+                && events.keySummaries.last?.crewKeyIds == [self.crewB.crewKey.keyId]
+        }
+        XCTAssertTrue(sawSwitch)
 
         // And the new crew's engine events carry the new epoch.
         let second = try await client.send(text: "to crew b")
@@ -417,6 +424,8 @@ final class MeshClientKeysTests: XCTestCase {
         let (client, events) = await rig.startedKeyedClient(crew: crewA, keyring: start)
         let summary = await client.keyringSummary()
         XCTAssertEqual(summary.crewKeyIds, [crewA.crewKey.keyId])
+        let sawKeys = await events.wait { _ in !events.keySummaries.isEmpty }
+        XCTAssertTrue(sawKeys)
         XCTAssertEqual(events.keySummaries, [summary])
         await client.stop()
 
@@ -445,6 +454,45 @@ final class MeshClientKeysTests: XCTestCase {
         XCTAssertEqual(queued.map(\.msgId), [7])
         XCTAssertEqual(queued.first?.audience, .crew(keyId: crewA.crewKey.keyId))
         XCTAssertTrue(FileManager.default.fileExists(atPath: rig.deliveryFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rig.deliveryURL(crewA.crewKey.keyId).path))
+        await client.stop()
+    }
+
+    /// Review finding 7: the crew changed while the app was closed. Draft 9 removed the old crew's
+    /// delivery file; keyring mode must too (its queued texts are plaintext on disk otherwise).
+    func testTheOldCrewsDraft9DeliveryFileIsRemovedWhenTheCrewChangedWhileClosed() async throws {
+        let paired = PairingState(crewName: crewA.crewName, crewKeyId: crewA.crewKey.keyId)
+        let rig = MeshClientRig(pairing: paired)
+        let old = DeliverySnapshot(
+            version: 4, outbound: [OutboundMessage(msgId: 7, text: "for crew A", sentAtMs: 1_000, nonce: Data(count: 12))])
+        try await FileDeliveryStore(url: rig.deliveryURL(crewA.crewKey.keyId)).save(old)
+        try Data("{}".utf8).write(to: rig.deliveryURL(crewA.crewKey.keyId).appendingPathExtension("corrupt-1"))
+
+        var start = ring()
+        try start.addCrewKey(crewA.crewKey)
+        let (client, _) = await rig.startedKeyedClient(crew: crewB, keyring: start)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rig.deliveryURL(crewA.crewKey.keyId).path))
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: rig.deliveryURL(crewA.crewKey.keyId).appendingPathExtension("corrupt-1").path))
+        let queued = await client.outbound()
+        XCTAssertEqual(queued, [])
+        await client.stop()
+    }
+
+    /// The same for a switch made at run time before any node was paired (no engine holds the file).
+    func testTheOldCrewsDraft9DeliveryFileIsRemovedByASwitchBeforeAnyEngineExists() async throws {
+        let paired = PairingState(crewName: crewA.crewName, crewKeyId: crewA.crewKey.keyId)
+        let rig = MeshClientRig(pairing: paired)
+        let old = DeliverySnapshot(
+            version: 4, outbound: [OutboundMessage(msgId: 7, text: "for crew A", sentAtMs: 1_000, nonce: Data(count: 12))])
+        try await FileDeliveryStore(url: rig.deliveryURL(crewA.crewKey.keyId)).save(old)
+
+        var start = ring()
+        try start.addCrewKey(crewA.crewKey)
+        let (client, _) = await rig.startedKeyedClient(crew: crewA, keyring: start)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rig.deliveryURL(crewA.crewKey.keyId).path))
+        await client.setCrew(crewB)
         XCTAssertFalse(FileManager.default.fileExists(atPath: rig.deliveryURL(crewA.crewKey.keyId).path))
         await client.stop()
     }

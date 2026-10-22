@@ -69,6 +69,8 @@ public actor DeliveryEngine {
     /// Recent accepted inbound events, newest last (memory only): a receiver MUST NOT send a read
     /// entry for an event (spec 11), so `markRead` on one of these pairs queues nothing.
     private var inboundEventPairs: [KeyedPair] = []
+    /// Events to all friends received (personal key): they get no read entry under any crew key.
+    private var inboundPersonalEventPairs: [Receipt] = []
     private static let maxInboundEventPairs = 64
 
     // Link and packet bookkeeping (memory only)
@@ -91,7 +93,6 @@ public actor DeliveryEngine {
     private var reReceiptQueuedAtMs: [KeyedPair: Int64] = [:]
     /// Pending entries receipt suppression must leave alone (memory only; spec 11 Draft 10): a re-receipt,
     /// or a first receipt a duplicate of its pair already matched. Pruned with the pending entry.
-    private var unsuppressible: Set<KeyedPair> = []
     /// Whether the host knows that `holderUid` holds the personal key of `ofUid` (receipt suppression,
     /// spec 11 Draft 10). Nil, the default: never suppress.
     private var receiptSuppression: (@Sendable (_ holderUid: String, _ ofUid: String) -> Bool)?
@@ -144,11 +145,18 @@ public actor DeliveryEngine {
     private let attemptSignal = DeliveryWakeSignal()
     private let flushSignal = DeliveryWakeSignal()
     private var subscribers: [Int: AsyncStream<DeliveryUpdate>.Continuation] = [:]
+    private var taggedSubscribers: [Int: AsyncStream<(crewEpoch: Int, update: DeliveryUpdate)>.Continuation] = [:]
+    /// The host's crew epoch, as of the last key swap (`updateKeys(..., crewEpoch:)`): every update is
+    /// tagged with the value current when the engine emitted it, so the host can tell an update of
+    /// departed keys from a current one however late it reads it.
+    private var keysTag: Int
     private var nextSubscriberId = 0
 
     /// Draft 10 engine (decision 1a): one engine per paired node whenever the client holds any key.
     /// `keyring` and `registry` are replaced as a whole by `updateKeys`. `legacyCrewKeyId` is the crew key
     /// id a version 1 to 4 snapshot belonged to (decision 4a): such a file is migrated once on load.
+    /// `crewEpoch` is the host's epoch for the first keys; it only tags the engine's internal update
+    /// stream (`taggedUpdates()`).
     public init(
         keyring: Keyring, registry: NodeRegistry, sender: PacketSender, store: DeliveryStore, clock: MeshClock,
         config: DeliveryConfig = .init(), channelIndex: UInt32 = 0,
@@ -157,9 +165,10 @@ public actor DeliveryEngine {
             var rng = SystemRandomNumberGenerator()
             return Data((0..<12).map { _ in UInt8.random(in: 0...255, using: &rng) })
         },
-        legacyCrewKeyId: UInt32? = nil
+        legacyCrewKeyId: UInt32? = nil, crewEpoch: Int = 0
     ) {
         self.legacyCipher = nil
+        self.keysTag = crewEpoch
         self.keyring = keyring
         self.registry = registry
         self.legacyCrewKeyId = legacyCrewKeyId
@@ -185,6 +194,7 @@ public actor DeliveryEngine {
         }
     ) {
         self.legacyCipher = cipher
+        self.keysTag = 0
         self.keyring = Keyring(ownUid: "")
         self.registry = NodeRegistry()
         self.legacyCrewKeyId = nil
@@ -313,7 +323,14 @@ public actor DeliveryEngine {
     /// the new identity, and the loops wake: an added own key lets queued friends events go. No effect
     /// in legacy mode, which has one fixed key.
     public func updateKeys(keyring newKeyring: Keyring, registry newRegistry: NodeRegistry) async {
+        await updateKeys(keyring: newKeyring, registry: newRegistry, crewEpoch: keysTag)
+    }
+
+    /// `updateKeys` that also sets the tag of every later update, in the same synchronous step as the
+    /// key swap (before any suspension): the host passes the crew epoch the new keys belong to.
+    func updateKeys(keyring newKeyring: Keyring, registry newRegistry: NodeRegistry, crewEpoch: Int) async {
         guard legacyCipher == nil else { return }
+        keysTag = crewEpoch
         let gone = Set(keyring.crewKeys.filter { !newKeyring.crewKeys.contains($0) }.map(\.keyId))
         keyring = newKeyring
         registry = newRegistry
@@ -356,7 +373,6 @@ public actor DeliveryEngine {
             batchJitterMs[id] = nil
             batchQuietMs[id] = nil
         }
-        unsuppressible = unsuppressible.filter { !keyIds.contains($0.crewKeyId) }
         readPairs.removeAll { $0.crewKeyId.map(keyIds.contains) ?? false }
         inboundEventPairs.removeAll { keyIds.contains($0.crewKeyId) }
         reReceiptQueuedAtMs = reReceiptQueuedAtMs.filter { !keyIds.contains($0.key.crewKeyId) }
@@ -659,10 +675,9 @@ public actor DeliveryEngine {
 
     private func maxAttempts(for record: OutboundMessage) -> Int {
         // An event to all friends is written `friendEventAttempts` times and then `sent`, not retried
-        // until a receipt (spec 11, Draft 10); a smaller runtime cap still lowers it.
-        if record.audience == .friends {
-            return min(config.friendEventAttempts, retryLimits.maxAttempts.map { max(1, $0) } ?? Int.max)
-        }
+        // until a receipt (spec 11, Draft 10 "writes twice"): the runtime cap, which spares the air for
+        // crew traffic, does not shorten it.
+        if record.audience == .friends { return config.friendEventAttempts }
         return policy(DeliveryClass(record.payload)).maxAttempts
     }
 
@@ -711,6 +726,19 @@ public actor DeliveryEngine {
         nextSubscriberId += 1
         let (stream, continuation) = AsyncStream<DeliveryUpdate>.makeStream()
         subscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeSubscriber(id) }
+        }
+        return stream
+    }
+
+    /// `updates()` with the host's crew epoch current when each update was emitted (see `keysTag`).
+    /// For `MeshClient`'s one pump per engine.
+    func taggedUpdates() -> AsyncStream<(crewEpoch: Int, update: DeliveryUpdate)> {
+        let id = nextSubscriberId
+        nextSubscriberId += 1
+        let (stream, continuation) = AsyncStream<(crewEpoch: Int, update: DeliveryUpdate)>.makeStream()
+        taggedSubscribers[id] = continuation
         continuation.onTermination = { [weak self] _ in
             Task { await self?.removeSubscriber(id) }
         }
@@ -819,8 +847,9 @@ public actor DeliveryEngine {
         case .accept:
             // The window entry must be durable, or a restart accepts this packet again.
             changed = true
-            // Authenticated and new: this node is in the crew and was on the air just now.
-            emit(.memberHeard(node: packet.from, atMs: now))
+            // Authenticated and new under a crew key: this node is in the crew and was on the air just now.
+            // A personal-key envelope (a friend's event or announce) says nothing about crew membership.
+            if case .personal = key {} else { emit(.memberHeard(node: packet.from, atMs: now)) }
             switch key {
             case .legacy, .crew:
                 acceptCrewBody(
@@ -852,7 +881,8 @@ public actor DeliveryEngine {
                 fromNode: packet.from, msgId: opened.msgId, text: body.text,
                 sentAtMs: body.sentAtMs,
                 receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
-                hopsAway: packet.hopsAway, replyTo: body.replyTo, ownerUid: attributedUid, key: role))))
+                hopsAway: packet.hopsAway, replyTo: body.replyTo, ownerUid: attributedUid, key: role,
+                crewKeyId: role == nil ? nil : keyId))))
             queueReceipt(from: packet.from, msgId: opened.msgId, now: now, crewKeyId: keyId)
         case .receipts(let batch):
             emit(.receiptsReceived(
@@ -872,7 +902,8 @@ public actor DeliveryEngine {
             emit(.record(.incomingEvent(IncomingEvent(
                 fromNode: packet.from, msgId: opened.msgId, event: body, sentAtMs: body.sentAtMs,
                 receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
-                hopsAway: packet.hopsAway, ownerUid: attributedUid, key: role))))
+                hopsAway: packet.hopsAway, ownerUid: attributedUid, key: role,
+                crewKeyId: role == nil ? nil : keyId))))
             recordInboundEventPair(Receipt(fromNode: packet.from, msgId: opened.msgId), crewKeyId: keyId)
             queueReceipt(from: packet.from, msgId: opened.msgId, now: now, crewKeyId: keyId)
         }
@@ -889,6 +920,7 @@ public actor DeliveryEngine {
                 fromNode: packet.from, msgId: opened.msgId, event: body, sentAtMs: body.sentAtMs,
                 receivedAtMs: packet.receivedAtMs > 0 ? packet.receivedAtMs : now,
                 hopsAway: packet.hopsAway, ownerUid: attributedUid ?? owner, key: .personal(owner: owner)))))
+            recordInboundPersonalEventPair(Receipt(fromNode: packet.from, msgId: opened.msgId))
         case .rosterAnnounce(let announce):
             // The registry, not the announce, decides whom the node belongs to (spec 16.3): a uid that
             // differs from the registry's, byte for byte, changes nothing. A valid one refreshes only the
@@ -997,7 +1029,11 @@ public actor DeliveryEngine {
         guard loaded else { return false }
         // Draft 10 mode saves the Draft 9 window empty: the keyed one replaces it (a migration already
         // re-keyed its entries), and keeping both would store every entry twice.
+        // The legacy engine keeps writing version 4: its records and receipts carry the placeholder key id 0,
+        // so a version 5 file from it would never be migrated and a Draft 10 engine would purge it as a
+        // departed crew. Version 4 is migrated on the first Draft 10 load (decision 4a).
         let snapshot = DeliverySnapshot(
+            version: legacyCipher == nil ? DeliverySnapshot.currentVersion : DeliverySnapshot.legacyEngineVersion,
             outbound: records, pendingReceipts: pending,
             replayWindow: legacyCipher == nil ? ReplayWindow() : replayWindow,
             readPairs: readPairs.map(\.pair), keyedReplayWindow: keyedWindow)
@@ -1013,10 +1049,12 @@ public actor DeliveryEngine {
 
     private func emit(_ update: DeliveryUpdate) {
         for continuation in subscribers.values { continuation.yield(update) }
+        for continuation in taggedSubscribers.values { continuation.yield((keysTag, update)) }
     }
 
     private func removeSubscriber(_ id: Int) {
         subscribers[id] = nil
+        taggedSubscribers[id] = nil
     }
 
     // MARK: Sender events
@@ -1557,8 +1595,6 @@ public actor DeliveryEngine {
             self.node = node
             self.msgId = msgId
         }
-
-        init(_ entry: PendingReceipt) { self.init(crewKeyId: entry.crewKeyId, node: entry.fromNode, msgId: entry.msgId) }
     }
 
     /// A pair a read entry was sent for. `crewKeyId` nil: loaded from a file, which stores the pair
@@ -1574,7 +1610,9 @@ public actor DeliveryEngine {
     }
 
     private func isInboundEvent(_ pair: Receipt, crewKeyId: UInt32?) -> Bool {
-        inboundEventPairs.contains {
+        // A friends event has no crew: refused whichever crew key the caller names.
+        if inboundPersonalEventPairs.contains(pair) { return true }
+        return inboundEventPairs.contains {
             $0.node == pair.fromNode && $0.msgId == pair.msgId && (crewKeyId == nil || $0.crewKeyId == crewKeyId)
         }
     }
@@ -1584,6 +1622,14 @@ public actor DeliveryEngine {
         inboundEventPairs.append(KeyedPair(crewKeyId: crewKeyId, node: pair.fromNode, msgId: pair.msgId))
         if inboundEventPairs.count > Self.maxInboundEventPairs {
             inboundEventPairs.removeFirst(inboundEventPairs.count - Self.maxInboundEventPairs)
+        }
+    }
+
+    private func recordInboundPersonalEventPair(_ pair: Receipt) {
+        guard !inboundPersonalEventPairs.contains(pair) else { return }
+        inboundPersonalEventPairs.append(pair)
+        if inboundPersonalEventPairs.count > Self.maxInboundEventPairs {
+            inboundPersonalEventPairs.removeFirst(inboundPersonalEventPairs.count - Self.maxInboundEventPairs)
         }
     }
 
@@ -1642,10 +1688,9 @@ public actor DeliveryEngine {
     ) {
         guard let knows = receiptSuppression, node != currentNodeNum else { return }
         for pair in batch.receipts + batch.reads where pair.fromNode != node && pair.fromNode != currentNodeNum {
-            guard !unsuppressible.contains(KeyedPair(crewKeyId: crewKeyId, node: pair.fromNode, msgId: pair.msgId)),
-                  let index = pending.firstIndex(where: {
+            guard let index = pending.firstIndex(where: {
                       $0.pair == pair && $0.crewKeyId == crewKeyId && !$0.read && !isInFlight($0)
-                  }),
+                  }), !pending[index].reReceipt,
                   let holder = registry.owner(of: pair.fromNode),
                   knows(holder, owner) else { continue }
             pending.remove(at: index)
@@ -1759,7 +1804,7 @@ public actor DeliveryEngine {
         // duplicate has matched it, so suppression leaves it alone (spec 11, Draft 10).
         if let index = pending.firstIndex(where: { $0.pair == pair && $0.crewKeyId == crewKeyId && $0.carriesReceipt }) {
             pending[index].lastArrivedAtMs = now
-            unsuppressible.insert(keyed)
+            pending[index].reReceipt = true
             return true
         }
         // A read waits alone (its receipt went out earlier): the receipt joins it (spec 11, Re-receipt).
@@ -1768,7 +1813,7 @@ public actor DeliveryEngine {
         }) {
             pending[index].withReceipt = true
             pending[index].lastArrivedAtMs = now
-            unsuppressible.insert(keyed)
+            pending[index].reReceipt = true
             return true
         }
         let interval = config.reReceiptIntervalMs
@@ -1782,9 +1827,9 @@ public actor DeliveryEngine {
             && (hasSentRead(pair, crewKeyId: crewKeyId)
                 || pending.contains { $0.pair == pair && $0.crewKeyId == crewKeyId && $0.read })
         // A re-receipt is never suppressed: the duplicate shows the earlier receipts did not reach the sender.
-        unsuppressible.insert(keyed)
         appendPending(PendingReceipt(
-            fromNode: node, msgId: msgId, firstArrivedAtMs: now, read: read, withReceipt: read, crewKeyId: crewKeyId))
+            fromNode: node, msgId: msgId, firstArrivedAtMs: now, read: read, withReceipt: read, crewKeyId: crewKeyId,
+            reReceipt: true))
         return true
     }
 
@@ -1817,6 +1862,9 @@ public actor DeliveryEngine {
             for keyId in flushAllAfterHoldOff where clock.nowMs() >= holdOffEnd(keyId) && !flushAllIsDue(keyId) {
                 flushAllAfterHoldOff.remove(keyId)
             }
+            // No own personal key: the gate refuses every write, and 13.5 says not to retry until the key
+            // arrives (`updateKeys` wakes this loop). The entries stay owed and still age out above.
+            guard canSealReceipts else { break }
             if let keyId = pendingKeyIds.first(where: { clock.nowMs() >= holdOffEnd($0) && flushIsDue(keyId: $0, now: clock.nowMs()) }) {
                 guard let me = sealingNodeNum, clock.nowMs() >= receiptBlockedUntilMs else { break }
                 if await flushChunk(myNode: me, keyId: keyId) { continue }
@@ -1835,6 +1883,10 @@ public actor DeliveryEngine {
         return nextFlushDeadline()
     }
 
+    /// Receipts go out under a crew key but pass the personal send gate, which needs the own key
+    /// (spec 13.5, Draft 10); the legacy engine has its one key.
+    private var canSealReceipts: Bool { legacyCipher != nil || ownCipher != nil }
+
     /// When the hold-off of `keyId` ends (0: none).
     private func holdOffEnd(_ keyId: UInt32) -> Int64 { receiptHoldOffUntilMs[keyId] ?? 0 }
 
@@ -1843,10 +1895,6 @@ public actor DeliveryEngine {
         let live = Set(pending.map(\.crewKeyId))
         batchJitterMs = batchJitterMs.filter { live.contains($0.key) }
         batchQuietMs = batchQuietMs.filter { live.contains($0.key) }
-        if !unsuppressible.isEmpty {
-            let owed = Set(pending.map(KeyedPair.init))
-            unsuppressible.formIntersection(owed)
-        }
     }
 
     /// Spec 11: dropped once `receiptMaxAgeMs` has passed since it was queued, inclusive.
@@ -2141,7 +2189,7 @@ public actor DeliveryEngine {
             insertByAge(PendingReceipt(
                 fromNode: entry.fromNode, msgId: entry.msgId, firstArrivedAtMs: entry.firstArrivedAtMs,
                 lastArrivedAtMs: entry.lastArrivedAtMs, read: read, withReceipt: read && receipt,
-                crewKeyId: entry.crewKeyId))
+                crewKeyId: entry.crewKeyId, reReceipt: entry.reReceipt))
             if receipt { receipts += 1 }
             if read { reads += 1 }
         }
@@ -2200,7 +2248,7 @@ public actor DeliveryEngine {
     private func nextFlushDeadline() -> Int64? {
         var best: Int64?
         func consider(_ t: Int64) { best = min(best ?? t, t) }
-        let ready = sealingNodeNum != nil
+        let ready = sealingNodeNum != nil && canSealReceipts
         for keyId in pendingKeyIds {
             if let due = flushAllIsDue(keyId) ? holdOffEnd(keyId) : flushDueAt(keyId: keyId) {
                 if ready { consider(max(due, receiptBlockedUntilMs, holdOffEnd(keyId))) }

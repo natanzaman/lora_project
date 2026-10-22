@@ -33,6 +33,7 @@ final class DeliveryDraft10InboundTests: XCTestCase {
         let event = try XCTUnwrap(eventOpt)
         XCTAssertEqual(event.ownerUid, H.pUid)
         XCTAssertEqual(event.key, .personal(owner: H.pUid))
+        XCTAssertNil(event.crewKeyId, "a personal key names no crew")
         XCTAssertEqual(event.fromNode, H.friendNode)
         // A relayed copy: a duplicate under the same key, still no receipt and no second record.
         await h.advance(1_000)
@@ -70,6 +71,7 @@ final class DeliveryDraft10InboundTests: XCTestCase {
         XCTAssertEqual(text.text, "hello")
         XCTAssertEqual(text.ownerUid, H.pUid)
         XCTAssertEqual(text.key, .crew)
+        XCTAssertEqual(text.crewKeyId, H.crewKey.keyId, "the host learns which crew key opened it")
         await h.advance(8_000)
         let batches = await h.sentReceipts(openedWith: H.crewKey)
         XCTAssertEqual(batches.count, 1)
@@ -92,6 +94,7 @@ final class DeliveryDraft10InboundTests: XCTestCase {
         let eventOpt = await collector.incomingEvents.first
         let event = try XCTUnwrap(eventOpt)
         XCTAssertEqual(event.key, .crew)
+        XCTAssertEqual(event.crewKeyId, H.crewKey.keyId)
         XCTAssertEqual(event.ownerUid, H.pUid)
         await h.advance(8_000)
         let batches = await h.sentReceipts(openedWith: H.crewKey)
@@ -190,6 +193,7 @@ final class DeliveryDraft10InboundTests: XCTestCase {
         let text = try XCTUnwrap(textOpt)
         XCTAssertNil(text.ownerUid)
         XCTAssertNil(text.key)
+        XCTAssertNil(text.crewKeyId)
         await collector.stop()
         await h.engine.stop()
     }
@@ -239,8 +243,10 @@ final class DeliveryDraft10InboundTests: XCTestCase {
 
             // The clock stands at the envelope's own time so a good one is not stale.
             var startMs: Int64 = 1_700_000_000_000
+            var openedUnderCrewKey = false
             if result == "ok", let opened = try? EnvelopeOpening.open(envelope, fromNode: node, sender: sender, keyring: ring) {
                 startMs = opened.envelope.body.sentAtMs
+                openedUnderCrewKey = opened.role == .crew
             }
             let h = Draft10Harness(keyring: ring, clock: ManualClock(startMs: startMs))
             await h.startEngine()
@@ -248,8 +254,15 @@ final class DeliveryDraft10InboundTests: XCTestCase {
             await h.engine.handleInbound(ReceivedPacket(
                 from: node, payload: envelope, attribution: .person(uid: sender, viaChannelKey: true)))
             if result == "ok" {
-                let heard = await eventually { await collector.memberHeard.count == 1 }
-                XCTAssertTrue(heard, name)
+                // Presence is crew presence: an envelope of a personal key (finding 8) does not announce one.
+                if openedUnderCrewKey {
+                    let heard = await eventually { await collector.memberHeard.count == 1 }
+                    XCTAssertTrue(heard, name)
+                } else {
+                    await h.settle()
+                    let heard = await collector.memberHeard
+                    XCTAssertTrue(heard.isEmpty, name)
+                }
                 let reasons = await collector.dropReasons
                 XCTAssertTrue(reasons.isEmpty, name)
             } else {
@@ -292,9 +305,11 @@ final class DeliveryDraft10InboundTests: XCTestCase {
         // Newer: replaces.
         await h.engine.handleInbound(try h.packet(
             key: H.pKey, body: announce(h, uid: H.pUid, name: "Patricia", sentAtMs: t + 20), id: 0x65))
-        let ok = await eventually { await collector.memberHeard.count == 5 }
+        let ok = await eventually { await collector.friendProfiles.count == 2 }
         XCTAssertTrue(ok)
         await h.settle()
+        let heard = await collector.memberHeard
+        XCTAssertTrue(heard.isEmpty, "announces are personal-key traffic: no crew presence")
         let profiles = await collector.friendProfiles
         XCTAssertEqual(profiles, [
             .friendProfile(owner: H.pUid, displayName: "Pat", nodeNum: H.friendNode, sentAtMs: t + 10),
@@ -317,9 +332,9 @@ final class DeliveryDraft10InboundTests: XCTestCase {
         await h.engine.handleInbound(try h.packet(
             from: 0x0DDD_0004, key: H.pKey,
             body: announce(h, uid: H.pUid, name: "P", node: 0x0DDD_0004), id: 0x66))
-        let ok = await eventually { await collector.memberHeard.count == 1 }
-        XCTAssertTrue(ok)
         await h.settle()
+        let snapshotOpt = await h.store.snapshot()
+        XCTAssertEqual(snapshotOpt?.keyedReplayWindow.count, 1, "the announce was accepted")
         let profiles = await collector.friendProfiles
         XCTAssertTrue(profiles.isEmpty)
         await collector.stop()

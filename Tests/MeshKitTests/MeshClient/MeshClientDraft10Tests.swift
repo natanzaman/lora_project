@@ -258,6 +258,153 @@ final class MeshClientDraft10Tests: XCTestCase {
         await client.stop()
     }
 
+    // MARK: Crew switch keeps the update pump (review finding 2)
+
+    /// While the switch's purge save is held, a friend's event is accepted and receipted by the engine:
+    /// the host must still get it, stamped with the new epoch (no time gate on the engine's updates).
+    func testAFriendsEventDuringACrewSwitchSaveStillReachesTheHost() async throws {
+        let rigB = rig(for: bobKey)
+        let (bob, eventsB) = await rigB.readyKeyedClient(
+            crew: crewA, keyring: ring(uid: "bob", own: bobKey, friends: [("alice", aliceKey)]),
+            registry: NodeRegistry(bindings: [NodeBinding(nodeNum: aliceNode, uid: "alice")]))
+        _ = try await bob.send(text: "queued under crew A")
+        await rigB.settle()
+
+        rigB.deliverySaves.arm()
+        let switching = Task { await bob.setCrew(MeshClientRig.crewB) }
+        let held = await eventually { rigB.deliverySaves.isHeld }
+        XCTAssertTrue(held, "the purge save of crew A's queue is held")
+
+        rigB.node.emitIfLinked([
+            .fromRadio(
+                try sealed(
+                    .event(EventMessage(sentAtMs: rigB.clock.nowMs(), kind: .going, ref: "set-1")), msgId: 0x7001,
+                    with: aliceKey, channelKey: aliceKey, from: aliceNode, id: 0x501))
+        ])
+        await rigB.settle()
+        rigB.deliverySaves.open()
+        let epoch = await switching.value
+
+        let shown = await eventsB.wait { _ in !eventsB.incomingEvents.isEmpty }
+        XCTAssertTrue(shown, "the friend's event was accepted by the engine and must reach the host")
+        let stamped = eventsB.stampedDeliveries.filter {
+            if case .record(.incomingEvent) = $0.update { return true } else { return false }
+        }
+        XCTAssertEqual(stamped.map(\.crewEpoch), [epoch])
+        await bob.stop()
+    }
+
+    /// The departed crew's own records are not forwarded after a switch, and the new crew's are.
+    func testACrewSwitchForwardsOnlyTheNewCrewsRecords() async throws {
+        let rigB = rig(for: bobKey)
+        let (bob, eventsB) = await rigB.readyKeyedClient(
+            crew: crewA, keyring: ring(uid: "bob", own: bobKey, friends: [("alice", aliceKey)]),
+            registry: NodeRegistry(bindings: [NodeBinding(nodeNum: aliceNode, uid: "alice")]))
+        let epoch = await bob.setCrew(MeshClientRig.crewB)
+        let before = eventsB.stampedDeliveries.count
+        let text = try await bob.send(text: "to crew B")
+        XCTAssertEqual(text.audience, .crew(keyId: MeshClientRig.crewB.crewKey.keyId))
+        let forwarded = await eventsB.wait { _ in eventsB.stampedDeliveries.count > before }
+        XCTAssertTrue(forwarded)
+        XCTAssertTrue(eventsB.stampedDeliveries.dropFirst(before).allSatisfy { $0.crewEpoch == epoch })
+        await bob.stop()
+    }
+
+    /// An incoming crew item names the crew key that opened it; after a switch the departed crew's
+    /// is dropped (it would otherwise be stamped with the new epoch), the new crew's and any
+    /// personal-key item are forwarded (review finding 2, follow-up).
+    func testAnIncomingItemOfTheDepartedCrewIsNotForwardedAfterASwitch() async throws {
+        let rigB = rig(for: bobKey)
+        let (bob, _) = await rigB.readyKeyedClient(
+            crew: crewA, keyring: ring(uid: "bob", own: bobKey, friends: [("alice", aliceKey)]),
+            registry: NodeRegistry(bindings: [NodeBinding(nodeNum: aliceNode, uid: "alice")]))
+        let oldId = crewA.crewKey.keyId
+        let newId = MeshClientRig.crewB.crewKey.keyId
+        func text(_ key: KeyRole, crew: UInt32?) -> DeliveryUpdate {
+            .record(.incomingText(IncomingText(
+                fromNode: aliceNode, msgId: 1, text: "x", sentAtMs: 0, receivedAtMs: 0,
+                key: key, crewKeyId: crew)))
+        }
+        func event(_ key: KeyRole, crew: UInt32?) -> DeliveryUpdate {
+            .record(.incomingEvent(IncomingEvent(
+                fromNode: aliceNode, msgId: 2, event: EventMessage(sentAtMs: 0, kind: .going, ref: "r"),
+                sentAtMs: 0, receivedAtMs: 0, key: key, crewKeyId: crew)))
+        }
+        let heldBefore = await bob.forwardsDraft10(text(.crew, crew: oldId), tag: await bob.crewEpoch)
+        XCTAssertTrue(heldBefore)
+        let epoch = await bob.setCrew(MeshClientRig.crewB)
+        let oldText = await bob.forwardsDraft10(text(.crew, crew: oldId), tag: epoch)
+        let oldEvent = await bob.forwardsDraft10(event(.crew, crew: oldId), tag: epoch)
+        let newText = await bob.forwardsDraft10(text(.crew, crew: newId), tag: epoch)
+        let newEvent = await bob.forwardsDraft10(event(.crew, crew: newId), tag: epoch)
+        let friend = await bob.forwardsDraft10(event(.personal(owner: "alice"), crew: nil), tag: epoch)
+        XCTAssertFalse(oldText)
+        XCTAssertFalse(oldEvent)
+        XCTAssertTrue(newText)
+        XCTAssertTrue(newEvent)
+        XCTAssertTrue(friend)
+        await bob.stop()
+    }
+
+    /// Review R2/R3: the engine tags every update with the client's epoch at the key swap. A tag older
+    /// than the client's current epoch means the update came from the departed keys: only crew-independent
+    /// updates are forwarded (with the current epoch), the rest is dropped. A current tag is forwarded.
+    func testAnUpdateTaggedWithADepartedEpochIsForwardedOnlyWhenCrewIndependent() async throws {
+        let rigB = rig(for: bobKey)
+        let (bob, _) = await rigB.readyKeyedClient(
+            crew: crewA, keyring: ring(uid: "bob", own: bobKey, friends: [("alice", aliceKey)]),
+            registry: NodeRegistry(bindings: [NodeBinding(nodeNum: aliceNode, uid: "alice")]))
+        let old = await bob.crewEpoch
+        let current = await bob.setCrew(MeshClientRig.crewB)
+        XCTAssertGreaterThan(current, old)
+        let roster = DeliveryUpdate.roster(
+            fromNode: aliceNode, RosterAnnounce(sentAtMs: 1, uid: "alice", displayName: "A", nodeNum: aliceNode))
+        let friendsEvent = DeliveryUpdate.record(.incomingEvent(IncomingEvent(
+            fromNode: aliceNode, msgId: 2, event: EventMessage(sentAtMs: 0, kind: .going, ref: "r"),
+            sentAtMs: 0, receivedAtMs: 0, key: .personal(owner: "alice"), crewKeyId: nil)))
+        let friendsOut = DeliveryUpdate.record(.outbound(OutboundMessage(
+            msgId: 3, payload: .event(EventMessage(sentAtMs: 0, kind: .going, ref: "r")), sentAtMs: 0,
+            audience: .friends)))
+        let profile = DeliveryUpdate.friendProfile(owner: "alice", displayName: "A", nodeNum: aliceNode, sentAtMs: 1)
+        let heard = DeliveryUpdate.memberHeard(node: aliceNode, atMs: 1)
+        let dropped = DeliveryUpdate.dropped(fromNode: aliceNode, reason: "x")
+        let sent = DeliveryUpdate.receiptsSent(fromNode: aliceNode, packetId: 1, receipts: [], reads: [], isRepeat: false)
+        let got = DeliveryUpdate.receiptsReceived(fromNode: aliceNode, packetId: 1, receipts: [], reads: [])
+        let requeued = DeliveryUpdate.receiptsRequeued(packetId: 1, receipts: 0, reads: 0)
+
+        for update in [roster, heard, dropped, sent, got, requeued] {
+            let oldTag = await bob.forwardsDraft10(update, tag: old)
+            XCTAssertFalse(oldTag, "\(update) of the departed keys")
+            let currentTag = await bob.forwardsDraft10(update, tag: current)
+            XCTAssertTrue(currentTag, "\(update) of the current keys")
+        }
+        for update in [friendsEvent, friendsOut, profile] {
+            let oldTag = await bob.forwardsDraft10(update, tag: old)
+            XCTAssertTrue(oldTag, "\(update) is crew independent")
+        }
+        await bob.stop()
+    }
+
+    /// Review R3: A -> B -> A. A crew-A record still in the backlog (tag of the first A) is not forwarded
+    /// after the second A, although crew A is held again.
+    func testACrewARecordFromBeforeAnAToBToASwitchIsNotForwarded() async throws {
+        let rigB = rig(for: bobKey)
+        let (bob, _) = await rigB.readyKeyedClient(
+            crew: crewA, keyring: ring(uid: "bob", own: bobKey, friends: [("alice", aliceKey)]),
+            registry: NodeRegistry(bindings: [NodeBinding(nodeNum: aliceNode, uid: "alice")]))
+        let first = await bob.crewEpoch
+        _ = await bob.setCrew(MeshClientRig.crewB)
+        let again = await bob.setCrew(crewA)
+        XCTAssertEqual(again, first + 2)
+        let record = DeliveryUpdate.record(.outbound(OutboundMessage(
+            msgId: 4, text: "queued before the switch", sentAtMs: 0, audience: .crew(keyId: crewA.crewKey.keyId))))
+        let stale = await bob.forwardsDraft10(record, tag: first)
+        XCTAssertFalse(stale)
+        let fresh = await bob.forwardsDraft10(record, tag: again)
+        XCTAssertTrue(fresh)
+        await bob.stop()
+    }
+
     // MARK: Errors pass through in the engine's order
 
     /// A client holding only a crew key has no personal key: the engine's own order applies, so an

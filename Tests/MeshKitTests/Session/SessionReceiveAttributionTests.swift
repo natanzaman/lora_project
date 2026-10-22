@@ -476,6 +476,110 @@ final class SessionReceiveAttributionTests: XCTestCase {
         await rig.stop()
     }
 
+    /// Rig clock: `ManualClock` starts at 1_700_000_000 s.
+    func testAFutureStampedPositionNeverFreezesTheGenuineOnes() async throws {
+        let rig = await rig()
+        let tenYears: UInt32 = 1_700_000_000 + 315_360_000
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 70, portnum: 3, payload: positionBytes(latI: 100_000_000, gpsSecs: tenYears)))
+        await sessionWaitFor { rig.events.positions.count >= 1 }
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 71, portnum: 3, payload: positionBytes(latI: 200_000_000, gpsSecs: 1_700_000_000)))
+        await sessionWaitFor { rig.events.positions.count >= 2 }
+        let counters = await rig.session.receiveCounters()
+        XCTAssertEqual(counters.stalePosition, 0)
+        let kept = try sessionUnwrap(await node(rig, aliceNode))
+        XCTAssertEqual(kept.position?.lat ?? 0, 20.0, accuracy: 1e-9)
+        // The genuine one is the baseline: an older one is stale, a newer one is not.
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 72, portnum: 3, payload: positionBytes(latI: 300_000_000, gpsSecs: 1_699_999_000)))
+        await flush(rig)
+        let after = await rig.session.receiveCounters()
+        XCTAssertEqual(after.stalePosition, 1)
+        await rig.stop()
+    }
+
+    /// Review R1: AES-CTR is malleable, so an outsider can move a recorded position's stamp a few
+    /// minutes ahead. A stamp more than the position clock tolerance (60 s) ahead is never the baseline.
+    func testAStampNineMinutesAheadIsNoBaselineAndTheGenuineOnesAreNotStale() async throws {
+        let rig = await rig()
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 77, portnum: 3, payload: positionBytes(latI: 100_000_000, gpsSecs: 1_700_000_540)))
+        await sessionWaitFor { rig.events.positions.count >= 1 }
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 78, portnum: 3, payload: positionBytes(latI: 200_000_000, gpsSecs: 1_700_000_000)))
+        await sessionWaitFor { rig.events.positions.count >= 2 }
+        let counters = await rig.session.receiveCounters()
+        XCTAssertEqual(counters.stalePosition, 0)
+        let kept = try sessionUnwrap(await node(rig, aliceNode))
+        XCTAssertEqual(kept.position?.lat ?? 0, 20.0, accuracy: 1e-9)
+        await rig.stop()
+    }
+
+    /// The bound still works inside the tolerance: a stamp 30 s ahead is a baseline (capped at its
+    /// arrival time, so a replay stamped before the arrival is stale).
+    func testAStampThirtySecondsAheadStillMakesAnOlderOneStale() async throws {
+        let rig = await rig()
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 79, portnum: 3, payload: positionBytes(latI: 100_000_000, gpsSecs: 1_700_000_030)))
+        await sessionWaitFor { rig.events.positions.count >= 1 }
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 80, portnum: 3, payload: positionBytes(latI: 200_000_000, gpsSecs: 1_699_999_990)))
+        await flush(rig)
+        let counters = await rig.session.receiveCounters()
+        XCTAssertEqual(counters.stalePosition, 1)
+        XCTAssertEqual(rig.events.positions.count, 1)
+        await rig.stop()
+    }
+
+    /// Review R1b: a baseline stamped ahead (inside the tolerance) is capped at its arrival time, so
+    /// it cannot block genuine positions stamped after it arrived; a replay stamped before still drops.
+    func testABaselineStampedAheadNeverBlocksPositionsStampedAfterItArrived() async throws {
+        let rig = await rig()
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 81, portnum: 3, payload: positionBytes(latI: 100_000_000, gpsSecs: 1_700_000_030)))
+        await sessionWaitFor { rig.events.positions.count >= 1 }
+        await rig.clock.advance(byMs: 5_000)
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 82, portnum: 3, payload: positionBytes(latI: 200_000_000, gpsSecs: 1_700_000_005)))
+        await sessionWaitFor { rig.events.positions.count >= 2 }
+        let counters = await rig.session.receiveCounters()
+        XCTAssertEqual(counters.stalePosition, 0)
+        let kept = try sessionUnwrap(await node(rig, aliceNode))
+        XCTAssertEqual(kept.position?.lat ?? 0, 20.0, accuracy: 1e-9)
+        // A replay stamped before the baseline's arrival is still stale.
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 83, portnum: 3, payload: positionBytes(latI: 300_000_000, gpsSecs: 1_699_999_990)))
+        await flush(rig)
+        let after = await rig.session.receiveCounters()
+        XCTAssertEqual(after.stalePosition, 1)
+        XCTAssertEqual(rig.events.positions.count, 2)
+        await rig.stop()
+    }
+
+    func testAPKIPositionFromAFriendsNodeIsNoBaselineForTheAttributedOnes() async throws {
+        let rig = await rig()
+        // Not attributed (PKI), and inside the 10-minute bound, but newer than the genuine one below.
+        var raw = Fixtures.rawMeshPacket(
+            from: aliceNode, id: 73, channel: 0, portNum: .positionApp,
+            payload: positionBytes(latI: 100_000_000, gpsSecs: 1_700_000_300))
+        raw.pkiEncrypted = true
+        hear(rig, Fixtures.fromRadio(raw))
+        await sessionWaitFor { rig.events.positions.count >= 1 }
+        XCTAssertNil(rig.events.positions.first?.attributedTo)
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 74, portnum: 3, payload: positionBytes(latI: 200_000_000, gpsSecs: 1_700_000_000)))
+        await sessionWaitFor { rig.events.positions.count >= 2 }
+        XCTAssertEqual(rig.events.positions.last?.attributedTo, "alice")
+        let counters = await rig.session.receiveCounters()
+        XCTAssertEqual(counters.stalePosition, 0)
+        await rig.stop()
+    }
+
+    func testAFutureStampedPKIPositionNeverFreezesTheGenuineOnes() async throws {
+        let rig = await rig()
+        var raw = Fixtures.rawMeshPacket(
+            from: aliceNode, id: 75, channel: 0, portNum: .positionApp,
+            payload: positionBytes(latI: 100_000_000, gpsSecs: 1_700_000_000 + 315_360_000))
+        raw.pkiEncrypted = true
+        hear(rig, Fixtures.fromRadio(raw))
+        await sessionWaitFor { rig.events.positions.count >= 1 }
+        hear(rig, sealed(aliceKey, from: aliceNode, id: 76, portnum: 3, payload: positionBytes(latI: 200_000_000, gpsSecs: 1_700_000_000)))
+        await sessionWaitFor { rig.events.positions.count >= 2 }
+        let counters = await rig.session.receiveCounters()
+        XCTAssertEqual(counters.stalePosition, 0)
+        await rig.stop()
+    }
+
     // MARK: Pieces
 
     func testTheRecentCacheIsBoundedInIdsAgeAndNodes() {

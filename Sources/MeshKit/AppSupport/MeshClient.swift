@@ -32,14 +32,11 @@ public actor MeshClient {
         /// nil while no crew is set (Draft 10: no key held): nothing seals envelopes without it.
         var engine: DeliveryEngine?
         /// Bumped by every attach and detach: the crew pumps of an older one drop what they read.
-        /// Draft 10 mode also bumps it at a crew switch (the engine stays, its update pump restarts).
+        /// Draft 10 mode does not bump it at a crew switch: the engine and its one update pump stay.
         var crewGeneration = 0
         /// Bumped by every engine attach and detach (not by a Draft 10 crew switch): the inbound
         /// pipe lives as long as its engine. Equal to `crewGeneration` in legacy mode.
         var engineGeneration = 0
-        /// Draft 10: updates are forwarded only for the generation in here, set once the crew's keys
-        /// are in the engine, so what the old crew's engine still emits never carries the new epoch.
-        var updatesOpenFor = -1
         /// Draft 10: the connect guard's pump, and the own key it was started with.
         var guardTasks: [Task<Void, Never>] = []
         var guardKey: CrewKey?
@@ -552,8 +549,9 @@ public actor MeshClient {
                 return
             }
             // Another crew's texts and queue must not show up under this one.
-            // Draft 10 has one file for every key: the engine drops a crew's data when its key goes.
-            if !keyringMode, let stale = CrewSwitch.staleKeyId(stored: pairing.crewKeyId, inviteKeyId: keyId) {
+            // Draft 10 has one file for every key (the engine drops a crew's data when its key goes), but
+            // a Draft 9 file of the departed crew may still be on disk: it goes like in Draft 9.
+            if let stale = CrewSwitch.staleKeyId(stored: pairing.crewKeyId, inviteKeyId: keyId) {
                 removeDeliveryFile(keyId: stale)
             }
             pairing.crewName = invite.crewName
@@ -953,26 +951,25 @@ public actor MeshClient {
         let engine = DeliveryEngine(
             keyring: keyring, registry: registry, sender: ctx.session,
             store: makeDeliveryStore(prepareKeyedDeliveryFile()), clock: clock, config: config.delivery,
-            legacyCrewKeyId: pairing.crewKeyId)
+            legacyCrewKeyId: pairing.crewKeyId, crewEpoch: crewEpoch)
         nextGeneration += 1
         let engineGen = nextGeneration
         let gen = ctx.generation
-        // Taken now, as in `attachCrew`.
-        let epoch = crewEpoch
         ctx.engine = engine
         ctx.engineGeneration = engineGen
         ctx.crewGeneration = engineGen
-        ctx.updatesOpenFor = engineGen
         await engine.setRetryLimits(retryLimits)
         await engine.setSendsReads(sendsReads)
         await engine.setReceiptSuppression(receiptSuppression)
         await ctx.session.requireGate(gateIdentity)
         let received = await ctx.session.receivedPackets()
-        let updates = await engine.updates()
+        let updates = await engine.taggedUpdates()
         guard isCurrent(ctx, engineGeneration: engineGen) else { return nil }
         ctx.engineTasks.append(spawn(received) { await $0.inbound($1, generation: gen, engineGeneration: engineGen) })
+        // The one pump of this engine's updates: it outlives crew switches (`forwardUpdate` filters by
+        // the crew epoch the engine tagged each update with).
         ctx.crewTasks.append(spawn(updates) {
-            await $0.forwardUpdate($1, generation: gen, crewGeneration: engineGen, crewEpoch: epoch)
+            await $0.forwardUpdate($1, generation: gen, crewGeneration: engineGen)
         })
         await syncGuard(ctx)
         guard isCurrent(ctx, engineGeneration: engineGen) else { return nil }
@@ -1012,7 +1009,6 @@ public actor MeshClient {
         nextGeneration += 1
         ctx.crewGeneration = nextGeneration
         ctx.engineGeneration = nextGeneration
-        ctx.updatesOpenFor = -1
         for task in ctx.crewTasks + ctx.engineTasks { task.cancel() }
         ctx.crewTasks.removeAll()
         ctx.engineTasks.removeAll()
@@ -1031,7 +1027,7 @@ public actor MeshClient {
         if let engine = ctx.engine {
             let work = beginInFlight()
             if wantsKeyedEngine {
-                await engine.updateKeys(keyring: keyring, registry: registry)
+                await engine.updateKeys(keyring: keyring, registry: registry, crewEpoch: crewEpoch)
                 if context === ctx, ctx.engine === engine { await syncGuard(ctx) }
             } else {
                 await detachKeyedEngine(ctx)
@@ -1045,7 +1041,8 @@ public actor MeshClient {
     }
 
     /// A crew switch in Draft 10 mode (decision 1a): the engine stays and drops the old crew's data
-    /// when it gets the new keys; only the pump of its updates restarts, stamped with the new epoch.
+    /// when it gets the new keys. Its one update pump keeps running (an update the engine accepted
+    /// while it swaps keys is never lost); `forwardUpdate` drops what belongs to the departed crew.
     private func setCrewKeyedNow(_ invite: CrewInvite?) async -> Int {
         let newKeyId = invite?.crewKey.keyId
         if crew == invite, pairing.crewKeyId == newKeyId, pairing.crewName == invite?.crewName { return crewEpoch }
@@ -1061,28 +1058,22 @@ public actor MeshClient {
         crewEpoch += 1
         let epoch = crewEpoch
         crewKeyLost = false
+        // A Draft 9 file of the departed crew that no engine has moved in yet (no node paired).
+        if let old = pairing.crewKeyId, old != newKeyId { removeDeliveryFile(keyId: old) }
         pairing.crewName = invite?.crewName
         pairing.crewKeyId = newKeyId
-        // Before the switch point is told: what the old crew's engine still emits is not forwarded.
         let ctx = context
-        if let ctx {
-            nextGeneration += 1
-            ctx.crewGeneration = nextGeneration
-            ctx.updatesOpenFor = -1
-            for task in ctx.crewTasks { task.cancel() }
-            ctx.crewTasks.removeAll()
-        }
         persistPairing()
         if let ctx {
             // The simulated node seals its friends' texts with the new crew from now on.
             discovery.crewChanged(id: ctx.nodeID, crew: invite?.crewKey)
-            await applyCrewSwitch(ctx, epoch: epoch)
+            await applyCrewSwitch(ctx)
         }
         if !stopped { emit(.keysChanged(KeyringSummary(keyring))) }
         return epoch
     }
 
-    private func applyCrewSwitch(_ ctx: Context, epoch: Int) async {
+    private func applyCrewSwitch(_ ctx: Context) async {
         guard !stopped, context === ctx else { return }
         guard let engine = ctx.engine else {
             if wantsKeyedEngine {
@@ -1098,24 +1089,59 @@ public actor MeshClient {
             endInFlight(work)
             return
         }
-        let gen = ctx.generation
-        let crewGen = ctx.crewGeneration
-        let updates = await engine.updates()
-        guard context === ctx, ctx.crewGeneration == crewGen else { return }
-        ctx.crewTasks.append(spawn(updates) {
-            await $0.forwardUpdate($1, generation: gen, crewGeneration: crewGen, crewEpoch: epoch)
-        })
         let work = beginInFlight()
-        await engine.updateKeys(keyring: keyring, registry: registry)
-        // From here the engine holds only the new crew: its updates carry the new epoch.
-        if context === ctx, ctx.crewGeneration == crewGen { ctx.updatesOpenFor = crewGen }
+        await engine.updateKeys(keyring: keyring, registry: registry, crewEpoch: crewEpoch)
         endInFlight(work)
     }
 
-    private func forwardUpdate(_ update: DeliveryUpdate, generation: Int, crewGeneration: Int, crewEpoch: Int) {
-        guard let ctx = current(generation, crewGeneration: crewGeneration), ctx.updatesOpenFor == crewGeneration
-        else { return }
-        emit(.delivery(update, crewEpoch: crewEpoch))
+    /// Draft 10 updates arrive tagged with the crew epoch current when the engine emitted them, so one
+    /// still in the pump's backlog when the crew switches (or produced with the old keys just before
+    /// the swap) is told from a current one. A current tag is forwarded with the current epoch; an
+    /// older one only if it belongs to no crew (see `forwardsDraft10`).
+    private func forwardUpdate(
+        _ tagged: (crewEpoch: Int, update: DeliveryUpdate), generation: Int, crewGeneration: Int
+    ) {
+        guard current(generation, crewGeneration: crewGeneration) != nil else { return }
+        guard forwardsDraft10(tagged.update, tag: tagged.crewEpoch) else { return }
+        emit(.delivery(tagged.update, crewEpoch: crewEpoch))
+    }
+
+    /// The Draft 10 drop rule of `forwardUpdate`, separate so a test can drive it without a race.
+    /// - Older tag: forwarded only when it belongs to no crew: an incoming item opened by a personal
+    ///   key, a record for the friends audience, a friend profile. Roster announces, member presence,
+    ///   receipts bookkeeping, drops and crew records are the departed crew's, and are dropped (also on
+    ///   A -> B -> A, where the key is held again but the record is the first A's).
+    /// - Current tag: records of a crew key the keyring no longer holds are dropped as a second guard
+    ///   (outbound by audience, incoming by the id of the key that opened them). Personal-key traffic
+    ///   and every other update is forwarded.
+    func forwardsDraft10(_ update: DeliveryUpdate, tag: Int) -> Bool {
+        if tag < crewEpoch { return Self.belongsToNoCrew(update) }
+        guard case .record(let record) = update else { return true }
+        func held(_ keyId: UInt32) -> Bool { keyring.crewKeys.contains { $0.keyId == keyId } }
+        switch record {
+        case .outbound(let message):
+            if case .crew(let keyId) = message.audience { return held(keyId) }
+        case .incomingText(let text):
+            if let keyId = text.crewKeyId { return held(keyId) }
+        case .incomingEvent(let event):
+            if let keyId = event.crewKeyId { return held(keyId) }
+        }
+        return true
+    }
+
+    /// Old-tag `.receiptsSent/.receiptsReceived/.receiptsRequeued` (friends traffic included) and
+    /// `.dropped` are dropped after a crew switch on purpose: they carry no key so cannot be
+    /// classified, and the delivered state still arrives via `.record`.
+    private static func belongsToNoCrew(_ update: DeliveryUpdate) -> Bool {
+        switch update {
+        case .record(.outbound(let message)):
+            if case .friends = message.audience { return true }
+            return false
+        case .record(.incomingText(let text)): return text.crewKeyId == nil
+        case .record(.incomingEvent(let event)): return event.crewKeyId == nil
+        case .friendProfile: return true
+        case .roster, .dropped, .memberHeard, .receiptsSent, .receiptsReceived, .receiptsRequeued: return false
+        }
     }
 
     /// Guard events carry the epoch current when they are read: the guard belongs to the own key,
@@ -1293,6 +1319,8 @@ public actor MeshClient {
     /// The crew's delivery file and any moved-aside corrupt copy of it (the same data).
     private func removeDeliveryFile(keyId: UInt32) {
         let url = storage.deliveryURL(keyId)
+        // Never the client's one file, even if a host maps both to the same path.
+        if keyringMode, url == storage.keyedDeliveryURL { return }
         let manager = FileManager.default
         try? manager.removeItem(at: url)
         let directory = url.deletingLastPathComponent()
