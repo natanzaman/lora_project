@@ -51,3 +51,20 @@ A text that is delivered to the phone only after a relaunch, with the card showi
 
 ## Not covered here (still UNVERIFIED)
 Fresh pairing with the generated PIN, abandoned new-PIN prompt, SOS, camera deny path, firmware 3 min throttle, outdoor GPS, long range and multi-hop (Phase 4), app-switcher snapshots (F-snapshot).
+
+## Check closure (2026-12-03)
+
+| Check (file:line) | State | Evidence or reason |
+|---|---|---|
+| docs/phase3-retest-checklist.md:22 step 1.7, container has no key/PIN/invite in plain text | PASS | docs/phase3-retest-session.md:32 (VERIFIED files, 2026-10-13 session) |
+| docs/phase3-retest-checklist.md:22 step 1.7, Keychain PIN cannot be inspected | WAIVED (Natan 2026-12-03, not validated in real life) | Keychain contents not inspected |
+| docs/phase3-retest-checklist.md:27 step 1.12, location back to While Using, banner, Source in use: phone | PASS | docs/phase3-retest-session.md:22 (VERIFIED) |
+| docs/phase3-retest-checklist.md Part 1 other steps, Parts 2 and 3, empty result column | PASS or FAIL as recorded per step; not re-run | results live in docs/phase3-retest-session.md:5-34 (Part 1; 1.2, 1.13b, 3.1 FAILED), :30 and :46-50 (P3-13); the open remainder is closed in its own section at :165-180 |
+| docs/phase3-retest-checklist.md:52 fresh pairing with generated PIN | WAIVED (Natan 2026-12-03, not validated in real life) | fresh pairing not run |
+| docs/phase3-retest-checklist.md:52 abandoned new-PIN prompt | WAIVED (Natan 2026-12-03, not validated in real life) | abandoned PIN prompt not run |
+| docs/phase3-retest-checklist.md:52 SOS | WAIVED (Natan 2026-12-03, not validated in real life) | SOS not run (docs/phase3-retest-session.md:155) |
+| docs/phase3-retest-checklist.md:52 camera deny path | WAIVED (Natan 2026-12-03, not validated in real life) | camera deny not run |
+| docs/phase3-retest-checklist.md:52 firmware 3 min throttle | WAIVED (Natan 2026-12-03, not validated in real life) | throttle not measured |
+| docs/phase3-retest-checklist.md:52 outdoor GPS first fix | WAIVED (Natan 2026-12-03, not validated in real life) | outdoor fix not run (session.md:155) |
+| docs/phase3-retest-checklist.md:52 long range and multi-hop | WAIVED (Natan 2026-12-03, not validated in real life) | Phase 4 field test, not run |
+| docs/phase3-retest-checklist.md:52 app-switcher snapshots (F-snapshot) | WAIVED (Natan 2026-12-03, not validated in real life) | app-switcher snapshot not checked |
