@@ -171,10 +171,10 @@ Every hands-on check the P3-14 handoffs left open (exit-review Simulator pass, 2
 | Leak scan of the pulled log files (no texts, coordinates, node ids, invite, PIN) | PASS 2026-10-13, `9371638` | same entry, mechanical scan |
 | Bug 1: a planned restart leaves no error snapshot | PASS 2026-10-13, `9371638` (fix `3fbbe06`) | "P3-14 planned restart on a real node ... VERIFIED (no error snapshot)" above |
 | Unplanned restart opens a `link_down` snapshot | PASS (Simulator, 2026-10-13, `ec9e594`) | exit-review Simulator pass; not repeated on hardware |
-| Bug 2: Texts tab layout freeze | NOT RUN | fix landed in `3fbbe06`; never reproduced (3 tries in the Simulator); no freeze seen in the 2026-10-13 hardware session, but no targeted check. Unblocks: a hang report from use, or a stress run on the phone |
+| Bug 2: Texts tab layout freeze | WAIVED (Natan 2026-12-03, not validated in real life) | fix landed in `3fbbe06`; never reproduced (3 tries in the Simulator); no freeze seen in the 2026-10-13 hardware session, but no targeted check. Unblocks: a hang report from use, or a stress run on the phone |
 | Coloured "read" tick on the phone | PASS 2026-10-13, `9371638` | H5 entry above: "one, two, then coloured after about 20 to 30 s"; H8 on screen |
-| Read-receipt toggle by a plain finger tap | NOT RUN | not covered in the 2026-10-13 session; the toggle itself is deferred (handoff-2026-10-12 "Decisions still open" 2). Unblocks: Natan decides the toggle, then one tap on the phone |
-| Closing the snapshot viewer before its share file is ready | NOT RUN | the file is ready too fast to catch in the Simulator; not tried on the phone. Unblocks: Natan on the phone with a large snapshot, or drop the check as not reachable |
-| Log cap (4 MB) for a busier crew than this session (~245 events/h, ~100 h) | BLOCKED | needs a festival-sized crew; UNVERIFIED above |
-| Phone log event for a text received or marked read | BLOCKED | known gap or by design, UNVERIFIED above; needs a decision (Natan) |
-| Delivery quality explained by the logs (P3-13) | BLOCKED | OPEN above; needs a field session with the P3-14 logs on |
+| Read-receipt toggle by a plain finger tap | WAIVED (Natan 2026-12-03, not validated in real life) | not covered in the 2026-10-13 session; the toggle itself is deferred (handoff-2026-10-12 "Decisions still open" 2). Unblocks: Natan decides the toggle, then one tap on the phone |
+| Closing the snapshot viewer before its share file is ready | WAIVED (Natan 2026-12-03, not validated in real life) | the file is ready too fast to catch in the Simulator; not tried on the phone. Unblocks: Natan on the phone with a large snapshot, or drop the check as not reachable |
+| Log cap (4 MB) for a busier crew than this session (~245 events/h, ~100 h) | WAIVED (Natan 2026-12-03, not validated in real life) | needs a festival-sized crew; UNVERIFIED above |
+| Phone log event for a text received or marked read | WAIVED (Natan 2026-12-03, not validated in real life) | known gap or by design, UNVERIFIED above; needs a decision (Natan) |
+| Delivery quality explained by the logs (P3-13) | WAIVED (Natan 2026-12-03, not validated in real life) | OPEN above; needs a field session with the P3-14 logs on |
