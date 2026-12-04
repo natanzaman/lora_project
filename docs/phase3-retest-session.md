@@ -161,3 +161,20 @@ Build `5a28207` installed on Jewsy over USB (device build: the same 2 Xcode tool
 - Fix GPS: the Apply dialog opened with the restart wording; cancelled: **VERIFIED**
 - Triple-press (rising tone, GPS on), Check node: matches, no GPS notice: **VERIFIED**
 - Not run: N48 on a real node (no way to cancel a check from the app; no stalled re-read provoked); the Apply dialog closing on a link drop.
+
+## P3-14 check table (recorded 2026-12-03)
+Every hands-on check the P3-14 handoffs left open (exit-review Simulator pass, 2026-10-13, repo at `ec9e594`), with its state. Sources: this file, `decisions.md`, commit `3fbbe06`.
+
+| Check | State | Evidence or reason |
+|---|---|---|
+| Logs screen on a real phone: no lost-lines line, Last 48 hours shows no text, PIN or location, Save snapshot now | PASS 2026-10-13, build `9371638` | "P3-14 Logs screen VERIFIED" above (08:23); files in `~/lora_hw_private/phase3c/jewsy-0824` |
+| Leak scan of the pulled log files (no texts, coordinates, node ids, invite, PIN) | PASS 2026-10-13, `9371638` | same entry, mechanical scan |
+| Bug 1: a planned restart leaves no error snapshot | PASS 2026-10-13, `9371638` (fix `3fbbe06`) | "P3-14 planned restart on a real node ... VERIFIED (no error snapshot)" above |
+| Unplanned restart opens a `link_down` snapshot | PASS (Simulator, 2026-10-13, `ec9e594`) | exit-review Simulator pass; not repeated on hardware |
+| Bug 2: Texts tab layout freeze | NOT RUN | fix landed in `3fbbe06`; never reproduced (3 tries in the Simulator); no freeze seen in the 2026-10-13 hardware session, but no targeted check. Unblocks: a hang report from use, or a stress run on the phone |
+| Coloured "read" tick on the phone | PASS 2026-10-13, `9371638` | H5 entry above: "one, two, then coloured after about 20 to 30 s"; H8 on screen |
+| Read-receipt toggle by a plain finger tap | NOT RUN | not covered in the 2026-10-13 session; the toggle itself is deferred (handoff-2026-10-12 "Decisions still open" 2). Unblocks: Natan decides the toggle, then one tap on the phone |
+| Closing the snapshot viewer before its share file is ready | NOT RUN | the file is ready too fast to catch in the Simulator; not tried on the phone. Unblocks: Natan on the phone with a large snapshot, or drop the check as not reachable |
+| Log cap (4 MB) for a busier crew than this session (~245 events/h, ~100 h) | BLOCKED | needs a festival-sized crew; UNVERIFIED above |
+| Phone log event for a text received or marked read | BLOCKED | known gap or by design, UNVERIFIED above; needs a decision (Natan) |
+| Delivery quality explained by the logs (P3-13) | BLOCKED | OPEN above; needs a field session with the P3-14 logs on |
